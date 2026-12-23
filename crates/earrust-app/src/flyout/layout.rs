@@ -5,6 +5,7 @@ use std::ops::Range;
 
 use gpui::{Pixels, px};
 
+use super::rows::Item;
 use crate::theme::Theme;
 
 /// The rows of the settings page that hold controls, from top to bottom.
@@ -138,6 +139,27 @@ impl Layout {
         self.row_title_height() + px(20.0 + 8.0)
     }
 
+    pub fn item_height(self, item: &Item) -> Pixels {
+        match item {
+            Item::Group(_) => self.group_height(),
+            Item::App { .. } => self.app_row_height(),
+        }
+    }
+
+    /// The open list of outputs under an app. It scrolls on its own if it does
+    /// not fit below that app in the longest list of apps there can be.
+    pub fn routes_height(self, routes: usize, has_input: bool, available: f32) -> Pixels {
+        let taken = self.chrome_height(has_input) + self.app_row_height();
+        let room = px(self.max_height(available)) - taken;
+        self.picker_height(routes, 0.0)
+            .min(room.max(self.min_picker_height()))
+    }
+
+    /// A line of text that unfolds under an app.
+    pub fn note_height(self) -> Pixels {
+        self.subtitle_height() + px(10.0)
+    }
+
     /// Heading of the apps on another output: a row like theirs, set apart.
     pub fn group_height(self) -> Pixels {
         self.app_row_height() + px(9.0)
@@ -268,6 +290,23 @@ mod tests {
                 rows[5].end + Layout::CARD_BORDER + layout.about_height(),
                 layout.settings_content_height()
             );
+        }
+    }
+
+    /// Together with its app the list can always be in view as a whole.
+    #[test]
+    fn a_list_of_outputs_fits_below_its_app() {
+        for scale in [1.0, 1.6, 2.25] {
+            let layout = layout(scale);
+            let available = 1300.0;
+            let few = layout.routes_height(2, true, available);
+            assert_eq!(few, layout.picker_height(2, 0.0), "as high as needed");
+            let many = layout.routes_height(40, true, available);
+            let flyout = layout.chrome_height(true) + layout.app_row_height() + many;
+            assert_eq!(flyout, px(layout.max_height(available)), "{scale}");
+            // On a tiny screen there is at least something to see.
+            let least = layout.routes_height(40, true, 100.0);
+            assert_eq!(least, layout.min_picker_height());
         }
     }
 

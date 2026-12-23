@@ -4,6 +4,9 @@
 
 mod apps;
 mod devices;
+mod meter_clock;
+mod pane;
+mod routes;
 mod settings;
 
 use std::rc::Rc;
@@ -13,33 +16,30 @@ use earrust_core::Flow;
 use gpui::{
     App, Context, Entity, EventEmitter, FocusHandle, InteractiveElement, IntoElement, KeyDownEvent,
     MouseDownEvent, ParentElement, Pixels, Render, ScrollHandle, SharedString, Styled,
-    Subscription, Window, div, px,
+    Subscription, Task, Window, div, px,
 };
 
+use self::apps::RowData;
 use self::devices::DevicePanel;
+use self::meter_clock::MeterClock;
+use self::pane::{Panes, place, redraw};
+use self::routes::Follow;
 use self::settings::ActionGuard;
 use super::layout::Layout;
+use super::moves::{FocusRelay, Sent};
 use super::pointer_guard::{Pointer, PointerGuard, ScreenPoint};
 use super::rows::{Rows, arrange};
 use super::scroll::indicator;
 use crate::components::{
     Footer, Notice, OnChange, OnClick, SettingsScroll, Typography, UpdateFace, glyph, pill_text,
 };
-use crate::engine::{MeterBank, Mixer, Status, Target, Visualizer};
+use crate::engine::{Level, MeterBank, Mixer, Status, Target, Visualizer};
 use crate::motion::{self, Easing, Tween};
 use crate::preferences::{ActiveStrings, Preferences, PreferencesHandle};
 use crate::strings::Strings;
 use crate::theme::Theme;
 use crate::updates::{Updates, UpdatesHandle};
 use crate::wheel::ListScroll;
-
-/// Meters do not get smoother above this rate, only more expensive.
-const METER_INTERVAL: Duration = Duration::from_millis(15);
-/// Without animations they only keep up to date, and in silence there is
-/// nothing to see. Short enough for the first sound to show up right away.
-const CALM_METER_INTERVAL: Duration = Duration::from_millis(50);
-/// Pauses shorter than this are part of the music.
-const SILENCE: Duration = Duration::from_secs(1);
 
 /// How far the pages slide while turning. In logical pixels.
 const PAGE_SHIFT: f32 = 36.0;
@@ -66,7 +66,15 @@ pub struct FlyoutView {
     guard: PointerGuard,
     /// Where the mouse button went down last.
     last_press: Option<ScreenPoint>,
-    rows: Rows<FocusHandle>,
+    rows: Rows<RowData>,
+    /// The app whose list is unfolding.
+    follow: Option<Follow>,
+    /// The app that was sent to another output last, until it has moved.
+    sent: Option<Sent>,
+    relay: FocusRelay,
+    /// Folds the message about a failure away.
+    note_timer: Option<Task<()>>,
+    panes: Panes,
     /// Whether the window has become visible.
     entered: bool,
     /// Start of the staggered entrance of the rows.
@@ -78,11 +86,13 @@ pub struct FlyoutView {
     switched: Option<(Instant, f32)>,
 
     meters: MeterBank,
+    /// The level the input card shows.
+    input_level: Level,
     visualizer: Visualizer,
-    last_meter: Option<Instant>,
-    /// When a meter moved last.
-    last_moved: Instant,
+    clock: MeterClock,
     was_animating: bool,
+    /// Whether something has changed since the last frame.
+    disturbed: bool,
 
     root_focus: FocusHandle,
     settings_focus: FocusHandle,
@@ -111,6 +121,7 @@ impl FlyoutView {
         let strings = ActiveStrings::get(cx);
         let info = settings::update_info(updates.read(cx));
         let subscriptions = vec![
+            cx.observe_self(Self::redraw_everything),
             cx.observe(&preferences, |_, _, cx| cx.notify()),
             cx.observe_global::<ActiveStrings>(|this, cx| {
                 this.strings = ActiveStrings::get(cx);
@@ -118,8 +129,13 @@ impl FlyoutView {
                 cx.notify();
             }),
             cx.observe(&updates, |this, _, cx| this.on_updates(cx)),
-            cx.observe(&mixer, |this, _, cx| this.sync(cx)),
+            cx.observe_in(&mixer, window, |this, _, window, cx| this.sync(window, cx)),
             cx.observe_global::<Theme>(|_, cx| cx.notify()),
+            // A row can go away while it has the focus. Without one no key
+            // would get here any more, not even Escape.
+            cx.on_focus_lost(window, |this, window, cx| {
+                this.root_focus.focus(window, cx);
+            }),
             cx.observe_window_activation(window, |_, window, cx| {
                 if !window.is_window_active() {
                     cx.emit(FlyoutEvent::FocusLost);
@@ -140,15 +156,21 @@ impl FlyoutView {
             guard: PointerGuard::new(None, now),
             last_press: None,
             rows: Rows::new(),
+            follow: None,
+            sent: None,
+            relay: FocusRelay::default(),
+            note_timer: None,
+            panes: Panes::new(cx),
             entered: false,
             entrance: now,
             empty: Tween::at(0.0, now),
             switched: None,
             meters: MeterBank::default(),
+            input_level: Level::default(),
             visualizer,
-            last_meter: None,
-            last_moved: now,
+            clock: MeterClock::new(now),
             was_animating: false,
+            disturbed: true,
             root_focus: cx.focus_handle(),
             settings_focus: tab_stop(cx),
             back_focus: tab_stop(cx),
@@ -159,7 +181,10 @@ impl FlyoutView {
             max_height,
             _subscriptions: subscriptions,
         };
-        this.sync(cx);
+        // About something that was tried before this window was there.
+        this.mixer
+            .update(cx, |mixer, _| mixer.take_rejected_route());
+        this.sync(window, cx);
         // Opening the capture takes a moment, about as long as opening the
         // window; the bars should be right as soon as they are visible.
         this.visualizer.follow(this.output.device.as_deref(), now);
@@ -202,8 +227,9 @@ impl FlyoutView {
     }
 
     /// Adopts the mixer's current state.
-    fn sync(&mut self, cx: &mut Context<Self>) {
+    fn sync(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let now = Instant::now();
+        let focus = self.app_focus(window, cx);
         let animate = !cx.global::<Theme>().reduce_motion;
         let height = self.mixer_height(now, &Layout::new(cx.global::<Theme>()), cx);
         let mixer = self.mixer.read(cx);
@@ -225,7 +251,11 @@ impl FlyoutView {
         let is_empty = items.is_empty();
         self.input.adopt(input, now);
         if self.output.adopt(output, now) {
-            self.rows.reset(items, now, || tab_stop(cx));
+            if (self.rows.iter()).any(|row| row.data.routes.picker.is_open()) {
+                // It is gone at once, and a click may be on its way to it.
+                self.guard_clicks();
+            }
+            self.rows.reset(items, now, || RowData::new(now, cx));
             self.empty = Tween::at(if is_empty { 1.0 } else { 0.0 }, now);
             self.scroll.set_offset(gpui::Point::default());
             // Also when the first device appears in a window that is already
@@ -235,8 +265,11 @@ impl FlyoutView {
                 self.entrance = now;
             }
         } else {
-            self.rows.update(items, animate, now, || tab_stop(cx));
+            self.rows
+                .update(items, animate, now, || RowData::new(now, cx));
         }
+        self.sync_routes(now, cx);
+        self.follow_moves(focus, now, window, cx);
         let empty = if is_empty { 1.0 } else { 0.0 };
         if self.empty.target() != empty {
             self.empty
@@ -281,39 +314,47 @@ impl FlyoutView {
     /// Advances meters and animations by one display frame and returns the
     /// height the window should have now.
     pub fn frame(&mut self, now: Instant, cx: &mut Context<Self>) -> f32 {
+        let mut unfolding = self.follow_routes(now, cx);
+        for row in self.rows.iter_mut() {
+            unfolding |= row.data.routes.settle(now);
+        }
         let animating = self.rows.settle(now)
+            | unfolding
             | self.output.settle(now)
             | self.input.settle(now)
             | self.empty.is_running(now)
             | self.page.is_running(now)
             | self.is_entering(now);
 
-        let is_silent = now.saturating_duration_since(self.last_moved) >= SILENCE;
-        let interval = if is_silent || cx.global::<Theme>().reduce_motion {
-            CALM_METER_INTERVAL
-        } else {
-            METER_INTERVAL
-        };
-        let elapsed = self
-            .last_meter
-            .map_or(interval, |last| now.saturating_duration_since(last));
-        // Nothing to measure for while the settings cover the meters.
-        let moving =
-            elapsed >= interval && !self.shows_settings() && self.step_meters(elapsed, now, cx);
-        if moving {
-            self.last_moved = now;
+        self.disturbed = false;
+        if let Some(elapsed) = self.meters_due(now, cx) {
+            let moved = self.step_meters(elapsed, now, cx);
+            self.clock.stepped(moved, now);
         }
         // One frame more than needed, so that the final state is drawn too.
-        if animating || moving || self.was_animating {
+        if animating || self.was_animating {
             cx.notify();
         }
         self.was_animating = animating;
         self.height(now, &Layout::new(cx.global::<Theme>()), cx)
     }
 
-    /// Returns whether anything visible has changed.
+    /// Whether [`Self::frame`] would find nothing to do.
+    pub fn is_idle(&self, now: Instant, cx: &App) -> bool {
+        !self.disturbed && !self.was_animating && self.meters_due(now, cx).is_none()
+    }
+
+    fn meters_due(&self, now: Instant, cx: &App) -> Option<Duration> {
+        // Nothing to measure for while the settings cover the meters.
+        if self.shows_settings() {
+            return None;
+        }
+        self.clock.due(cx.global::<Theme>().reduce_motion, now)
+    }
+
+    /// Redraws what shows a level that has changed, and only that. Returns
+    /// whether there was any.
     fn step_meters(&mut self, elapsed: Duration, now: Instant, cx: &mut Context<Self>) -> bool {
-        self.last_meter = Some(now);
         self.mixer.update(cx, |mixer, _| mixer.poll_peaks());
         let peaks = self.mixer.read(cx).peaks();
         let output = self.output.device.as_deref();
@@ -329,7 +370,27 @@ impl FlyoutView {
             elapsed
         };
         // Both have to advance, whatever the other one does.
-        self.meters.step(peaks, elapsed) | self.visualizer.step(output, peak, elapsed, now)
+        let metered = self.meters.step(peaks, elapsed);
+        let danced = self.visualizer.step(output, peak, elapsed, now);
+        if danced {
+            redraw(&self.panes.spectrum, cx);
+        }
+        if metered || danced {
+            self.redraw_levels(cx);
+        }
+        metered || danced
+    }
+
+    /// Whatever concerns the view as a whole may concern any part of it.
+    fn redraw_everything(&mut self, cx: &mut Context<Self>) {
+        self.disturbed = true;
+        for pane in self.panes.iter() {
+            redraw(pane, cx);
+        }
+        for row in self.rows.iter() {
+            redraw(&row.data.pane, cx);
+            redraw(&row.data.routes.pane, cx);
+        }
     }
 
     fn is_entering(&self, now: Instant) -> bool {
@@ -342,9 +403,12 @@ impl FlyoutView {
     }
 
     /// Height of the app list if nothing had to scroll.
-    fn list_height(&self, now: Instant, layout: &Layout) -> Pixels {
+    fn list_height(&self, now: Instant, layout: &Layout, cx: &App) -> Pixels {
         let (apps, groups) = self.rows.extent(now);
-        (layout.app_row_height() * apps + layout.group_height() * groups)
+        let routes: Pixels = (self.rows.iter())
+            .map(|row| self.routes_height(row, now, layout, cx) * row.presence(now))
+            .sum();
+        (layout.app_row_height() * apps + layout.group_height() * groups + routes)
             .max(layout.empty_height() * self.empty.value(now))
     }
 
@@ -361,7 +425,7 @@ impl FlyoutView {
             layout.chrome_height(has_input)
                 + self.picker_height(Flow::Output, now, layout, cx)
                 + self.picker_height(Flow::Input, now, layout, cx)
-                + self.list_height(now, layout)
+                + self.list_height(now, layout, cx)
         } else {
             layout.message_height(has_input) + self.picker_height(Flow::Input, now, layout, cx)
         };
@@ -388,9 +452,9 @@ impl FlyoutView {
     fn on_key(&mut self, event: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
         match event.keystroke.key.as_str() {
             "escape" => {
-                if let Some(flow) = self.open_picker() {
+                if let Some(opener) = self.open_list().cloned() {
                     self.close_pickers(cx);
-                    self.panel(flow).trigger_focus.focus(window, cx);
+                    opener.focus(window, cx);
                 } else if self.shows_settings() {
                     self.turn_page(false, window, cx);
                 } else {
@@ -420,6 +484,8 @@ impl FlyoutView {
             cx.stop_propagation();
         } else {
             self.last_press = Some(at);
+            self.stay_here();
+            self.relay = FocusRelay::default();
         }
     }
 
@@ -430,11 +496,10 @@ impl FlyoutView {
             }
             return;
         }
-        if let Some(index) = self
-            .rows
-            .iter()
-            .position(|row| row.data.contains_focused(window, cx))
-        {
+        if let Some(index) = self.rows.iter().position(|row| {
+            let handles = [&row.data.focus, &row.data.routes.button];
+            (handles.iter()).any(|handle| handle.contains_focused(window, cx))
+        }) {
             self.scroll.scroll_to_item(index);
         }
     }
@@ -465,15 +530,15 @@ impl FlyoutView {
     }
 
     fn mixer_page(&self, now: Instant, window: &Window, cx: &Context<Self>) -> gpui::Div {
-        let theme = *cx.global::<Theme>();
+        let layout = Layout::new(cx.global::<Theme>());
         let gap = |height: Pixels| div().flex_none().h(height).into_any_element();
         let body = if self.has_device(Flow::Output, cx) {
             vec![
                 gap(px(Layout::PADDING)),
-                self.output_card(now, cx),
+                self.output_card(now, window, cx),
                 gap(Layout::CARD_GAP),
                 self.input_card(now, window, cx),
-                self.section(&theme).into_any_element(),
+                place(&self.panes.section, layout.section_height(), window),
                 self.app_list(now, window, cx),
             ]
         } else {
@@ -487,8 +552,16 @@ impl FlyoutView {
             }
             body
         };
+        div().flex().flex_col().children(body).child(place(
+            &self.panes.footer,
+            layout.footer_height(),
+            window,
+        ))
+    }
+
+    fn footer(&self, cx: &Context<Self>) -> Footer {
         let view = cx.weak_entity();
-        div().flex().flex_col().children(body).child(Footer {
+        Footer {
             version: self.updates.read(cx).current().clone(),
             update: self.update_pill(cx),
             settings_focus: self.settings_focus.clone(),
@@ -497,7 +570,7 @@ impl FlyoutView {
                 let _ = view.update(cx, |view, cx| view.turn_page(true, window, cx));
             }),
             strings: self.strings,
-        })
+        }
     }
 }
 

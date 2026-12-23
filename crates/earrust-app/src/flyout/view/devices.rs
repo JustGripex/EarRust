@@ -12,14 +12,15 @@ use gpui::{
 
 use super::super::device_name;
 use super::super::layout::Layout;
-use super::super::picker::{Picker, Step, Verdict};
+use super::super::picker::{Picker, Step, Verdict, close_all};
 use super::super::pointer_guard::{PointerGuard, ScreenPoint};
+use super::pane::{of, place, place_as, redraw};
 use super::{FlyoutView, duration, scroll_indicator, scrollbar, tab_stop};
 use crate::components::{
-    DeviceTrigger, InputCard, NoInput, OnClick, OnPointer, OutputCard, PickerDetails, PickerRow,
-    Recorders, SpectrumBars, glyph, on_mute_key,
+    DeviceTrigger, InputCard, InputControls, NoInput, Numeral, OnClick, OnPointer, OutputCard,
+    OutputControls, PickerDetails, PickerRow, Recorders, SpectrumBars, glyph, on_mute_key,
 };
-use crate::engine::Target;
+use crate::engine::{Level, Target};
 use crate::motion::{self, Easing};
 use crate::platform::window_fx::NativeWindow;
 use crate::theme::Theme;
@@ -83,31 +84,40 @@ pub(super) fn on_screen(position: Point<Pixels>, window: &Window) -> Option<Scre
 }
 
 impl FlyoutView {
-    pub(super) fn open_picker(&self) -> Option<Flow> {
-        [Flow::Output, Flow::Input]
+    /// What has opened the list that is open, if there is one.
+    pub(super) fn open_list(&self) -> Option<&FocusHandle> {
+        let cards = [&self.output, &self.input]
             .into_iter()
-            .find(|flow| self.panel(*flow).picker.is_open())
+            .map(|panel| (&panel.picker, &panel.trigger_focus));
+        let apps = (self.rows.iter()).map(|row| {
+            let routes = &row.data.routes;
+            (&routes.picker, &routes.button)
+        });
+        cards
+            .chain(apps)
+            .find(|(picker, _)| picker.is_open())
+            .map(|(_, focus)| focus)
     }
 
     /// Everything is about to be somewhere else, so whatever is under the
     /// pointer then must not get a click that was not meant for it.
-    fn guard_clicks(&mut self) {
+    pub(super) fn guard_clicks(&mut self) {
         self.guard = PointerGuard::new(self.last_press, Instant::now());
     }
 
+    /// Closes all lists, those of the apps as well.
     pub(super) fn close_pickers(&mut self, cx: &mut Context<Self>) {
-        if self.open_picker().is_none() {
-            return;
-        }
-        self.guard_clicks();
+        self.fold_notes(cx);
         let duration = resize_duration(cx);
-        for flow in [Flow::Output, Flow::Input] {
-            self.panel_mut(flow).picker.close(duration, Instant::now());
+        let cards = [&mut self.output.picker, &mut self.input.picker];
+        let apps = (self.rows.iter_mut()).map(|row| &mut row.data.routes.picker);
+        if close_all(cards.into_iter().chain(apps), duration, Instant::now()) {
+            self.guard_clicks();
+            cx.notify();
         }
-        cx.notify();
     }
 
-    /// Opens a list, and closes the other one.
+    /// Opens a list, and closes any other one.
     fn show_picker(&mut self, flow: Flow, cx: &mut Context<Self>) {
         self.close_pickers(cx);
         self.guard_clicks();
@@ -153,17 +163,13 @@ impl FlyoutView {
             }
             return;
         }
-        let step = match key {
-            "up" => Step::Previous,
-            "down" => Step::Next,
-            "home" => Step::First,
-            "end" => Step::Last,
-            "right" | "left" => {
-                self.unfold_highlighted(flow, key == "right", cx);
-                cx.stop_propagation();
-                return;
-            }
-            _ => return,
+        if matches!(key, "right" | "left") {
+            self.unfold_highlighted(flow, key == "right", cx);
+            cx.stop_propagation();
+            return;
+        }
+        let Some(step) = Step::for_key(key) else {
+            return;
         };
         cx.stop_propagation();
         let panel = self.panel_mut(flow);
@@ -182,7 +188,7 @@ impl FlyoutView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let moves = matches!(event.keystroke.key.as_str(), "up" | "down" | "home" | "end");
+        let moves = Step::for_key(&event.keystroke.key).is_some();
         if moves && !event.keystroke.modifiers.modified() && self.panel(flow).picker.is_open() {
             self.panel(flow).trigger_focus.focus(window, cx);
             self.on_trigger_key(flow, event, cx);
@@ -246,8 +252,18 @@ impl FlyoutView {
         content.min(available.max(layout.min_picker_height()))
     }
 
-    fn trigger(&self, device: &DeviceInfo, now: Instant, cx: &Context<Self>) -> DeviceTrigger {
-        let flow = device.flow;
+    pub(super) fn trigger(
+        &self,
+        flow: Flow,
+        now: Instant,
+        window: &Window,
+        cx: &Context<Self>,
+    ) -> Option<AnyElement> {
+        let device = self.mixer.read(cx).default_device(flow)?;
+        let trailing = match flow {
+            Flow::Output => None,
+            Flow::Input => self.recorders(device, window, cx),
+        };
         let panel = self.panel(flow);
         let strings = self.strings;
         let (id, direction, action) = match flow {
@@ -266,7 +282,7 @@ impl FlyoutView {
             motion::progress(panel.arrived, now, motion::SWITCH, Easing::Out)
         };
         let (click, key) = (cx.weak_entity(), cx.weak_entity());
-        DeviceTrigger {
+        let trigger = DeviceTrigger {
             id,
             glyph: glyph::for_device(device.form_factor),
             name: SharedString::from(name.to_owned()),
@@ -275,7 +291,7 @@ impl FlyoutView {
             action: SharedString::from(action),
             muted: device.muted,
             open: panel.picker.is_open(),
-            trailing: None,
+            trailing,
             arrival,
             focus: panel.trigger_focus.clone(),
             on_click: Rc::new(move |event, _, cx| {
@@ -284,27 +300,64 @@ impl FlyoutView {
             on_key: Rc::new(move |event, _, cx| {
                 let _ = key.update(cx, |view, cx| view.on_trigger_key(flow, event, cx));
             }),
-        }
+        };
+        Some(trigger.into_any_element())
     }
 
-    pub(super) fn output_card(&self, now: Instant, cx: &Context<Self>) -> AnyElement {
+    pub(super) fn output_card(
+        &self,
+        now: Instant,
+        window: &Window,
+        cx: &Context<Self>,
+    ) -> AnyElement {
         let Some(device) = self.mixer.read(cx).default_device(Flow::Output) else {
             return div().into_any_element();
         };
-        let target = target(device);
+        let layout = Layout::new(cx.global::<Theme>());
+        let panes = &self.panes;
         let card = OutputCard {
-            trigger: self.trigger(device, now, cx),
-            picker: self.picker(Flow::Output, now, cx),
+            trigger: self.trigger_pane(Flow::Output, &layout, window),
+            picker: self.picker_pane(Flow::Output, now, &layout, window, cx),
+            numeral: place_as(&panes.numeral, Numeral::place(), window),
+            spectrum: place_as(&panes.spectrum, SpectrumBars::place(), window),
+            controls: place(
+                of(&panes.controls, Flow::Output),
+                Layout::MASTER_CONTROLS,
+                window,
+            ),
+        };
+        let on_mute = self.toggle_mute(target(device));
+        frame("output-card", Some(on_mute), card, cx)
+    }
+
+    pub(super) fn numeral(&self, cx: &App) -> Option<AnyElement> {
+        let device = self.mixer.read(cx).default_device(Flow::Output)?;
+        let numeral = Numeral {
             volume: device.volume,
             muted: device.muted,
-            spectrum: SpectrumBars::new(self.visualizer.bars(), device.muted),
+        };
+        Some(numeral.into_any_element())
+    }
+
+    pub(super) fn spectrum(&self, cx: &App) -> Option<AnyElement> {
+        let device = self.mixer.read(cx).default_device(Flow::Output)?;
+        Some(SpectrumBars::new(self.visualizer.bars(), device.muted).into_any_element())
+    }
+
+    pub(super) fn output_controls(&self, cx: &App) -> Option<AnyElement> {
+        let device = self.mixer.read(cx).default_device(Flow::Output)?;
+        let target = target(device);
+        let controls = OutputControls {
+            name: SharedString::from(device_name::split(&device.name).0.to_owned()),
+            volume: device.volume,
+            muted: device.muted,
             focus: self.output.volume_focus.clone(),
             target: target.clone(),
             on_volume: self.change_volume(target.clone()),
-            on_mute: self.toggle_mute(target.clone()),
+            on_mute: self.toggle_mute(target),
             strings: self.strings,
         };
-        frame("output-card", Some(self.toggle_mute(target)), card, cx)
+        Some(controls.into_any_element())
     }
 
     pub(super) fn input_card(
@@ -317,22 +370,64 @@ impl FlyoutView {
             let strings = self.strings;
             return frame("input-card", None, NoInput { strings }, cx);
         };
-        let target = target(device);
-        let mut trigger = self.trigger(device, now, cx);
-        trigger.trailing = self.recorders(device, window, cx);
+        let layout = Layout::new(cx.global::<Theme>());
+        let controls = of(&self.panes.controls, Flow::Input);
         let card = InputCard {
-            trigger,
-            picker: self.picker(Flow::Input, now, cx),
+            trigger: self.trigger_pane(Flow::Input, &layout, window),
+            picker: self.picker_pane(Flow::Input, now, &layout, window, cx),
+            controls: place(controls, Layout::ROW_CONTROLS, window),
+        };
+        let on_mute = self.toggle_mute(target(device));
+        frame("input-card", Some(on_mute), card, cx)
+    }
+
+    pub(super) fn input_controls(&self, cx: &App) -> Option<AnyElement> {
+        let device = self.mixer.read(cx).default_device(Flow::Input)?;
+        let target = target(device);
+        let controls = InputControls {
+            name: SharedString::from(device_name::split(&device.name).0.to_owned()),
             volume: device.volume,
             muted: device.muted,
             level: self.meters.device(&device.id).mono(),
             focus: self.input.volume_focus.clone(),
             target: target.clone(),
             on_volume: self.change_volume(target.clone()),
-            on_mute: self.toggle_mute(target.clone()),
+            on_mute: self.toggle_mute(target),
             strings: self.strings,
         };
-        frame("input-card", Some(self.toggle_mute(target)), card, cx)
+        Some(controls.into_any_element())
+    }
+
+    /// The part of [`Self::redraw_levels`] that is about the input card.
+    pub(super) fn redraw_input_level(&mut self, pulses: bool, cx: &mut Context<Self>) {
+        let device = self.mixer.read(cx).default_device(Flow::Input);
+        let level = device.map_or_else(Level::default, |device| self.meters.device(&device.id));
+        let records = pulses && device.is_some_and(is_recording);
+        if self.input_level != level {
+            self.input_level = level;
+            redraw(of(&self.panes.controls, Flow::Input), cx);
+        }
+        if records {
+            redraw(of(&self.panes.triggers, Flow::Input), cx);
+        }
+    }
+
+    fn trigger_pane(&self, flow: Flow, layout: &Layout, window: &Window) -> AnyElement {
+        let height = layout.device_row_height();
+        place(of(&self.panes.triggers, flow), height, window)
+    }
+
+    fn picker_pane(
+        &self,
+        flow: Flow,
+        now: Instant,
+        layout: &Layout,
+        window: &Window,
+        cx: &App,
+    ) -> Option<AnyElement> {
+        let height = self.picker_height(flow, now, layout, cx);
+        let is_shown = self.panel(flow).picker.openness(now) > 0.0;
+        is_shown.then(|| place(of(&self.panes.pickers, flow), height, window))
     }
 
     /// Who is recording. For information only: an app's own volume cannot be
@@ -358,7 +453,12 @@ impl FlyoutView {
         })
     }
 
-    fn picker(&self, flow: Flow, now: Instant, cx: &Context<Self>) -> Option<AnyElement> {
+    pub(super) fn picker(
+        &self,
+        flow: Flow,
+        now: Instant,
+        cx: &Context<Self>,
+    ) -> Option<AnyElement> {
         let theme = *cx.global::<Theme>();
         let layout = Layout::new(&theme);
         let panel = self.panel(flow);
@@ -397,7 +497,7 @@ impl FlyoutView {
             .children(rows);
         Some(
             div()
-                .flex_none()
+                .w_full()
                 .h(height * openness)
                 .overflow_hidden()
                 .opacity(openness)
@@ -440,7 +540,7 @@ impl FlyoutView {
             name: SharedString::from(name.to_owned()),
             full_name: SharedString::from(device.name.clone()),
             adapter: SharedString::from(device_name::split(&device.name).1.to_owned()),
-            volume: device.volume,
+            volume: Some(device.volume),
             muted: device.muted,
             is_current: device.is_default,
             is_for_calls: device.is_default_communications,
@@ -462,10 +562,10 @@ impl FlyoutView {
                 view.panel_mut(flow).picker.press(id, pointer);
             }),
             on_click: activate(Self::on_row_click),
-            on_details: activate(|view, flow, id, cx| {
+            on_details: Some(activate(|view, flow, id, cx| {
                 let show = !view.panel(flow).picker.has_details(id);
                 view.unfold(flow, id, show, cx);
-            }),
+            })),
             strings: self.strings,
         }
     }
@@ -507,13 +607,17 @@ pub(super) fn ids(devices: &[DeviceInfo]) -> Vec<&str> {
     devices.iter().map(|device| device.id.as_str()).collect()
 }
 
+fn is_recording(device: &DeviceInfo) -> bool {
+    (device.apps.iter()).any(|app| app.state == SessionState::Active)
+}
+
 fn target(device: &DeviceInfo) -> Target {
     Target::Device {
         device: device.id.clone(),
     }
 }
 
-fn resize_duration(cx: &App) -> Duration {
+pub(super) fn resize_duration(cx: &App) -> Duration {
     duration(!cx.global::<Theme>().reduce_motion, motion::RESIZE)
 }
 

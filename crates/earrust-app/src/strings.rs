@@ -15,6 +15,12 @@ pub struct Strings {
     pub used_for_calls: &'static str,
     /// Opens volume and further options of a device in a list.
     pub adjust: &'static str,
+    /// Opens the list of outputs for an app. {} is its name.
+    pub app_output: &'static str,
+    /// The first entry of that list: wherever the default output is.
+    pub follow_default: &'static str,
+    /// Windows did not send the app where the user wanted it.
+    pub route_rejected: &'static str,
     pub system_sounds: &'static str,
     /// Follows the names of the apps that record.
     pub recording: &'static str,
@@ -104,6 +110,9 @@ static ENGLISH: Strings = Strings {
     use_for_calls: "Use for calls too",
     used_for_calls: "Used for calls",
     adjust: "Volume and options",
+    app_output: "Output for {}",
+    follow_default: "Follow the default",
+    route_rejected: "Windows did not change the output",
     system_sounds: "System Sounds",
     recording: "is recording",
     no_input: "No input device",
@@ -181,6 +190,9 @@ static TURKISH: Strings = Strings {
     use_for_calls: "Aramalarda da kullan",
     used_for_calls: "Aramalarda kullanılıyor",
     adjust: "Ses düzeyi ve seçenekler",
+    app_output: "{} için çıkış",
+    follow_default: "Varsayılanı izle",
+    route_rejected: "Windows çıkışı değiştirmedi",
     system_sounds: "Sistem Sesleri",
     recording: "kayıt yapıyor",
     no_input: "Giriş aygıtı yok",

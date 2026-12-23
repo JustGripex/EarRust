@@ -8,40 +8,62 @@ use gpui::{
 };
 
 use super::{
-    Avatar, DeviceTrigger, MuteButton, OnChange, OnClick, Percent, Slider, SliderSize, StateDot,
-    Tooltip, glyph, icon,
+    Avatar, MuteButton, OnChange, OnClick, Percent, Slider, SliderSize, StateDot, Tooltip, glyph,
+    icon,
 };
 use crate::engine::{Level, Target};
 use crate::flyout::Layout;
 use crate::strings::Strings;
 use crate::theme::Theme;
 
+/// Arranges the parts of the card, which are drawn independently.
 #[derive(IntoElement)]
 pub struct InputCard {
-    pub trigger: DeviceTrigger,
+    pub trigger: AnyElement,
     /// The list of devices, unfolding under the trigger.
     pub picker: Option<AnyElement>,
+    pub controls: AnyElement,
+}
+
+impl RenderOnce for InputCard {
+    fn render(self, _: &mut Window, _: &mut App) -> impl IntoElement {
+        div()
+            .p(Layout::CARD_PADDING)
+            .flex()
+            .flex_col()
+            .child(self.trigger)
+            .children(self.picker)
+            .child(self.controls)
+    }
+}
+
+/// Mute button, slider and volume of the card.
+#[derive(IntoElement)]
+pub struct InputControls {
+    /// Of the device, without its adapter.
+    pub name: SharedString,
     pub volume: f32,
     pub muted: bool,
     pub level: Level,
     pub focus: FocusHandle,
-    /// What the card's slider controls.
+    /// What the slider controls.
     pub target: Target,
     pub on_volume: OnChange,
     pub on_mute: OnClick,
     pub strings: &'static Strings,
 }
 
-impl RenderOnce for InputCard {
+impl RenderOnce for InputControls {
     fn render(self, _: &mut Window, _: &mut App) -> impl IntoElement {
         let mute_label = if self.muted {
             self.strings.unmute
         } else {
             self.strings.mute
         };
-        let label = format!("{} – {}", self.strings.volume, self.trigger.name);
-        let controls = div()
+        let label = format!("{} – {}", self.strings.volume, self.name);
+        div()
             .flex_none()
+            .w_full()
             .h(Layout::ROW_CONTROLS)
             .pr(px(8.0))
             .flex()
@@ -66,14 +88,7 @@ impl RenderOnce for InputCard {
             .child(Percent {
                 volume: self.volume,
                 muted: self.muted,
-            });
-        div()
-            .p(Layout::CARD_PADDING)
-            .flex()
-            .flex_col()
-            .child(self.trigger)
-            .children(self.picker)
-            .child(controls)
+            })
     }
 }
 

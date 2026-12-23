@@ -11,6 +11,7 @@ use earrust_core::{AudioEngine, AudioEvent, DevicePeak, Flow, Snapshot};
 
 use super::demo::DemoMixer;
 use super::read_only::ReadOnly;
+use super::route::{self, AppRef, Route};
 
 /// First pause after a failed attempt to start the engine.
 const FIRST_RETRY_DELAY: Duration = Duration::from_secs(1);
@@ -60,6 +61,17 @@ pub enum Command {
         flow: Flow,
         device: String,
     },
+    /// Send the sound of an app somewhere else, wherever it plays now.
+    RouteApp {
+        app: AppRef,
+        route: Route,
+    },
+    /// Answer with where the sound of an app is sent.
+    QueryRoute {
+        app: AppRef,
+        /// Comes back with the answer.
+        request: u64,
+    },
     /// Answer with fresh peak values of these devices once.
     PollPeaks {
         devices: Vec<String>,
@@ -75,6 +87,13 @@ pub enum Update {
     Snapshot(Snapshot),
     /// Without the devices that have just gone away.
     Peaks(Vec<DevicePeak>),
+    /// `None` if there is no single answer for the whole app, or none at all.
+    Route {
+        request: u64,
+        route: Option<Route>,
+    },
+    /// The sound of this app could not be sent where it was asked to go.
+    RouteRejected(AppRef),
     /// The engine could not start or has stopped; the bridge keeps retrying.
     Unavailable,
 }
@@ -145,6 +164,8 @@ impl From<earrust_core::Error> for Failure {
 pub trait Backend {
     fn snapshot(&mut self) -> Result<Snapshot, Failure>;
     fn peaks(&mut self, device: &str) -> Result<DevicePeak, Failure>;
+    /// Where an app is sent, if all of its processes go the same way.
+    fn route(&mut self, app: &AppRef) -> Result<Option<Route>, Failure>;
     fn execute(&mut self, command: &Command) -> Result<(), Failure>;
 }
 
@@ -155,6 +176,12 @@ impl Backend for AudioEngine {
 
     fn peaks(&mut self, device: &str) -> Result<DevicePeak, Failure> {
         Ok(self.peaks_for(device)?)
+    }
+
+    fn route(&mut self, app: &AppRef) -> Result<Option<Route>, Failure> {
+        let snapshot = AudioEngine::snapshot(self)?;
+        let processes = route::processes(&snapshot, app).ok_or(Failure::Rejected)?;
+        route::common(&processes, |pid| Ok(self.app_route(pid)?.into()))
     }
 
     fn execute(&mut self, command: &Command) -> Result<(), Failure> {
@@ -171,7 +198,15 @@ impl Backend for AudioEngine {
             Command::SetCommunicationsDevice { device, .. } => {
                 self.set_default_communications_device(device)
             }
-            Command::PollPeaks { .. } | Command::Refresh | Command::Changed => Ok(()),
+            Command::RouteApp { app, route } => {
+                let snapshot = AudioEngine::snapshot(self)?;
+                let processes = route::processes(&snapshot, app).ok_or(Failure::Rejected)?;
+                return route::pin_all(&processes, |pid| Ok(self.route_app(pid, route.device())?));
+            }
+            Command::PollPeaks { .. }
+            | Command::QueryRoute { .. }
+            | Command::Refresh
+            | Command::Changed => Ok(()),
         }
         .map_err(Failure::from)
     }
@@ -194,10 +229,10 @@ fn run(
 ) {
     match source {
         Source::Demo => {
-            serve(&mut DemoMixer::new(), commands, updates);
+            serve(&mut DemoMixer::new(events.clone()), commands, updates);
         }
         Source::DemoEmpty => {
-            serve(&mut DemoMixer::empty(), commands, updates);
+            serve(&mut DemoMixer::empty(events.clone()), commands, updates);
         }
         Source::System => run_engine(commands, events, updates, false),
         Source::SystemReadOnly => run_engine(commands, events, updates, true),
@@ -328,6 +363,16 @@ fn execute_all(
                     .send_blocking(Update::Peaks(peaks))
                     .map_err(|_| End::Closed)?;
             }
+            Command::QueryRoute { app, request } => {
+                let route = match backend.route(&app) {
+                    Ok(route) => route,
+                    Err(Failure::Rejected) => None,
+                    Err(Failure::Stopped) => return Err(End::Stopped),
+                };
+                updates
+                    .send_blocking(Update::Route { request, route })
+                    .map_err(|_| End::Closed)?;
+            }
             Command::Changed => outcome.changed = true,
             Command::Refresh => outcome.refresh = true,
             // Without the volume that came with it, this would make the old
@@ -344,6 +389,12 @@ fn execute_all(
                     // snapshot corrects it.
                     Err(Failure::Rejected) => {
                         outcome.refresh = true;
+                        // Nothing on screen would tell otherwise.
+                        if let Command::RouteApp { app, .. } = &command {
+                            updates
+                                .send_blocking(Update::RouteRejected(app.clone()))
+                                .map_err(|_| End::Closed)?;
+                        }
                         rejected.push(command);
                     }
                 }
@@ -409,7 +460,10 @@ fn same_target(a: &Command, b: &Command) -> bool {
 
 fn supersedes(later: &Command, earlier: &Command) -> bool {
     match (later, earlier) {
-        (Command::PollPeaks { .. }, Command::PollPeaks { .. }) => true,
+        // Only the latest answer is of any use.
+        (Command::PollPeaks { .. }, Command::PollPeaks { .. })
+        | (Command::QueryRoute { .. }, Command::QueryRoute { .. }) => true,
+        (Command::RouteApp { app, .. }, Command::RouteApp { app: other, .. }) => app == other,
         // Output and input each have their own defaults.
         (Command::SetDefaultDevice { flow, .. }, Command::SetDefaultDevice { flow: other, .. })
         | (
@@ -486,6 +540,76 @@ mod tests {
             coalesce(batch),
             vec![pick(Flow::Input, "m"), calls, pick(Flow::Output, "b")]
         );
+    }
+
+    fn route(app: &str, device: &str) -> Command {
+        Command::RouteApp {
+            app: app_ref(app),
+            route: Route::Device(device.into()),
+        }
+    }
+
+    fn app_ref(app: &str) -> AppRef {
+        AppRef {
+            device: "d".into(),
+            app: app.into(),
+        }
+    }
+
+    #[test]
+    fn only_a_later_route_of_the_same_app_cancels_a_route() {
+        let mute = Command::SetAppMute {
+            device: "d".into(),
+            app: "a".into(),
+            muted: false,
+        };
+        let batch = vec![
+            route("a", "x"),
+            app_volume("a", 0.1),
+            route("b", "x"),
+            mute.clone(),
+            app_volume("a", 0.2),
+            route("a", "y"),
+            poll("d"),
+            Command::Refresh,
+        ];
+        assert_eq!(
+            coalesce(batch),
+            vec![
+                app_volume("a", 0.2),
+                route("b", "x"),
+                mute,
+                route("a", "y"),
+                poll("d"),
+                Command::Refresh,
+            ]
+        );
+        // Going back and forth ends where the user went last.
+        let batch = vec![route("a", "x"), route("a", "y"), route("a", "x")];
+        assert_eq!(coalesce(batch), vec![route("a", "x")]);
+        // The same app on another device may consist of other processes.
+        let elsewhere = Command::RouteApp {
+            app: AppRef {
+                device: "e".into(),
+                app: "a".into(),
+            },
+            route: Route::Default,
+        };
+        let batch = vec![route("a", "x"), elsewhere];
+        assert_eq!(coalesce(batch.clone()), batch);
+    }
+
+    #[test]
+    fn a_question_is_answered_as_of_the_routes_before_it() {
+        let ask = |app, request| Command::QueryRoute {
+            app: app_ref(app),
+            request,
+        };
+        let batch = vec![ask("a", 1), route("a", "x"), ask("a", 2)];
+        assert_eq!(coalesce(batch), vec![route("a", "x"), ask("a", 2)]);
+        // Only one list is open at a time.
+        let batch = vec![ask("a", 1), ask("b", 2)];
+        assert_eq!(coalesce(batch), vec![ask("b", 2)]);
     }
 
     #[test]
@@ -583,6 +707,7 @@ mod tests {
     struct Fake {
         executed: Vec<Command>,
         volume_failure: Option<Failure>,
+        route_failure: Option<Failure>,
         snapshots_left: usize,
     }
 
@@ -596,7 +721,17 @@ mod tests {
             Err(Failure::Rejected)
         }
 
+        fn route(&mut self, app: &AppRef) -> Result<Option<Route>, Failure> {
+            match self.route_failure {
+                Some(failure) => Err(failure),
+                None => Ok(Some(Route::Device(app.app.clone()))),
+            }
+        }
+
         fn execute(&mut self, command: &Command) -> Result<(), Failure> {
+            if let (Command::RouteApp { .. }, Some(failure)) = (command, self.route_failure) {
+                return Err(failure);
+            }
             if let (true, Some(failure)) = (is_volume(command), self.volume_failure) {
                 return Err(failure);
             }
@@ -619,6 +754,52 @@ mod tests {
         // An unmute on its own is fine.
         execute_all(&mut backend, vec![mute(false)], &updates).expect("still running");
         assert_eq!(backend.executed, vec![mute(false)]);
+    }
+
+    #[test]
+    fn a_rejected_route_is_reported_and_the_rest_goes_on() {
+        let (updates, receiver) = async_channel::unbounded();
+        let batch = || vec![route("a", "x"), app_volume("a", 0.1)];
+        let mut backend = Fake::default();
+        let outcome = execute_all(&mut backend, batch(), &updates).expect("still running");
+        assert!(outcome.changed && !outcome.refresh);
+        assert_eq!(backend.executed, batch());
+        assert!(receiver.is_empty(), "the next snapshot tells");
+
+        let mut backend = Fake {
+            route_failure: Some(Failure::Rejected),
+            ..Fake::default()
+        };
+        execute_all(&mut backend, batch(), &updates).expect("still running");
+        assert_eq!(backend.executed, vec![app_volume("a", 0.1)]);
+        assert!(matches!(
+            receiver.try_recv(),
+            Ok(Update::RouteRejected(app)) if app == app_ref("a")
+        ));
+    }
+
+    #[test]
+    fn a_route_that_cannot_be_told_is_still_an_answer() {
+        let (updates, receiver) = async_channel::unbounded();
+        let ask = |route_failure| {
+            let mut backend = Fake {
+                route_failure,
+                ..Fake::default()
+            };
+            let batch = vec![Command::QueryRoute {
+                app: app_ref("a"),
+                request: 7,
+            }];
+            let result = execute_all(&mut backend, batch, &updates);
+            assert!(result.is_err() || !result.is_ok_and(|it| it.changed || it.refresh));
+            match receiver.try_recv() {
+                Ok(Update::Route { request: 7, route }) => Some(route),
+                _ => None,
+            }
+        };
+        assert_eq!(ask(None), Some(Some(Route::Device("a".into()))));
+        assert_eq!(ask(Some(Failure::Rejected)), Some(None));
+        assert_eq!(ask(Some(Failure::Stopped)), None);
     }
 
     #[test]

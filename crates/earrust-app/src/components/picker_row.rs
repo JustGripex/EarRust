@@ -1,5 +1,5 @@
-//! One device in the list. Clicking it makes it the default device at once;
-//! its volume can be changed without that in the options underneath.
+//! One device in a list. Clicking it chooses it at once; in the lists of the
+//! cards its volume can be changed without that in the options underneath.
 
 use std::rc::Rc;
 
@@ -37,9 +37,10 @@ pub struct PickerRow {
     pub name: SharedString,
     pub full_name: SharedString,
     pub adapter: SharedString,
-    pub volume: f32,
+    /// Shown at the end of the row where it matters for the choice.
+    pub volume: Option<f32>,
     pub muted: bool,
-    /// The default device.
+    /// The device in use.
     pub is_current: bool,
     /// The default device for calls.
     pub is_for_calls: bool,
@@ -51,7 +52,8 @@ pub struct PickerRow {
     pub on_hover: OnPointer,
     pub on_press: OnPointer,
     pub on_click: OnClick,
-    pub on_details: OnClick,
+    /// Shows or hides the options, if the row has any.
+    pub on_details: Option<OnClick>,
     pub strings: &'static Strings,
 }
 
@@ -113,39 +115,39 @@ impl RenderOnce for PickerRow {
             .when(self.is_current, |element| {
                 element.child(icon(glyph::CHECK, metric.text_small, color.text))
             })
-            .child(
-                div()
-                    .flex_none()
-                    .w(metric.text_small * 2.8)
-                    .text_right()
-                    .text_size(metric.text_small)
-                    .text_color(color.text_muted)
-                    .tabular()
-                    .child(if self.muted {
-                        icon(glyph::MUTED, metric.text_small, color.text_muted)
-                            .ml_auto()
-                            .into_any_element()
-                    } else {
-                        format!("{}%", (self.volume * 100.0).round()).into_any_element()
-                    }),
-            );
-        // The button would be noise on every row, but its place is kept.
-        let options = div().flex_none().w(square(OPTIONS_SIZE, &theme)).when(
-            highlighted || self.is_unfolded,
-            |element| {
+            .when_some(self.volume, |element, volume| {
                 element.child(
-                    IconButton::new(
-                        "options",
-                        glyph::ADJUST,
-                        self.strings.adjust,
-                        self.on_details,
-                    )
-                    .size(OPTIONS_SIZE)
-                    // The arrow keys do the same without leaving the list.
-                    .skipped_by_tab(),
+                    div()
+                        .flex_none()
+                        .w(metric.text_small * 2.8)
+                        .text_right()
+                        .text_size(metric.text_small)
+                        .text_color(color.text_muted)
+                        .tabular()
+                        .child(if self.muted {
+                            icon(glyph::MUTED, metric.text_small, color.text_muted)
+                                .ml_auto()
+                                .into_any_element()
+                        } else {
+                            format!("{}%", (volume * 100.0).round()).into_any_element()
+                        }),
                 )
-            },
-        );
+            });
+        let is_plain = self.on_details.is_none();
+        // The button would be noise on every row, but its place is kept.
+        let options = self.on_details.map(|on_details| {
+            div().flex_none().w(square(OPTIONS_SIZE, &theme)).when(
+                highlighted || self.is_unfolded,
+                |element| {
+                    element.child(
+                        IconButton::new("options", glyph::ADJUST, self.strings.adjust, on_details)
+                            .size(OPTIONS_SIZE)
+                            // The arrow keys do the same without leaving the list.
+                            .skipped_by_tab(),
+                    )
+                },
+            )
+        });
         let spring_id = (self.id.clone(), "highlight");
         div()
             .id(self.id)
@@ -160,7 +162,7 @@ impl RenderOnce for PickerRow {
                     .flex()
                     .items_center()
                     .gap(px(4.0))
-                    .pr(px(3.0))
+                    .pr(px(if is_plain { 10.0 } else { 3.0 }))
                     .rounded(metric.radius_control)
                     .border_1()
                     .border_color(if highlighted && theme.high_contrast {
@@ -169,7 +171,7 @@ impl RenderOnce for PickerRow {
                         alpha(color.focus_ring, 0.0)
                     })
                     .child(choice)
-                    .child(options)
+                    .children(options)
                     .with_spring(
                         spring_id,
                         motion::feedback(highlighted),

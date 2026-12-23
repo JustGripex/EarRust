@@ -11,9 +11,9 @@ use std::time::{Duration, Instant};
 use anyhow::{Context as _, Result};
 use async_channel::{Receiver, Sender};
 use gpui::{
-    AppContext, AsyncApp, Bounds, Context, Entity, FutureExt, GraphicalEnvironment, Subscription,
-    WeakEntity, WindowBackgroundAppearance, WindowBounds, WindowHandle, WindowKind, WindowOptions,
-    WindowingRequest, point, px, size,
+    App, AppContext, AsyncApp, Bounds, Context, Entity, FutureExt, GraphicalEnvironment,
+    Subscription, WeakEntity, Window, WindowBackgroundAppearance, WindowBounds, WindowHandle,
+    WindowKind, WindowOptions, WindowingRequest, point, px, size,
 };
 
 use super::click_guard::ClickGuard;
@@ -58,6 +58,8 @@ pub struct Flyout {
     openness: Tween,
     anchor: Option<Anchor>,
     theme_changed: bool,
+    /// Whether the last frame has left the window where it is going to stay.
+    at_rest: bool,
     signals: Sender<Signal>,
     subscription: Option<Subscription>,
 }
@@ -99,6 +101,7 @@ impl Flyout {
             openness: Tween::at(0.0, Instant::now()),
             anchor: None,
             theme_changed: false,
+            at_rest: false,
             signals,
             subscription: None,
         }
@@ -150,6 +153,7 @@ impl Flyout {
     pub fn reposition(&mut self) {
         if self.anchor.is_some() {
             self.anchor = Some(self.find_anchor());
+            self.at_rest = false;
         }
     }
 
@@ -187,6 +191,7 @@ impl Flyout {
         };
         self.openness
             .animate_to(target, duration, easing, Instant::now());
+        self.at_rest = false;
     }
 
     fn on_view_event(&mut self, event: &FlyoutEvent, cx: &mut Context<Self>) {
@@ -200,11 +205,20 @@ impl Flyout {
         }
     }
 
+    /// Whether [`Self::frame`] would find nothing to do.
+    fn is_idle(&self, window: &Window, cx: &App) -> bool {
+        self.wanted
+            && self.at_rest
+            && !self.theme_changed
+            && (window.root::<FlyoutView>().flatten())
+                .is_some_and(|view| view.read(cx).is_idle(Instant::now(), cx))
+    }
+
     /// Advances everything by one frame; `None` when the window can go.
     fn frame(
         &mut self,
         window: WindowHandle<FlyoutView>,
-        ask_for_next: bool,
+        next_frame: NextFrame,
         cx: &mut Context<Self>,
     ) -> Result<Option<Frame>> {
         let now = Instant::now();
@@ -213,14 +227,14 @@ impl Flyout {
         }
         let anchor = self.anchor.context("the flyout has not been placed")?;
         let mut next = None;
+        self.at_rest = self.wanted && !self.openness.is_running(now);
+        let this = cx.weak_entity();
         let height = window.update(cx, |view, window, cx| {
-            if ask_for_next {
+            if next_frame != NextFrame::AlreadyAsked {
                 let (sender, receiver) = async_channel::bounded(1);
                 next = Some(receiver);
-                window.on_next_frame(move |_, _| {
-                    // The receiver is gone if the window closes meanwhile.
-                    let _ = sender.try_send(());
-                });
+                let may_skip = next_frame == NextFrame::IfNeeded;
+                call_back(this, may_skip, sender, window);
             }
             view.set_max_height(anchor.max_height(), cx);
             view.frame(now, cx)
@@ -237,6 +251,34 @@ impl Flyout {
             next,
         }))
     }
+}
+
+/// Whether to be told about the next display frame.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum NextFrame {
+    /// The answer to an earlier request is still outstanding.
+    AlreadyAsked,
+    Any,
+    /// The next one that has something to do.
+    IfNeeded,
+}
+
+/// Sends once at the start of a display frame. Displays refresh far more often
+/// than anything here moves, and waking the loop costs more than all it does,
+/// so frames that nobody needs may be skipped.
+fn call_back(this: WeakEntity<Flyout>, may_skip: bool, sender: Sender<()>, window: &Window) {
+    window.on_next_frame(move |window, cx| {
+        let is_idle = may_skip
+            && this
+                .read_with(cx, |flyout, cx| flyout.is_idle(window, cx))
+                .unwrap_or(false);
+        if is_idle {
+            call_back(this, may_skip, sender, window);
+        } else {
+            // The receiver is gone if the window closes meanwhile.
+            let _ = sender.try_send(());
+        }
+    });
 }
 
 /// Watches over a flyout that was denied the focus. It would never lose it
@@ -264,6 +306,11 @@ impl FocusGuard {
             retries: Self::RETRIES,
             other: None,
         }
+    }
+
+    /// Whether there is nothing left to watch.
+    fn is_done(&self) -> bool {
+        !self.wanted
     }
 
     /// Called every frame with the window that has the focus.
@@ -410,7 +457,17 @@ async fn drive(
     let mut focus_guard = None;
     let mut opacity = 0.0;
     let mut next: Option<Receiver<()>> = None;
-    while let Some(frame) = this.update(cx, |this, cx| this.frame(window, next.is_none(), cx))?? {
+    loop {
+        // A flyout without the focus has to look for it all the time.
+        let has_settled = focus_guard.as_ref().is_some_and(FocusGuard::is_done);
+        let next_frame = match next {
+            Some(_) => NextFrame::AlreadyAsked,
+            None if has_settled => NextFrame::IfNeeded,
+            None => NextFrame::Any,
+        };
+        let Some(frame) = this.update(cx, |this, cx| this.frame(window, next_frame, cx))?? else {
+            break;
+        };
         if let Some(theme) = frame.theme {
             native.apply_theme(&theme);
         }

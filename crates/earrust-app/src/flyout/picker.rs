@@ -26,6 +26,33 @@ pub enum Step {
     Last,
 }
 
+impl Step {
+    pub fn for_key(key: &str) -> Option<Self> {
+        match key {
+            "up" => Some(Self::Previous),
+            "down" => Some(Self::Next),
+            "home" => Some(Self::First),
+            "end" => Some(Self::Last),
+            _ => None,
+        }
+    }
+}
+
+/// Closes whichever of these lists is open; there should never be more than
+/// one. Returns whether there was any.
+pub fn close_all<'a>(
+    pickers: impl IntoIterator<Item = &'a mut Picker>,
+    duration: Duration,
+    now: Instant,
+) -> bool {
+    let mut any = false;
+    for picker in pickers {
+        any |= picker.is_open();
+        picker.close(duration, now);
+    }
+    any
+}
+
 pub struct Picker {
     reveal: Tween,
     /// The ids in display order. Fixed when the list opens: rows trading
@@ -82,6 +109,13 @@ impl Picker {
 
     pub fn highlighted(&self) -> Option<&str> {
         self.highlighted.as_deref()
+    }
+
+    /// Highlights a row unless the user has already gone to another one.
+    pub fn suggest(&mut self, device: &str) {
+        if self.highlighted.is_none() && self.order.iter().any(|id| id == device) {
+            self.highlighted = Some(device.to_owned());
+        }
     }
 
     /// The devices in the list, from top to bottom.
@@ -338,6 +372,40 @@ mod tests {
         picker.sync(&DEVICES);
         picker.step(Step::Next);
         assert_eq!(picker.highlighted(), Some("a"));
+    }
+
+    #[test]
+    fn a_late_suggestion_does_not_take_the_highlight_away() {
+        let mut picker = Picker::new(Instant::now());
+        picker.open(&DEVICES, None, RESIZE, Instant::now());
+        assert_eq!(picker.highlighted(), None);
+        picker.suggest("missing");
+        assert_eq!(picker.highlighted(), None);
+        picker.suggest("b");
+        assert_eq!(picker.highlighted(), Some("b"));
+        picker.step(Step::Last);
+        picker.suggest("b");
+        assert_eq!(picker.highlighted(), Some("c"));
+    }
+
+    #[test]
+    fn opening_one_list_after_closing_all_leaves_one_open() {
+        let start = Instant::now();
+        let mut pickers: Vec<_> = (0..3).map(|_| Picker::new(start)).collect();
+        assert!(!close_all(&mut pickers, RESIZE, start), "none was open");
+        for (index, was_open) in [(1, false), (0, true), (2, true)] {
+            assert_eq!(close_all(&mut pickers, RESIZE, start), was_open);
+            pickers[index].open(&DEVICES, None, RESIZE, start);
+            let open: Vec<_> = pickers.iter().map(Picker::is_open).collect();
+            assert_eq!(open.iter().filter(|open| **open).count(), 1);
+            assert!(open[index]);
+        }
+        // The others fold away visibly, at the same pace.
+        let middle = start + RESIZE / 2;
+        close_all(&mut pickers, RESIZE, start + RESIZE);
+        assert!(pickers[2].openness(start + RESIZE + RESIZE / 4) > 0.0);
+        assert!(pickers[2].openness(middle) > 0.0);
+        assert_eq!(pickers[2].openness(start + RESIZE * 2), 0.0);
     }
 
     #[test]

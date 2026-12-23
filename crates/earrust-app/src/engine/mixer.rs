@@ -8,6 +8,7 @@ use earrust_core::{DeviceInfo, DevicePeak, Flow, SessionState, Snapshot};
 use gpui::{Context, Task};
 
 use super::bridge::{Bridge, Command, Source, Update};
+use super::route::{AppRef, Route};
 
 /// How long a value set here wins over what the engine reports. Echoes of a
 /// drag trail behind it and would make the thumb jitter.
@@ -49,6 +50,15 @@ enum Role {
     Calls,
 }
 
+/// The latest question where an app is sent.
+struct AskedRoute {
+    app: AppRef,
+    /// Which question it is. An answer to an earlier one may be from before
+    /// the app was sent somewhere else.
+    request: u64,
+    answer: Option<Route>,
+}
+
 pub struct Mixer {
     bridge: Bridge,
     status: Status,
@@ -59,6 +69,11 @@ pub struct Mixer {
     picks: HashMap<(Flow, Role), String>,
     peaks: Vec<DevicePeak>,
     peaks_requested: bool,
+    asked_route: Option<AskedRoute>,
+    /// How often a route has been asked for.
+    route_requests: u64,
+    /// The app that could not be sent elsewhere, until somebody shows it.
+    rejected_route: Option<AppRef>,
     /// Pending reconciliation after the last change; replacing it restarts the wait.
     reconcile: Option<Task<()>>,
 }
@@ -74,6 +89,9 @@ impl Mixer {
             picks: HashMap::new(),
             peaks: Vec::new(),
             peaks_requested: false,
+            asked_route: None,
+            route_requests: 0,
+            rejected_route: None,
             reconcile: None,
         }
     }
@@ -193,6 +211,41 @@ impl Mixer {
         true
     }
 
+    /// Finds out where an app is sent. Windows does not tell when that
+    /// changes, so it has to be asked for whenever it is about to be shown.
+    pub fn ask_route(&mut self, app: AppRef) {
+        self.route_requests += 1;
+        let request = self.route_requests;
+        self.asked_route = Some(AskedRoute {
+            app: app.clone(),
+            request,
+            answer: None,
+        });
+        self.bridge.send(Command::QueryRoute { app, request });
+    }
+
+    /// Where an app is sent, as far as that is certain.
+    pub fn route(&self, app: &AppRef) -> Option<&Route> {
+        let asked = self.asked_route.as_ref()?;
+        asked.answer.as_ref().filter(|_| asked.app == *app)
+    }
+
+    /// Sends the sound of an app somewhere else. The app appears there as soon
+    /// as Windows has moved it. Even if it seems to go there already: that may
+    /// have been changed elsewhere since it was asked for.
+    pub fn route_app(&mut self, app: AppRef, route: Route) {
+        // Until Windows has confirmed it, neither the old nor the new one is
+        // certain.
+        self.asked_route = None;
+        self.rejected_route = None;
+        self.bridge.send(Command::RouteApp { app, route });
+    }
+
+    /// The app that could not be sent elsewhere, if that is news.
+    pub fn take_rejected_route(&mut self) -> Option<AppRef> {
+        self.rejected_route.take()
+    }
+
     pub fn change_volume(&mut self, target: &Target, change: Change, cx: &mut Context<Self>) {
         if self.apply_change(target, change) {
             self.schedule_reconcile(cx);
@@ -289,6 +342,17 @@ impl Mixer {
                 self.peaks_requested = false;
                 false
             }
+            Update::Route { request, route } => match &mut self.asked_route {
+                Some(asked) if asked.request == request => {
+                    asked.answer = route;
+                    true
+                }
+                _ => false,
+            },
+            Update::RouteRejected(app) => {
+                self.rejected_route = Some(app);
+                true
+            }
             Update::Unavailable => {
                 // Showing old values would suggest that they can be changed.
                 self.outputs.clear();
@@ -296,6 +360,8 @@ impl Mixer {
                 self.holds.clear();
                 self.picks.clear();
                 self.peaks.clear();
+                self.asked_route = None;
+                self.rejected_route = None;
                 std::mem::replace(&mut self.status, Status::Unavailable) != Status::Unavailable
             }
         }
@@ -623,6 +689,108 @@ mod tests {
         assert_eq!(mixer.watched(), ["a", "b"]);
         mixer.apply(snapshot(recording(input("m", true))));
         assert_eq!(mixer.watched(), ["a", "b", "m"]);
+    }
+
+    fn app_ref(device: &str) -> AppRef {
+        AppRef {
+            device: device.into(),
+            app: "a".into(),
+        }
+    }
+
+    fn answer(request: u64, route: Option<Route>) -> Update {
+        Update::Route { request, route }
+    }
+
+    #[test]
+    fn a_route_is_known_only_once_it_is_certain() {
+        let (mut mixer, commands) = mixer(outputs(vec![device("d", 0.5, true)]));
+        let app = app_ref("d");
+        assert_eq!(mixer.route(&app), None, "nobody has asked");
+        mixer.ask_route(app.clone());
+        assert_eq!(
+            commands.try_iter().collect::<Vec<_>>(),
+            [Command::QueryRoute {
+                app: app.clone(),
+                request: 1
+            }]
+        );
+        assert_eq!(mixer.route(&app), None, "no answer yet");
+        assert!(mixer.apply(answer(1, Some(Route::Default))));
+        assert_eq!(mixer.route(&app), Some(&Route::Default));
+        assert_eq!(mixer.route(&app_ref("e")), None);
+        // Its processes disagree by now.
+        mixer.ask_route(app.clone());
+        assert_eq!(mixer.route(&app), None);
+        mixer.apply(answer(2, None));
+        assert_eq!(mixer.route(&app), None);
+    }
+
+    #[test]
+    fn an_answer_from_before_a_choice_does_not_count() {
+        let (mut mixer, _commands) = mixer(outputs(vec![device("d", 0.5, true)]));
+        let app = app_ref("d");
+        let chosen = Route::Device("e".into());
+        // Opened, chosen and opened again before the first answer is there.
+        mixer.ask_route(app.clone());
+        mixer.route_app(app.clone(), chosen.clone());
+        assert!(!mixer.apply(answer(1, Some(Route::Default))));
+        mixer.ask_route(app.clone());
+        assert!(!mixer.apply(answer(1, Some(Route::Default))));
+        assert_eq!(mixer.route(&app), None);
+        assert!(mixer.apply(answer(2, Some(chosen.clone()))));
+        assert_eq!(mixer.route(&app), Some(&chosen));
+    }
+
+    #[test]
+    fn choosing_a_route_moves_nothing_by_itself() {
+        let (mut mixer, commands) = mixer(outputs(vec![
+            device("d", 0.5, true),
+            DeviceInfo {
+                apps: Vec::new(),
+                ..device("e", 0.5, false)
+            },
+        ]));
+        let app = app_ref("d");
+        mixer.ask_route(app.clone());
+        mixer.apply(answer(1, Some(Route::Default)));
+        commands.try_iter().count();
+        mixer.route_app(app.clone(), Route::Default);
+        assert_eq!(commands.try_iter().count(), 1, "sent in any case");
+
+        let route = Route::Device("e".into());
+        mixer.route_app(app.clone(), route.clone());
+        assert_eq!(
+            commands.try_iter().collect::<Vec<_>>(),
+            [Command::RouteApp {
+                app: app.clone(),
+                route: route.clone()
+            }]
+        );
+        assert_eq!(mixer.route(&app), None, "not certain any more");
+        let apps = |mixer: &Mixer| -> Vec<_> {
+            (mixer.devices(Flow::Output).iter())
+                .map(|d| d.apps.len())
+                .collect()
+        };
+        assert_eq!(apps(&mixer), [1, 0]);
+    }
+
+    #[test]
+    fn a_rejected_route_is_news_once() {
+        let (mut mixer, _commands) = mixer(outputs(vec![device("d", 0.5, true)]));
+        let app = app_ref("d");
+        assert_eq!(mixer.take_rejected_route(), None);
+        assert!(mixer.apply(Update::RouteRejected(app.clone())));
+        assert_eq!(mixer.take_rejected_route(), Some(app.clone()));
+        assert_eq!(mixer.take_rejected_route(), None);
+        // The next attempt starts over.
+        mixer.apply(Update::RouteRejected(app.clone()));
+        mixer.route_app(app.clone(), Route::Default);
+        assert_eq!(mixer.take_rejected_route(), None);
+        mixer.apply(Update::RouteRejected(app));
+        mixer.apply(Update::Unavailable);
+        assert_eq!(mixer.take_rejected_route(), None);
     }
 
     #[test]

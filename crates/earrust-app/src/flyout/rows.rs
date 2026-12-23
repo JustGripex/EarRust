@@ -6,6 +6,7 @@ use std::time::Instant;
 
 use earrust_core::{AppInfo, DeviceInfo, FormFactor, SessionState};
 
+use crate::engine::{AppRef, is_routable};
 use crate::motion::{Easing, REVEAL, Tween};
 
 /// Heading of the apps on an output that is not the default. Carries what is
@@ -37,6 +38,21 @@ impl Item {
 
     fn is_same(&self, other: &Self) -> bool {
         self.key() == other.key()
+    }
+
+    pub fn is_app(&self, app: &AppRef) -> bool {
+        self.key() == (&app.device, Some(&app.app))
+    }
+
+    /// The app of the row if its sound can be sent elsewhere.
+    pub fn routable(&self) -> Option<AppRef> {
+        match self {
+            Self::App { device, app } if is_routable(app) => Some(AppRef {
+                device: device.clone(),
+                app: app.key.clone(),
+            }),
+            _ => None,
+        }
     }
 }
 
@@ -81,7 +97,7 @@ pub fn arrange(outputs: &[DeviceInfo], default: Option<&str>) -> Vec<Item> {
 /// One item and how present it is.
 pub struct Row<F> {
     pub item: Item,
-    /// Per-row data that has to survive updates, i.e. the focus handle.
+    /// Per-row data that has to survive updates, such as the focus handle.
     pub data: F,
     /// 0 gone, 1 fully there.
     presence: Tween,
@@ -109,6 +125,10 @@ impl<F> Rows<F> {
 
     pub fn iter(&self) -> impl Iterator<Item = &Row<F>> {
         self.rows.iter()
+    }
+
+    pub fn iter_mut(&mut self) -> impl Iterator<Item = &mut Row<F>> {
+        self.rows.iter_mut()
     }
 
     pub fn is_empty(&self) -> bool {
@@ -221,7 +241,8 @@ mod tests {
             key: key.to_owned(),
             display_name: key.to_owned(),
             exe_path: None,
-            pids: Vec::new(),
+            // There is no process behind the sounds of Windows.
+            pids: vec![u32::from(key != "system")],
             volume: 1.0,
             muted: false,
             state: SessionState::Inactive,
@@ -307,6 +328,27 @@ mod tests {
         // The heading leaves with the last app.
         rows.update(outputs(""), false, start + REVEAL, || ());
         assert_eq!(order(&rows), "edge");
+    }
+
+    #[test]
+    fn all_apps_but_the_system_sounds_can_be_routed() {
+        let rows = arrange(&[output("a", "system edge"), output("b", "edge")], None);
+        let routable: Vec<_> = rows.iter().map(Item::routable).collect();
+        let edge = |device: &str| {
+            Some(AppRef {
+                device: device.into(),
+                app: "edge".into(),
+            })
+        };
+        assert_eq!(routable, [None, edge("a"), None, edge("b")]);
+        let app = edge("b").expect("just made");
+        let same: Vec<_> = rows.iter().map(|item| item.is_app(&app)).collect();
+        assert_eq!(same, [false, false, false, true]);
+
+        // Windows does not always tell whose sound it is.
+        let mut unknown = output("a", "edge");
+        unknown.apps[0].pids = vec![0];
+        assert_eq!(arrange(&[unknown], None)[1].routable(), None);
     }
 
     #[test]

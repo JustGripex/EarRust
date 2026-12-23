@@ -35,7 +35,7 @@ impl Feedback {
 }
 
 /// Background for a point on the feedback scale.
-fn feedback_fill(theme: &Theme, phase: f32) -> Rgba {
+pub(super) fn feedback_fill(theme: &Theme, phase: f32) -> Rgba {
     let (hover, pressed) = (theme.color.control_hover, theme.color.control_pressed);
     if phase <= 1.0 {
         mix(alpha(hover, 0.0), hover, phase)

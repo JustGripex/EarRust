@@ -1,0 +1,78 @@
+//! When the meters take their next step.
+
+use std::time::{Duration, Instant};
+
+/// Meters do not get smoother above this rate, only more expensive.
+const INTERVAL: Duration = Duration::from_millis(15);
+/// Without animations they only keep up to date, and in silence there is
+/// nothing to see. Short enough for the first sound to show up right away.
+const CALM_INTERVAL: Duration = Duration::from_millis(50);
+/// Pauses shorter than this are part of the music.
+const SILENCE: Duration = Duration::from_secs(1);
+
+pub(super) struct MeterClock {
+    last_step: Option<Instant>,
+    /// When a meter moved last.
+    last_moved: Instant,
+}
+
+impl MeterClock {
+    pub(super) fn new(now: Instant) -> Self {
+        Self {
+            last_step: None,
+            last_moved: now,
+        }
+    }
+
+    /// The time to advance the meters by if a step is due.
+    pub(super) fn due(&self, reduce_motion: bool, now: Instant) -> Option<Duration> {
+        let is_silent = now.saturating_duration_since(self.last_moved) >= SILENCE;
+        let interval = if is_silent || reduce_motion {
+            CALM_INTERVAL
+        } else {
+            INTERVAL
+        };
+        let elapsed = self
+            .last_step
+            .map_or(interval, |last| now.saturating_duration_since(last));
+        (elapsed >= interval).then_some(elapsed)
+    }
+
+    pub(super) fn stepped(&mut self, moved: bool, now: Instant) {
+        self.last_step = Some(now);
+        if moved {
+            self.last_moved = now;
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn steps_come_at_the_pace_of_what_there_is_to_see() {
+        let start = Instant::now();
+        let at = |ms| start + Duration::from_millis(ms);
+        let mut clock = MeterClock::new(start);
+        assert!(clock.due(false, start).is_some(), "the first one at once");
+        clock.stepped(true, start);
+        assert_eq!(clock.due(false, at(14)), None);
+        assert_eq!(clock.due(false, at(16)), Some(Duration::from_millis(16)));
+        assert_eq!(clock.due(true, at(49)), None, "fewer without animations");
+        assert!(clock.due(true, at(50)).is_some());
+    }
+
+    #[test]
+    fn silence_slows_them_down_until_something_moves() {
+        let start = Instant::now();
+        let at = |ms| start + Duration::from_millis(ms);
+        let mut clock = MeterClock::new(start);
+        clock.stepped(false, at(980));
+        assert!(clock.due(false, at(996)).is_some(), "only a pause so far");
+        assert_eq!(clock.due(false, at(1010)), None);
+        assert!(clock.due(false, at(1030)).is_some());
+        clock.stepped(true, at(1030));
+        assert!(clock.due(false, at(1045)).is_some());
+    }
+}

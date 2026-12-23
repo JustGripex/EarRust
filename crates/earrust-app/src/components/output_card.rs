@@ -2,13 +2,11 @@
 //! like right now.
 
 use gpui::{
-    AnimationExt, AnyElement, App, FocusHandle, IntoElement, ParentElement, RenderOnce, Styled,
-    Window, div, px, relative,
+    AnimationExt, AnyElement, App, FocusHandle, IntoElement, ParentElement, RenderOnce,
+    SharedString, StyleRefinement, Styled, Window, div, px, relative,
 };
 
-use super::{
-    DeviceTrigger, MuteButton, OnChange, OnClick, Slider, SliderSize, SpectrumBars, Typography,
-};
+use super::{MuteButton, OnChange, OnClick, Slider, SliderSize, Typography};
 use crate::engine::Target;
 use crate::flyout::Layout;
 use crate::motion;
@@ -16,35 +14,74 @@ use crate::strings::Strings;
 use crate::theme::Theme;
 use crate::theme::color::mix;
 
+/// Arranges the parts of the card, which are drawn independently.
 #[derive(IntoElement)]
 pub struct OutputCard {
-    pub trigger: DeviceTrigger,
+    pub trigger: AnyElement,
     /// The list of devices, unfolding under the trigger.
     pub picker: Option<AnyElement>,
-    pub volume: f32,
-    pub muted: bool,
-    pub spectrum: SpectrumBars,
-    pub focus: FocusHandle,
-    /// What the card's slider controls.
-    pub target: Target,
-    pub on_volume: OnChange,
-    pub on_mute: OnClick,
-    pub strings: &'static Strings,
+    pub numeral: AnyElement,
+    pub spectrum: AnyElement,
+    pub controls: AnyElement,
 }
 
 impl RenderOnce for OutputCard {
+    fn render(self, _: &mut Window, cx: &mut App) -> impl IntoElement {
+        let layout = Layout::new(cx.global::<Theme>());
+        let loudness = div()
+            .flex_none()
+            .h(layout.numeral_height())
+            .px(px(8.0))
+            .flex()
+            .items_center()
+            .child(self.numeral)
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .h(relative(0.78))
+                    .child(self.spectrum),
+            );
+        div()
+            .p(Layout::CARD_PADDING)
+            .flex()
+            .flex_col()
+            .child(self.trigger)
+            .children(self.picker)
+            .child(loudness)
+            .child(self.controls)
+    }
+}
+
+/// The volume in large digits that count along when it changes.
+#[derive(IntoElement)]
+pub struct Numeral {
+    pub volume: f32,
+    pub muted: bool,
+}
+
+impl Numeral {
+    /// Size within the card.
+    pub fn place() -> StyleRefinement {
+        StyleRefinement::default()
+            .flex_none()
+            .w(relative(0.34))
+            .h_full()
+    }
+}
+
+impl RenderOnce for Numeral {
     fn render(self, _: &mut Window, cx: &mut App) -> impl IntoElement {
         let theme = *cx.global::<Theme>();
         let layout = Layout::new(&theme);
         let (color, metric) = (theme.color, theme.metric);
         let muted = self.muted;
-        let label = format!("{} – {}", self.strings.volume, self.trigger.name);
 
         // Puts the unit on the numeral's baseline: text is centered in its line,
         // with the baseline 0.414 em below the center in Segoe UI.
         let unit_line_height =
             layout.numeral_height() - (metric.text_numeral - metric.text_unit) * 0.828;
-        let numeral = div().flex_none().w(relative(0.34)).with_spring(
+        div().size_full().with_spring(
             "numeral",
             motion::value(self.volume),
             move |element, volume| {
@@ -75,29 +112,37 @@ impl RenderOnce for OutputCard {
                     },
                 ))
             },
-        );
-        let loudness = div()
-            .flex_none()
-            .h(layout.numeral_height())
-            .px(px(8.0))
-            .flex()
-            .items_center()
-            .child(numeral)
-            .child(
-                div()
-                    .flex_1()
-                    .min_w_0()
-                    .h(relative(0.78))
-                    .child(self.spectrum),
-            );
+        )
+    }
+}
 
+/// Slider and mute button of the card.
+#[derive(IntoElement)]
+pub struct OutputControls {
+    /// Of the device, without its adapter.
+    pub name: SharedString,
+    pub volume: f32,
+    pub muted: bool,
+    pub focus: FocusHandle,
+    /// What the slider controls.
+    pub target: Target,
+    pub on_volume: OnChange,
+    pub on_mute: OnClick,
+    pub strings: &'static Strings,
+}
+
+impl RenderOnce for OutputControls {
+    fn render(self, _: &mut Window, _: &mut App) -> impl IntoElement {
+        let muted = self.muted;
+        let label = format!("{} – {}", self.strings.volume, self.name);
         let mute_label = if muted {
             self.strings.unmute
         } else {
             self.strings.mute
         };
-        let controls = div()
+        div()
             .flex_none()
+            .w_full()
             .h(Layout::MASTER_CONTROLS)
             .pr(px(8.0))
             .flex()
@@ -122,15 +167,6 @@ impl RenderOnce for OutputCard {
                     )
                     .muted(muted),
                 ),
-            );
-
-        div()
-            .p(Layout::CARD_PADDING)
-            .flex()
-            .flex_col()
-            .child(self.trigger)
-            .children(self.picker)
-            .child(loudness)
-            .child(controls)
+            )
     }
 }

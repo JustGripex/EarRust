@@ -4,24 +4,55 @@ use std::time::Instant;
 
 use earrust_core::{AppInfo, SessionState};
 use gpui::{
-    AnyElement, Context, ElementId, FocusHandle, InteractiveElement, IntoElement, ParentElement,
-    SharedString, StatefulInteractiveElement, Styled, Window, div, prelude::FluentBuilder, px,
+    AnyElement, App, Context, ElementId, Entity, EntityId, FocusHandle, InteractiveElement,
+    IntoElement, ParentElement, SharedString, StatefulInteractiveElement, Styled, Window, div,
+    prelude::FluentBuilder, px,
 };
 
 use super::super::device_name;
 use super::super::layout::Layout;
 use super::super::rows::{Group, Item, Row};
-use super::{FlyoutView, scroll_indicator, scrollbar};
+use super::pane::{Pane, Part, place, redraw};
+use super::routes::Routes;
+use super::{FlyoutView, scroll_indicator, scrollbar, tab_stop};
 use crate::components::{AppRow, Avatar, GroupHeader, Notice, Typography, glyph};
-use crate::engine::Target;
+use crate::engine::{Level, Target};
 use crate::icons::{Icons, Identity};
 use crate::theme::Theme;
+use crate::theme::color::alpha;
+
+/// What a row keeps while its item is updated.
+pub(super) struct RowData {
+    pub(super) focus: FocusHandle,
+    pub(super) pane: Entity<Pane>,
+    /// The level its meter shows.
+    level: Level,
+    pub(super) routes: Routes,
+}
+
+impl RowData {
+    pub(super) fn new(now: Instant, cx: &mut Context<FlyoutView>) -> Self {
+        Self {
+            focus: tab_stop(cx),
+            pane: Pane::new(Part::Row, cx),
+            level: Level::default(),
+            routes: Routes::new(now, cx),
+        }
+    }
+}
+
+/// Whether the dot of an app pulses.
+fn is_audible(app: &AppInfo) -> bool {
+    app.state == SessionState::Active && !app.muted
+}
 
 impl FlyoutView {
-    pub(super) fn section(&self, theme: &Theme) -> impl IntoElement + use<> {
+    pub(super) fn section(&self, cx: &App) -> impl IntoElement + use<> {
+        let theme = cx.global::<Theme>();
         let count = self.rows.app_count();
         div()
             .flex_none()
+            .w_full()
             .h(Layout::new(theme).section_height())
             .px(px(Layout::PADDING + 10.0))
             .pt(px(6.0))
@@ -76,11 +107,20 @@ impl FlyoutView {
         }
     }
 
+    pub(super) fn app_name(
+        &self,
+        app: &AppInfo,
+        window: &Window,
+        cx: &Context<Self>,
+    ) -> SharedString {
+        self.app_avatar(app, AppRow::ICON, window, cx).name
+    }
+
     fn app_row(
         &self,
+        row: &Row<RowData>,
         device: &str,
         app: &AppInfo,
-        focus: FocusHandle,
         window: &Window,
         cx: &Context<Self>,
     ) -> AppRow {
@@ -93,12 +133,13 @@ impl FlyoutView {
             // The same app has a row on every device it plays on.
             id: ElementId::from(SharedString::from(format!("{device}/{}", app.key))),
             name: avatar.name.clone(),
+            route: self.route_button(row, &avatar.name, cx),
             avatar,
             volume: app.volume,
             muted: app.muted,
             playing: app.state == SessionState::Active,
             level: self.meters.app(device, &app.key),
-            focus,
+            focus: row.data.focus.clone(),
             target: target.clone(),
             list: self.list_scroll.clone(),
             on_volume: self.change_volume(target.clone()),
@@ -135,36 +176,78 @@ impl FlyoutView {
         }
     }
 
+    /// Redraws the rows and the input as far as their levels have changed.
+    /// Pulsing dots go along: on their own they would ask for frames between
+    /// those of the meters.
+    pub(super) fn redraw_levels(&mut self, cx: &mut Context<Self>) {
+        let pulses = !cx.global::<Theme>().reduce_motion;
+        for row in self.rows.iter_mut() {
+            if let Item::App { device, app } = &row.item {
+                let level = self.meters.app(device, &app.key);
+                if row.data.level != level || (pulses && is_audible(app)) {
+                    row.data.level = level;
+                    redraw(&row.data.pane, cx);
+                }
+            }
+        }
+        self.redraw_input_level(pulses, cx);
+    }
+
+    /// What is inside the row that owns this pane.
+    pub(super) fn row_content(
+        &self,
+        pane: EntityId,
+        window: &Window,
+        cx: &Context<Self>,
+    ) -> Option<AnyElement> {
+        let row = (self.rows.iter()).find(|row| row.data.pane.entity_id() == pane)?;
+        Some(match &row.item {
+            Item::Group(group) => {
+                let focus = row.data.focus.clone();
+                self.group_header(group, focus, cx).into_any_element()
+            }
+            Item::App { device, app } => self
+                .app_row(row, device, app, window, cx)
+                .into_any_element(),
+        })
+    }
+
     fn row(
         &self,
         index: usize,
-        row: &Row<FocusHandle>,
+        row: &Row<RowData>,
         now: Instant,
         theme: &Theme,
         window: &Window,
-        cx: &Context<Self>,
+        cx: &App,
     ) -> AnyElement {
         let layout = Layout::new(theme);
         let presence = row.presence(now);
         let (opacity, shift) = self.entrance(index + 1, now, theme);
-        let focus = row.data.clone();
-        let (height, content) = match &row.item {
-            Item::Group(group) => (
-                layout.group_height(),
-                self.group_header(group, focus, cx).into_any_element(),
-            ),
-            Item::App { device, app } => (
-                layout.app_row_height(),
-                self.app_row(device, app, focus, window, cx)
-                    .into_any_element(),
-            ),
-        };
+        let height = layout.item_height(&row.item);
+        let content = place(&row.data.pane, height, window);
+        let unfolded = self.routes_height(row, now, &layout, cx);
+        let routes = (unfolded > px(0.0)).then(|| place(&row.data.routes.pane, unfolded, window));
+        // Holds an app and its list together, among the other apps.
+        let openness = row.data.routes.picker.openness(now);
+        let card = theme.color.card;
         div()
             .flex_none()
-            .h(height * presence)
+            .h((height + unfolded) * presence)
             .when(presence < 1.0, |element| element.overflow_hidden())
             .opacity(opacity * presence)
-            .child(div().relative().top(shift).child(content))
+            .child(
+                div()
+                    .relative()
+                    .top(shift)
+                    .when(openness > 0.0, |element| {
+                        element
+                            .rounded(theme.metric.radius_card)
+                            .bg(alpha(card, card.a * openness))
+                    })
+                    .child(content)
+                    .children(routes),
+            )
             .into_any_element()
     }
 
@@ -179,6 +262,7 @@ impl FlyoutView {
             .collect();
         let empty = self.empty.value(now);
         let (handle, gesture) = (self.scroll.clone(), self.list_scroll.clone());
+        let view = cx.weak_entity();
         div()
             .relative()
             .flex_1()
@@ -191,9 +275,10 @@ impl FlyoutView {
                     .overflow_y_scroll()
                     .track_scroll(&self.scroll)
                     // Reached only by what no slider has claimed.
-                    .on_scroll(move |event, _, _| {
+                    .on_scroll(move |event, _, cx| {
                         if handle.max_offset().y > px(0.0) {
                             gesture.scrolled(Instant::now(), event.position);
+                            let _ = view.update(cx, |view, _| view.stay_here());
                         }
                     })
                     .flex()
@@ -220,7 +305,7 @@ impl FlyoutView {
             .children(
                 scrollbar(
                     &self.scroll,
-                    self.list_height(now, &layout) + Layout::LIST_END,
+                    self.list_height(now, &layout, cx) + Layout::LIST_END,
                 )
                 .map(|bar| scroll_indicator(bar, &theme)),
             )

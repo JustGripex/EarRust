@@ -4,6 +4,7 @@
 use earrust_core::{DevicePeak, Snapshot};
 
 use super::bridge::{Backend, Command, Failure};
+use super::route::{AppRef, Route};
 
 pub struct ReadOnly<B>(pub B);
 
@@ -14,6 +15,10 @@ impl<B: Backend> Backend for ReadOnly<B> {
 
     fn peaks(&mut self, device: &str) -> Result<DevicePeak, Failure> {
         self.0.peaks(device)
+    }
+
+    fn route(&mut self, app: &AppRef) -> Result<Option<Route>, Failure> {
+        self.0.route(app)
     }
 
     /// Never reaches the wrapped backend. The UI finds out with the next
@@ -49,6 +54,10 @@ mod tests {
             })
         }
 
+        fn route(&mut self, _: &AppRef) -> Result<Option<Route>, Failure> {
+            Ok(Some(Route::Default))
+        }
+
         fn execute(&mut self, command: &Command) -> Result<(), Failure> {
             panic!("{command:?} got through");
         }
@@ -60,6 +69,10 @@ mod tests {
         let device = || "d".to_owned();
         let app = || "a".to_owned();
         let flow = Flow::Input;
+        let app_ref = AppRef {
+            device: device(),
+            app: app(),
+        };
         for command in [
             Command::SetDeviceVolume {
                 device: device(),
@@ -87,10 +100,19 @@ mod tests {
                 flow,
                 device: device(),
             },
+            Command::RouteApp {
+                app: app_ref.clone(),
+                route: Route::Device(device()),
+            },
+            Command::RouteApp {
+                app: app_ref.clone(),
+                route: Route::Default,
+            },
         ] {
             assert_eq!(backend.execute(&command), Ok(()));
         }
         assert_eq!(backend.snapshot(), Ok(Snapshot::default()));
         assert_eq!(backend.peaks("d").map(|p| p.left), Ok(0.5));
+        assert_eq!(backend.route(&app_ref), Ok(Some(Route::Default)));
     }
 }
