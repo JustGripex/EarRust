@@ -1,25 +1,36 @@
 # EarRust
 
 Windows için uygulama bazlı ses karıştırıcı. [EarTrumpet](https://github.com/File-New-Project/EarTrumpet)'ten
-esinlenen, Rust ile sıfırdan yazılan bir yeniden uygulama.
+esinlenen, Rust ile sıfırdan yazılan bir yeniden uygulama. Tek bir taşınabilir `earrust.exe`
+(yaklaşık 8 MB), kurulum gerektirmez.
+
+## Neler yapar
+
+- **Tepside bekler.** Simgeye tıklayınca panel açılır; simgenin üzerinde tekerlek ana sesi değiştirir.
+- **Çıkış ve giriş tek tıkla seçilir.** Kartın üstündeki cihaza tıklayınca cihaz listesi açılır,
+  seçilen cihaz Windows'un varsayılanı olur.
+- **Uygulama bazında ses.** Her uygulama için kaydırıcı, sessize alma ve canlı seviye göstergesi.
+- **Uygulamayı başka cihaza yönlendirme.** Satırdaki düğme ya da sağ tık, çıkış cihazlarının
+  listesini satırın altında açar; tek tıkla uygulamanın sesi o cihaza gider, "Varsayılanı izle"
+  ile geri döner.
+- **Canlı spektrum.** Çıkış kartı, o an çalan sesin frekans dağılımını gösterir.
+- **Kim kayıt yapıyor.** Giriş kartı mikrofonu kullanan uygulamaları gösterir (yalnızca bilgi).
+- **Windows temasına uyar.** Açık/koyu mod, vurgu rengi, karşıtlık temaları ve metin boyutu canlı izlenir.
+- **Animasyonlar** varsayılan olarak açıktır, ayarlardan kapatılabilir.
+- **Kendini günceller.** Yeni sürümü GitHub Releases'ten indirir, doğrular ve kendini değiştirir.
+- **Türkçe ve İngilizce.** Varsayılan olarak Windows'un dilini kullanır.
 
 ## Durum
 
 | Katman | Crate | Durum |
 | --- | --- | --- |
 | Ses motoru (WASAPI) | `crates/earrust-core` | Çalışıyor |
+| Spektrum (loopback + FFT) | `crates/earrust-spectrum` | Çalışıyor |
 | Windows tema algılama | `crates/earrust-theme` | Çalışıyor |
 | Uygulama simgeleri ve adları | `crates/earrust-icons` | Çalışıyor |
+| Güncelleme (GitHub Releases) | `crates/earrust-update` | Çalışıyor, henüz yayımlanmış sürüm yok |
 | Tepsi uygulaması (GPUI) | `crates/earrust-app` | Çalışıyor, gerçek kullanımda sınanıyor |
 | Komut satırı aracı | `crates/earrust-cli` | Çalışıyor |
-
-Motorun yapabildikleri: çalma cihazlarını ve üzerlerindeki uygulamaları listeleme, cihaz ve
-uygulama bazında ses düzeyi / sessize alma, tepe (peak) ölçümü, varsayılan cihazı değiştirme,
-bir uygulamayı belirli bir cihaza yönlendirme ve tüm bu değişiklikler için olay bildirimi.
-
-Uygulama tepside bekler; simgeye tıklayınca açılan panel Windows'un açık/koyu modunu, vurgu
-rengini ve karşıtlık temalarını canlı izler. Animasyonlar varsayılan olarak açıktır ve ayarlar
-sayfasından kapatılabilir.
 
 ## Çalıştırma
 
@@ -27,12 +38,58 @@ sayfasından kapatılabilir.
 cargo run --release -p earrust-app
 ```
 
+Gerçek cihazlara dokunmadan denemek için:
+
+| Seçenek | Ne yapar |
+| --- | --- |
+| `--demo` | Uydurma cihazlar ve uygulamalarla çalışır |
+| `--read-only` | Gerçek cihazları gösterir, hiçbir şeyi değiştirmez |
+| `--show` | Paneli hemen açar |
+| `--settings` | Ayarlar sayfasını açar |
+| `--theme light\|dark`, `--accent #rrggbb`, `--high-contrast`, `--text-scale 2` | Görünümü sabitler |
+| `--reduce-motion` | Animasyonları kapatır |
+| `--lang tr\|en` | Dili sabitler |
+
+Bu seçeneklerle başlayan kopya, asıl çalışan EarRust'tan ayrı sayılır; ikisi yan yana çalışabilir.
+
+## Ayarlar
+
+Ayarlar `%APPDATA%\EarRust\settings.ini` dosyasında `anahtar = değer` satırları olarak durur:
+`animations`, `language` ve `check_updates`. Dosya yalnızca bir ayar değiştirildiğinde yazılır;
+tanınmayan satırlar olduğu gibi korunur. "Windows ile başlat" seçeneği ayarlar sayfasındadır.
+
+## Güncelleme
+
+EarRust [bu deponun sürümlerini](https://github.com/JustGripex/EarRust/releases) denetler. Daha yeni
+bir sürüm varsa indirir, SHA-256 özetini ve dosyanın kendi sürüm bilgisini doğrular, sonra kendi
+yerine koyar. Yeni sürüm düzgün başlamazsa eski dosya geri gelir. Otomatik denetim ayarlardan
+kapatılabilir.
+
+Sürüm yayımlama adımları ve bir daha değiştirilmemesi gereken kurallar
+[docs/RELEASING.md](docs/RELEASING.md) dosyasındadır.
+
+## Performans
+
+Ryzen 5 5600X, 143 Hz ekranda ölçüldü; bir çekirdeğin yüzdesi:
+
+| Durum | İşlemci | Bellek |
+| --- | --- | --- |
+| Tepside, panel kapalı | %0 | 17–20 MB |
+| Panel açık, sessiz | yaklaşık %1,3 | yaklaşık 79 MB |
+| Panel açık, spektrum hareketli (`--demo`) | yaklaşık %5,8 | yaklaşık 56 MB |
+
+Seviyeler değişirken pencerenin tamamı değil, yalnızca değişen parçalar yeniden çizilir; yapacak iş
+olmayan ekran kareleri atlanır.
+
 ## Derleme
 
 ```powershell
 cargo build
 cargo test
+cargo clippy --workspace --all-targets -- -D warnings
 ```
+
+Her gönderimde GitHub Actions aynı clippy ve test adımlarını çalıştırır.
 
 ## Komut satırı
 
@@ -48,7 +105,8 @@ Tüm komutlar için aracı argümansız çalıştırın.
 
 Tüm COM nesneleri `AudioEngine`'in sahip olduğu tek bir iş parçacığında yaşar. Arayüz katmanı
 motorla yalnızca düz veri (`Snapshot`, `AudioEvent`) üzerinden konuşur; bu sayede arayüz
-kütüphanesi çekirdeğe dokunmadan değiştirilebilir.
+kütüphanesi çekirdeğe dokunmadan değiştirilebilir. Spektrum kendi iş parçacığında, çıkış cihazının
+loopback akışından hesaplanır; mikrofon akışı hiç açılmaz.
 
 ## Teşekkür
 
