@@ -15,38 +15,69 @@ mod settings;
 mod strings;
 mod theme;
 mod tray;
+mod updates;
 mod wheel;
 
 use std::process::ExitCode;
+use std::rc::Rc;
 
+use earrust_update::Predecessor;
 use gpui::{QuitMode, WindowingRequest};
 
 use crate::platform::instance::{Identity, InstanceGuard};
+use crate::updates::Ending;
 
 fn main() -> ExitCode {
-    let options = match cli::Options::parse(std::env::args().skip(1)) {
+    platform::dll_search::system_only();
+    let options = match cli::Options::parse(std::env::args_os().skip(1)) {
         Ok(options) => options,
         Err(problem) => {
             eprintln!("earrust: {problem}\n\n{}", cli::USAGE);
             return ExitCode::FAILURE;
         }
     };
+    // The old version is waiting for this one. If this process ends without
+    // having reported in, it goes on instead.
+    let predecessor = options.after_update.and_then(Predecessor::find);
     let identity = Identity::of(options.is_development());
-    let Some(_guard) = InstanceGuard::acquire(identity) else {
+    let guard = if predecessor.is_some() {
+        InstanceGuard::share(identity)
+    } else {
+        InstanceGuard::acquire(identity)
+    };
+    let Some(guard) = guard else {
+        if predecessor.is_some() {
+            return ExitCode::FAILURE;
+        }
         tray::wake_running_instance(identity);
         return ExitCode::SUCCESS;
     };
+
+    // Asked for once: an update moves this file while the program runs.
+    let exe = std::env::current_exe()
+        .inspect_err(|error| eprintln!("earrust: where is this program? {error}"))
+        .ok();
+    let ending = Rc::new(Ending::new(predecessor.is_some()));
+    let its_ending = ending.clone();
 
     // Without windows there is no need for a graphics device yet; the flyout
     // requests one when it is about to open.
     gpui_platform::application()
         .with_quit_mode(QuitMode::Explicit)
         .with_windowing(WindowingRequest::Headless)
-        .run(move |cx| {
-            if let Err(error) = app::start(options, identity, cx) {
-                eprintln!("earrust: could not start: {error:#}");
-                cx.quit();
-            }
-        });
-    ExitCode::SUCCESS
+        .run(
+            move |cx| match app::start(options, identity, exe.clone(), ending.clone(), cx) {
+                Ok(()) => {
+                    ending.started();
+                    updates::settle_in(predecessor, ending, exe, cx);
+                }
+                Err(error) => {
+                    eprintln!("earrust: could not start: {error:#}");
+                    cx.quit();
+                }
+            },
+        );
+    // The event loop has ended, and with it everything that belonged to it.
+    drop(guard);
+    its_ending.exit()
 }

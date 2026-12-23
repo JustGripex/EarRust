@@ -1,12 +1,13 @@
 //! Glue: connects the tray icon, the mixer, the theme and the flyout.
 
+use std::path::PathBuf;
 use std::rc::Rc;
 use std::time::Duration;
 
 use anyhow::Result;
 use earrust_core::Flow;
 use earrust_theme::{SystemTheme, ThemeWatcher};
-use gpui::{App, AppContext, Context, Entity, Global};
+use gpui::{App, AppContext, Context, Entity, FutureExt, Global};
 
 use crate::autostart::{Autostart, PretendAutostart};
 use crate::cli::Options;
@@ -23,10 +24,16 @@ use crate::settings::{Settings, SettingsFile};
 use crate::strings::Strings;
 use crate::theme::{Mode, ThemeSource};
 use crate::tray::{Speaker, Tray, TrayEvent, TrayFace};
+use crate::updates::{self, Ending, LastCheck, Relaunched, Updates, UpdatesHandle};
 use crate::wheel::WheelSteps;
 
 /// Pace of the `--cycle-theme` development flag.
 const CYCLE_INTERVAL: Duration = Duration::from_secs(2);
+
+/// How long quitting waits for a restart that has to be undone first. That is
+/// done in a moment, unless the disk hangs: without a limit, the process would
+/// then stay for good, and nobody could see it.
+const QUIT_PATIENCE: Duration = Duration::from_secs(120);
 
 struct Shell {
     /// Language forced by the command line.
@@ -36,6 +43,10 @@ struct Shell {
     mixer: Entity<Mixer>,
     flyout: Entity<Flyout>,
     tray: Rc<Tray>,
+    updates: Entity<Updates>,
+    ending: Rc<Ending>,
+    /// This process is about to end. Nothing may bring it back.
+    quitting: bool,
     wheel: WheelSteps,
 }
 
@@ -45,19 +56,36 @@ struct ShellHandle(#[expect(dead_code, reason = "held for ownership only")] Enti
 impl Global for ShellHandle {}
 
 /// Sets everything up; afterwards the app is a tray icon waiting for events.
-pub fn start(options: Options, identity: Identity, cx: &mut App) -> Result<()> {
-    let preferences = cx.new(|_| {
-        Preferences::load(
-            options
-                .config
-                .clone()
-                .map(SettingsFile::at)
-                .or_else(SettingsFile::in_app_data),
-            autostart(options.source),
-        )
-    });
+/// `exe` is this program, the file that an update replaces, and `ending`
+/// learns when the user quits.
+pub fn start(
+    options: Options,
+    identity: Identity,
+    exe: Option<PathBuf>,
+    ending: Rc<Ending>,
+    cx: &mut App,
+) -> Result<()> {
+    let file = match &options.config {
+        Some(path) => Some(SettingsFile::at(path.clone())),
+        // Trying something out must not change what the user has set.
+        None if options.is_development() => None,
+        None => SettingsFile::in_app_data(),
+    };
+    let last_check = file.as_ref().map(|file| LastCheck::next_to(file.path()));
+    let preferences = cx.new(|cx| Preferences::load(file, autostart(options.source), cx));
     let settings = preferences.read(cx).settings();
     cx.set_global(PreferencesHandle(preferences.clone()));
+    let new_versions = cx.new(|cx| {
+        Updates::new(
+            updates::Source::of(&options),
+            exe,
+            options.relaunch_args.clone(),
+            last_check,
+            preferences.clone(),
+            cx,
+        )
+    });
+    cx.set_global(UpdatesHandle(new_versions.clone()));
 
     let strings = strings(options.strings, settings);
     cx.set_global(ActiveStrings(strings));
@@ -75,10 +103,16 @@ pub fn start(options: Options, identity: Identity, cx: &mut App) -> Result<()> {
         Flyout::new(
             mixer.clone(),
             options.show,
+            options.settings,
             options.timings,
             move || for_rect.icon_rect(),
             cx,
         )
+    });
+
+    let for_updates = flyout.clone();
+    new_versions.update(cx, |updates, cx| {
+        updates.check_automatically(move |cx| for_updates.read(cx).is_closed(), cx);
     });
 
     let (theme_changes, changed_themes) = async_channel::unbounded();
@@ -94,6 +128,11 @@ pub fn start(options: Options, identity: Identity, cx: &mut App) -> Result<()> {
     let shell = cx.new(|cx| {
         cx.observe(&preferences, |shell: &mut Shell, preferences, cx| {
             shell.adopt_settings(preferences.read(cx).settings(), cx);
+        })
+        .detach();
+        cx.subscribe(&new_versions, |shell: &mut Shell, _, _: &Relaunched, cx| {
+            shell.quitting = true;
+            shell.leave(cx);
         })
         .detach();
         cx.spawn(async move |shell, cx| {
@@ -157,6 +196,9 @@ pub fn start(options: Options, identity: Identity, cx: &mut App) -> Result<()> {
             mixer,
             flyout: flyout.clone(),
             tray,
+            updates: new_versions,
+            ending,
+            quitting: false,
             wheel: WheelSteps::default(),
         }
     });
@@ -169,6 +211,10 @@ pub fn start(options: Options, identity: Identity, cx: &mut App) -> Result<()> {
 
 impl Shell {
     fn on_tray(&mut self, event: TrayEvent, cx: &mut Context<Self>) {
+        // Another start may still ask for the flyout: it is too late for that.
+        if self.quitting {
+            return;
+        }
         match event {
             TrayEvent::Press => self.flyout.update(cx, |flyout, _| flyout.press_icon()),
             TrayEvent::Click => self.flyout.update(cx, |flyout, cx| flyout.click_icon(cx)),
@@ -183,16 +229,38 @@ impl Shell {
                 }
             }
             TrayEvent::Menu(MenuChoice::SoundSettings) => platform::open_sound_settings(cx),
-            TrayEvent::Menu(MenuChoice::Quit) => {
-                self.tray.remove();
-                cx.quit();
-            }
+            TrayEvent::Menu(MenuChoice::Quit) => self.quit(cx),
             TrayEvent::EnvironmentChanged => {
                 // Usually the watcher was faster and nothing is left to do.
                 self.adopt_system(&SystemTheme::read(), cx);
                 self.flyout.update(cx, |flyout, _| flyout.reposition());
             }
         }
+    }
+
+    /// The user wants the app to end, and nothing to run afterwards. Not even
+    /// the new version that may be about to take over.
+    fn quit(&mut self, cx: &mut Context<Self>) {
+        self.quitting = true;
+        self.ending.quit_by_user();
+        let Some(over) = self.updates.update(cx, |it, _| it.quit()) else {
+            self.leave(cx);
+            return;
+        };
+        self.tray.remove();
+        self.flyout.update(cx, |flyout, cx| flyout.close(cx));
+        cx.spawn(async move |shell, cx| {
+            let timer = cx.background_executor().clone();
+            // An answer is an error too: the channel closes.
+            let _ = over.recv().with_timeout(QUIT_PATIENCE, &timer).await;
+            let _ = shell.update(cx, |shell, cx| shell.leave(cx));
+        })
+        .detach();
+    }
+
+    fn leave(&self, cx: &App) {
+        self.tray.remove();
+        cx.quit();
     }
 
     fn nudge_default_device(&self, delta: f32, cx: &mut Context<Self>) {
@@ -209,10 +277,10 @@ impl Shell {
     /// Has the icons ready by the time the flyout opens.
     fn prefetch_icons(&self, cx: &App) {
         let size = AppRow::icon_pixels(taskbar::dpi() as f32 / 96.0);
-        if let Some(device) = self.mixer.read(cx).default_device(Flow::Output) {
-            for app in device.apps.iter().filter(|app| !app.is_system_sounds) {
-                Icons::identity(app.exe_path.as_deref(), &app.pids, size, cx);
-            }
+        let outputs = self.mixer.read(cx).devices(Flow::Output);
+        let apps = outputs.iter().flat_map(|device| &device.apps);
+        for app in apps.filter(|app| !app.is_system_sounds) {
+            Icons::identity(app.exe_path.as_deref(), &app.pids, size, cx);
         }
     }
 

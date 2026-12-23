@@ -6,13 +6,14 @@ use std::time::{Duration, Instant};
 use earrust_core::{DeviceInfo, Flow, SessionState};
 use gpui::{
     AnyElement, App, ClickEvent, Context, ElementId, FocusHandle, InteractiveElement, IntoElement,
-    KeyDownEvent, ParentElement, Pixels, Point, ScrollHandle, SharedString,
+    KeyDownEvent, ParentElement, Pixels, Point, Role, ScrollHandle, SharedString,
     StatefulInteractiveElement, Styled, Window, div, prelude::FluentBuilder, px,
 };
 
 use super::super::device_name;
 use super::super::layout::Layout;
-use super::super::picker::{Picker, ScreenPoint, Step, Verdict};
+use super::super::picker::{Picker, Step, Verdict};
+use super::super::pointer_guard::{PointerGuard, ScreenPoint};
 use super::{FlyoutView, duration, scroll_indicator, scrollbar, tab_stop};
 use crate::components::{
     DeviceTrigger, InputCard, NoInput, OnClick, OnPointer, OutputCard, PickerDetails, PickerRow,
@@ -26,7 +27,6 @@ use crate::wheel::ListScroll;
 
 /// Presentation state of one of the two cards.
 pub(super) struct DevicePanel {
-    flow: Flow,
     /// The device on the card and when it took its place.
     pub(super) device: Option<String>,
     arrived: Instant,
@@ -40,9 +40,8 @@ pub(super) struct DevicePanel {
 }
 
 impl DevicePanel {
-    pub(super) fn new(flow: Flow, now: Instant, cx: &App) -> Self {
+    pub(super) fn new(now: Instant, cx: &App) -> Self {
         Self {
-            flow,
             device: None,
             arrived: now,
             picker: Picker::new(now),
@@ -74,7 +73,7 @@ impl DevicePanel {
 }
 
 /// Where a position in the window is on the screen.
-fn on_screen(position: Point<Pixels>, window: &Window) -> Option<ScreenPoint> {
+pub(super) fn on_screen(position: Point<Pixels>, window: &Window) -> Option<ScreenPoint> {
     let rect = NativeWindow::of(window)?.rect()?;
     let physical = |value: Pixels| (f32::from(value) * window.scale_factor()).round() as i32;
     Some((
@@ -90,7 +89,17 @@ impl FlyoutView {
             .find(|flow| self.panel(*flow).picker.is_open())
     }
 
+    /// Everything is about to be somewhere else, so whatever is under the
+    /// pointer then must not get a click that was not meant for it.
+    fn guard_clicks(&mut self) {
+        self.guard = PointerGuard::new(self.last_press, Instant::now());
+    }
+
     pub(super) fn close_pickers(&mut self, cx: &mut Context<Self>) {
+        if self.open_picker().is_none() {
+            return;
+        }
+        self.guard_clicks();
         let duration = resize_duration(cx);
         for flow in [Flow::Output, Flow::Input] {
             self.panel_mut(flow).picker.close(duration, Instant::now());
@@ -98,41 +107,37 @@ impl FlyoutView {
         cx.notify();
     }
 
-    /// Opens a list, and closes the other one. `pointer` is where the mouse
-    /// is if it did this.
-    fn show_picker(&mut self, flow: Flow, pointer: Option<ScreenPoint>, cx: &mut Context<Self>) {
+    /// Opens a list, and closes the other one.
+    fn show_picker(&mut self, flow: Flow, cx: &mut Context<Self>) {
         self.close_pickers(cx);
+        self.guard_clicks();
         let duration = resize_duration(cx);
+        let mixer = self.mixer.clone();
+        let devices = ids(mixer.read(cx).devices(flow));
         let panel = self.panel_mut(flow);
         let current = panel.device.clone();
         panel
             .picker
-            .open(current.as_deref(), pointer, duration, Instant::now());
+            .open(&devices, current.as_deref(), duration, Instant::now());
         // The device in use comes first in the list.
         panel.scroll.set_offset(Point::default());
         cx.notify();
     }
 
-    fn on_trigger(
-        &mut self,
-        flow: Flow,
-        event: &ClickEvent,
-        window: &Window,
-        cx: &mut Context<Self>,
-    ) {
+    fn on_trigger(&mut self, flow: Flow, event: &ClickEvent, cx: &mut Context<Self>) {
         let picker = &self.panel(flow).picker;
         if event.is_keyboard() {
             let highlighted = picker.highlighted().filter(|_| picker.is_open());
             match highlighted.map(str::to_owned) {
-                Some(device) => self.choose(flow, &device, cx),
-                None => self.show_picker(flow, None, cx),
+                Some(device) => self.choose(&device, cx),
+                None => self.show_picker(flow, cx),
             }
         } else if event.click_count() > 1 {
             // The rest of a double-click must not undo the first half.
         } else if picker.is_open() {
             self.close_pickers(cx);
         } else {
-            self.show_picker(flow, on_screen(event.position(), window), cx);
+            self.show_picker(flow, cx);
         }
     }
 
@@ -143,7 +148,7 @@ impl FlyoutView {
         let key = event.keystroke.key.as_str();
         if !self.panel(flow).picker.is_open() {
             if key == "down" {
-                self.show_picker(flow, None, cx);
+                self.show_picker(flow, cx);
                 cx.stop_propagation();
             }
             return;
@@ -161,17 +166,27 @@ impl FlyoutView {
             _ => return,
         };
         cx.stop_propagation();
-        let mixer = self.mixer.clone();
-        let devices: Vec<&str> = ids(mixer.read(cx).devices(flow));
         let panel = self.panel_mut(flow);
-        panel.picker.step(&devices, step);
-        if let Some(index) = devices
-            .iter()
-            .position(|id| Some(*id) == panel.picker.highlighted())
-        {
+        if let Some(index) = panel.picker.step(step) {
             panel.scroll.scroll_to_item(index);
         }
         cx.notify();
+    }
+
+    /// The same keys on a button among the rows, where a click leaves the focus.
+    /// It goes back to the trigger, so that Enter chooses the device again.
+    fn on_list_key(
+        &mut self,
+        flow: Flow,
+        event: &KeyDownEvent,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let moves = matches!(event.keystroke.key.as_str(), "up" | "down" | "home" | "end");
+        if moves && !event.keystroke.modifiers.modified() && self.panel(flow).picker.is_open() {
+            self.panel(flow).trigger_focus.focus(window, cx);
+            self.on_trigger_key(flow, event, cx);
+        }
     }
 
     fn unfold_highlighted(&mut self, flow: Flow, show: bool, cx: &mut Context<Self>) {
@@ -182,6 +197,7 @@ impl FlyoutView {
 
     /// Shows or hides the options of a device in the list.
     fn unfold(&mut self, flow: Flow, device: &str, show: bool, cx: &mut Context<Self>) {
+        self.guard_clicks();
         let duration = resize_duration(cx);
         self.panel_mut(flow)
             .picker
@@ -190,8 +206,7 @@ impl FlyoutView {
     }
 
     /// Makes a device the default one, which is what the list is for.
-    fn choose(&mut self, flow: Flow, device: &str, cx: &mut Context<Self>) {
-        debug_assert_eq!(self.panel(flow).flow, flow);
+    fn choose(&mut self, device: &str, cx: &mut Context<Self>) {
         self.close_pickers(cx);
         self.mixer
             .update(cx, |mixer, cx| mixer.make_default(device, cx));
@@ -199,7 +214,7 @@ impl FlyoutView {
 
     fn on_row_click(&mut self, flow: Flow, device: &str, cx: &mut Context<Self>) {
         match self.panel_mut(flow).picker.click(device) {
-            Verdict::Choose => self.choose(flow, device, cx),
+            Verdict::Choose => self.choose(device, cx),
             Verdict::Close => self.close_pickers(cx),
             Verdict::Ignore => {}
         }
@@ -263,8 +278,8 @@ impl FlyoutView {
             trailing: None,
             arrival,
             focus: panel.trigger_focus.clone(),
-            on_click: Rc::new(move |event, window, cx| {
-                let _ = click.update(cx, |view, cx| view.on_trigger(flow, event, window, cx));
+            on_click: Rc::new(move |event, _, cx| {
+                let _ = click.update(cx, |view, cx| view.on_trigger(flow, event, cx));
             }),
             on_key: Rc::new(move |event, _, cx| {
                 let _ = key.update(cx, |view, cx| view.on_trigger_key(flow, event, cx));
@@ -310,7 +325,7 @@ impl FlyoutView {
             picker: self.picker(Flow::Input, now, cx),
             volume: device.volume,
             muted: device.muted,
-            level: self.meters.device(&device.id),
+            level: self.meters.device(&device.id).mono(),
             focus: self.input.volume_focus.clone(),
             target: target.clone(),
             on_volume: self.change_volume(target.clone()),
@@ -354,12 +369,20 @@ impl FlyoutView {
         let height = self.full_picker_height(flow, now, &layout, cx);
         let devices = self.mixer.read(cx).devices(flow);
         let content = layout.picker_height(devices.len(), panel.picker.details_extent(now));
-        let rows = devices
-            .iter()
+        let rows = (panel.picker.order().iter())
+            .filter_map(|id| devices.iter().find(|device| device.id == *id))
             .map(|device| self.picker_row(device, devices, now, cx));
         let (handle, gesture) = (panel.scroll.clone(), panel.list_scroll.clone());
         let list = div()
             .id("devices")
+            .role(Role::ListBox)
+            .aria_label(match flow {
+                Flow::Output => self.strings.choose_output,
+                Flow::Input => self.strings.choose_input,
+            })
+            .on_key_down(cx.listener(move |view, event, window, cx| {
+                view.on_list_key(flow, event, window, cx);
+            }))
             .size_full()
             .overflow_y_scroll()
             .track_scroll(&panel.scroll)
@@ -429,12 +452,14 @@ impl FlyoutView {
                     .into_any_element()
             }),
             on_hover: pointer(|view, flow, id, at, cx| {
-                if view.panel_mut(flow).picker.hover(id, at, Instant::now()) {
+                let pointer = view.guard.judge(at, Instant::now());
+                if view.panel_mut(flow).picker.hover(id, pointer) {
                     cx.notify();
                 }
             }),
             on_press: pointer(|view, flow, id, at, _| {
-                view.panel_mut(flow).picker.press(id, at, Instant::now());
+                let pointer = view.guard.judge(at, Instant::now());
+                view.panel_mut(flow).picker.press(id, pointer);
             }),
             on_click: activate(Self::on_row_click),
             on_details: activate(|view, flow, id, cx| {
@@ -478,7 +503,7 @@ impl FlyoutView {
     }
 }
 
-fn ids(devices: &[DeviceInfo]) -> Vec<&str> {
+pub(super) fn ids(devices: &[DeviceInfo]) -> Vec<&str> {
     devices.iter().map(|device| device.id.as_str()).collect()
 }
 

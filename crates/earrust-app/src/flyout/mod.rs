@@ -5,11 +5,13 @@ mod click_guard;
 mod device_name;
 mod layout;
 mod picker;
+mod pointer_guard;
 mod position;
 mod rows;
+mod scroll;
 mod view;
 mod window;
 
-pub use layout::Layout;
+pub use layout::{Layout, SettingsRow};
 pub use position::{Anchor, Edge, Rect};
 pub use window::Flyout;

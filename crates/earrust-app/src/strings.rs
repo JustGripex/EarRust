@@ -15,6 +15,7 @@ pub struct Strings {
     pub used_for_calls: &'static str,
     /// Opens volume and further options of a device in a list.
     pub adjust: &'static str,
+    pub system_sounds: &'static str,
     /// Follows the names of the apps that record.
     pub recording: &'static str,
     pub no_input: &'static str,
@@ -31,6 +32,57 @@ pub struct Strings {
     pub autostart: &'static str,
     pub autostart_hint: &'static str,
     pub sound_settings: &'static str,
+    pub updates: &'static str,
+    pub check_now: &'static str,
+    pub checking: &'static str,
+    /// {} is a version in this and the texts below.
+    pub installed_version: &'static str,
+    pub up_to_date: &'static str,
+    pub update_available: &'static str,
+    /// {} is an amount of data.
+    pub download_size: &'static str,
+    pub download: &'static str,
+    /// For a copy that cannot update itself.
+    pub get_from_page: &'static str,
+    pub open_page: &'static str,
+    pub downloading: &'static str,
+    pub cancel: &'static str,
+    pub update_ready: &'static str,
+    pub restart_hint: &'static str,
+    pub restart: &'static str,
+    pub restarting: &'static str,
+    pub update_failed: &'static str,
+    pub check_failed: &'static str,
+    pub try_again: &'static str,
+    /// Reasons for a failed update.
+    pub offline: &'static str,
+    pub try_later: &'static str,
+    pub bad_release: &'static str,
+    pub not_writable: &'static str,
+    pub update_in_progress: &'static str,
+    pub disk_error: &'static str,
+    pub not_started: &'static str,
+    pub not_put_back: &'static str,
+    /// While that is tried again.
+    pub restoring: &'static str,
+    /// What to do by hand then, about the files `{backup}` and `{program}`. One
+    /// step per line, so that no name is broken in two.
+    pub show_backup: &'static str,
+    /// Another copy of EarRust was faster.
+    pub superseded: &'static str,
+    pub superseded_hint: &'static str,
+    pub whats_new: &'static str,
+    pub release_page: &'static str,
+    pub check_updates: &'static str,
+    pub check_updates_hint: &'static str,
+    /// The short form next to the version, and what a click on it does.
+    pub pill_available: &'static str,
+    pub pill_ready: &'static str,
+    pub show_update: &'static str,
+    /// Between the whole and the tenths of a number.
+    pub decimal_mark: &'static str,
+    /// {} is a number.
+    pub percent: &'static str,
     pub about: &'static str,
     pub quit: &'static str,
     pub no_devices: &'static str,
@@ -52,6 +104,7 @@ static ENGLISH: Strings = Strings {
     use_for_calls: "Use for calls too",
     used_for_calls: "Used for calls",
     adjust: "Volume and options",
+    system_sounds: "System Sounds",
     recording: "is recording",
     no_input: "No input device",
     mute: "Mute",
@@ -67,6 +120,46 @@ static ENGLISH: Strings = Strings {
     autostart: "Start with Windows",
     autostart_hint: "Waits in the notification area",
     sound_settings: "Windows sound settings",
+    updates: "Updates",
+    check_now: "Check now",
+    checking: "Checking…",
+    installed_version: "Version {}",
+    up_to_date: "{} is up to date",
+    update_available: "Version {} is available",
+    download_size: "Download size: {}",
+    download: "Download",
+    get_from_page: "Get it from the release page",
+    open_page: "Open page",
+    downloading: "Downloading {}",
+    cancel: "Cancel",
+    update_ready: "Version {} is ready",
+    restart_hint: "EarRust restarts briefly",
+    restart: "Restart now",
+    restarting: "Restarting…",
+    update_failed: "The update failed",
+    check_failed: "The check failed",
+    try_again: "Try again",
+    offline: "GitHub cannot be reached",
+    try_later: "Too many requests, try later",
+    bad_release: "Could not verify the release",
+    not_writable: "The folder is not writable",
+    update_in_progress: "Another update is running",
+    disk_error: "Could not save the file",
+    not_started: "New version did not start",
+    not_put_back: "Old version was not restored",
+    restoring: "Restoring the old version…",
+    show_backup: "Show the file: delete {program} if present,\nthen rename {backup} to {program}",
+    superseded: "A newer version is installed",
+    superseded_hint: "Quit EarRust and start it again",
+    whats_new: "What's new",
+    release_page: "Open the release page",
+    check_updates: "Check automatically",
+    check_updates_hint: "Once a day",
+    pill_available: "v{} available",
+    pill_ready: "v{} ready",
+    show_update: "Show the update in the settings",
+    decimal_mark: ".",
+    percent: "{}%",
     about: "Volume mixer for every app",
     quit: "Quit EarRust",
     no_devices: "No playback devices",
@@ -88,6 +181,7 @@ static TURKISH: Strings = Strings {
     use_for_calls: "Aramalarda da kullan",
     used_for_calls: "Aramalarda kullanılıyor",
     adjust: "Ses düzeyi ve seçenekler",
+    system_sounds: "Sistem Sesleri",
     recording: "kayıt yapıyor",
     no_input: "Giriş aygıtı yok",
     mute: "Sesi kapat",
@@ -103,6 +197,46 @@ static TURKISH: Strings = Strings {
     autostart: "Windows ile başlat",
     autostart_hint: "Bildirim alanında bekler",
     sound_settings: "Windows ses ayarları",
+    updates: "Güncellemeler",
+    check_now: "Şimdi denetle",
+    checking: "Denetleniyor…",
+    installed_version: "Sürüm {}",
+    up_to_date: "Sürüm {} güncel",
+    update_available: "Yeni sürüm: {}",
+    download_size: "İndirme boyutu: {}",
+    download: "İndir",
+    get_from_page: "Sürüm sayfasından indirin",
+    open_page: "Sayfayı aç",
+    downloading: "{} indiriliyor",
+    cancel: "İptal",
+    update_ready: "Sürüm {} hazır",
+    restart_hint: "EarRust kapanıp açılır",
+    restart: "Yeniden başlat",
+    restarting: "Yeniden başlatılıyor…",
+    update_failed: "Güncelleme yapılamadı",
+    check_failed: "Denetleme yapılamadı",
+    try_again: "Yeniden dene",
+    offline: "GitHub'a ulaşılamıyor",
+    try_later: "Bir süre sonra deneyin",
+    bad_release: "Sürüm doğrulanamadı",
+    not_writable: "Klasöre yazma izni yok",
+    update_in_progress: "Güncelleme zaten sürüyor",
+    disk_error: "Dosya kaydedilemedi",
+    not_started: "Yeni sürüm başlatılamadı",
+    not_put_back: "Eski sürüm geri konamadı",
+    restoring: "Eski sürüm geri konuyor…",
+    show_backup: "Dosyayı göster: {program} varsa silin,\nsonra {backup} adını {program} yapın",
+    superseded: "Yeni sürüm zaten kurulu",
+    superseded_hint: "EarRust'tan çıkıp yeniden açın",
+    whats_new: "Yenilikler",
+    release_page: "Sürüm sayfasını aç",
+    check_updates: "Otomatik denetle",
+    check_updates_hint: "Günde bir kez",
+    pill_available: "v{} çıktı",
+    pill_ready: "v{} hazır",
+    show_update: "Güncellemeyi ayarlarda göster",
+    decimal_mark: ",",
+    percent: "%{}",
     about: "Her uygulama için ses düzeyi",
     quit: "EarRust'tan çık",
     no_devices: "Oynatma aygıtı yok",
@@ -118,6 +252,11 @@ static TURKISH: Strings = Strings {
 const PRIMARY_LANGUAGE_MASK: u16 = 0x3ff;
 const LANG_TURKISH: u16 = 0x1f;
 
+/// Puts `value` into the place that a text has for it.
+pub fn fill(text: &str, value: &str) -> String {
+    text.replace("{}", value)
+}
+
 impl Strings {
     pub fn english() -> &'static Self {
         &ENGLISH
@@ -125,6 +264,24 @@ impl Strings {
 
     pub fn turkish() -> &'static Self {
         &TURKISH
+    }
+
+    /// How to put the old version back by hand.
+    pub fn rename_backup(&self, backup: &str, program: &str) -> String {
+        self.show_backup
+            .replace("{backup}", backup)
+            .replace("{program}", program)
+    }
+
+    /// An amount of data the way Explorer counts it, for instance `5.2 MB`.
+    pub fn data_size(&self, bytes: u64) -> String {
+        const KIB: u64 = 1024;
+        const MIB: u64 = KIB * KIB;
+        if bytes < MIB {
+            return format!("{} KB", bytes.div_ceil(KIB));
+        }
+        let tenths = (bytes / (MIB / 10)).max(10);
+        format!("{}{}{} MB", tenths / 10, self.decimal_mark, tenths % 10)
     }
 
     /// Table for a Windows language id.
@@ -155,6 +312,22 @@ mod tests {
         assert_eq!(Strings::for_langid(0x0409), &ENGLISH); // en-US
         assert_eq!(Strings::for_langid(0x0809), &ENGLISH); // en-GB
         assert_eq!(Strings::for_langid(0x0407), &ENGLISH); // de-DE falls back
+    }
+
+    #[test]
+    fn amounts_of_data_follow_the_language() {
+        const MIB: u64 = 1024 * 1024;
+        for (bytes, english, turkish) in [
+            (0, "0 KB", "0 KB"),
+            (1, "1 KB", "1 KB"),
+            (300 * 1024, "300 KB", "300 KB"),
+            (MIB, "1.0 MB", "1,0 MB"),
+            (MIB * 21 / 4, "5.2 MB", "5,2 MB"),
+            (MIB * 105, "105.0 MB", "105,0 MB"),
+        ] {
+            assert_eq!(ENGLISH.data_size(bytes), english);
+            assert_eq!(TURKISH.data_size(bytes), turkish);
+        }
     }
 
     #[test]

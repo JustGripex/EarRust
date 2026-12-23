@@ -37,7 +37,7 @@ impl Bars {
     }
 
     /// Advances toward `targets` by `dt`; returns whether anything moved.
-    /// Missing or invalid targets count as silence.
+    /// Missing or invalid targets count as silence. An endless `dt` jumps.
     pub fn step(&mut self, targets: &[f32], dt: Duration) -> bool {
         let before = *self;
         for (index, height) in self.0.iter_mut().enumerate() {
@@ -116,6 +116,16 @@ mod tests {
         let mut coarse = Bars(FULL);
         coarse.step(&SILENCE, Duration::from_millis(50));
         assert!((coarse.0[7] - after(Bars(FULL), &SILENCE, 50)).abs() < 1e-4);
+    }
+
+    #[test]
+    fn an_endless_step_arrives_at_once() {
+        let mut bars = Bars::default();
+        assert!(bars.step(&FULL, Duration::MAX));
+        assert_eq!(bars, Bars(FULL));
+        assert!(!bars.step(&FULL, Duration::MAX));
+        assert!(bars.step(&SILENCE, Duration::MAX));
+        assert_eq!(bars, Bars::default());
     }
 
     #[test]

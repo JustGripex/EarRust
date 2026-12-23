@@ -1,5 +1,6 @@
 //! Thin wrappers around the Win32 calls gpui has no equivalent for.
 
+pub mod dll_search;
 pub mod instance;
 pub mod locale;
 pub mod menu;

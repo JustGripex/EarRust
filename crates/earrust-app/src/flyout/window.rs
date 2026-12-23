@@ -44,6 +44,8 @@ pub struct Flyout {
     /// Development mode: open without taking the focus from what the user is
     /// doing, and stay open without it.
     pinned: bool,
+    /// Development mode: open on the settings page.
+    on_settings: bool,
     /// Development mode: report how long opening takes.
     timings: bool,
     /// Tray icon rectangle, asked for whenever the flyout is placed.
@@ -75,6 +77,7 @@ impl Flyout {
     pub fn new(
         mixer: Entity<Mixer>,
         pinned: bool,
+        on_settings: bool,
         timings: bool,
         icon_rect: impl Fn() -> Option<Rect> + 'static,
         cx: &mut Context<Self>,
@@ -87,6 +90,7 @@ impl Flyout {
         Self {
             mixer,
             pinned,
+            on_settings,
             timings,
             icon_rect: Box::new(icon_rect),
             wanted: false,
@@ -128,6 +132,11 @@ impl Flyout {
             self.wanted = false;
             self.retarget(cx);
         }
+    }
+
+    /// Neither open nor on the way in or out.
+    pub fn is_closed(&self) -> bool {
+        !self.wanted && !self.openness.is_running(Instant::now())
     }
 
     /// Gets the graphics device ready because a click is likely to follow.
@@ -344,7 +353,7 @@ async fn show(this: &WeakEntity<Flyout>, cx: &mut AsyncApp) -> Result<()> {
             point(logical(rect.left), logical(rect.top)),
             size(logical(rect.width()), logical(rect.height())),
         );
-        let mixer = this.mixer.clone();
+        let (mixer, on_settings) = (this.mixer.clone(), this.on_settings);
         let options = WindowOptions {
             window_bounds: Some(WindowBounds::Windowed(bounds)),
             titlebar: None,
@@ -359,7 +368,7 @@ async fn show(this: &WeakEntity<Flyout>, cx: &mut AsyncApp) -> Result<()> {
             ..Default::default()
         };
         cx.open_window(options, move |window, cx| {
-            cx.new(|cx| FlyoutView::new(mixer, anchor.max_height(), window, cx))
+            cx.new(|cx| FlyoutView::new(mixer, on_settings, anchor.max_height(), window, cx))
         })
     })?;
     let window = window.await?;

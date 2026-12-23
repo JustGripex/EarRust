@@ -1,9 +1,33 @@
 //! Fixed sizes of the flyout's parts. The window has to be sized before its
 //! content is drawn, so every height is known up front instead of measured.
 
+use std::ops::Range;
+
 use gpui::{Pixels, px};
 
 use crate::theme::Theme;
+
+/// The rows of the settings page that hold controls, from top to bottom.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SettingsRow {
+    Animations,
+    Autostart,
+    Language,
+    Update,
+    CheckUpdates,
+    SoundSettings,
+}
+
+impl SettingsRow {
+    pub const ALL: [Self; 6] = [
+        Self::Animations,
+        Self::Autostart,
+        Self::Language,
+        Self::Update,
+        Self::CheckUpdates,
+        Self::SoundSettings,
+    ];
+}
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Layout {
@@ -114,9 +138,9 @@ impl Layout {
         self.row_title_height() + px(20.0 + 8.0)
     }
 
-    /// Heading of the apps on another output.
+    /// Heading of the apps on another output: a row like theirs, set apart.
     pub fn group_height(self) -> Pixels {
-        self.text(18.0) + px(24.0)
+        self.app_row_height() + px(9.0)
     }
 
     pub fn empty_height(self) -> Pixels {
@@ -142,12 +166,19 @@ impl Layout {
         self.text(20.0) + px(28.0)
     }
 
-    pub fn setting_height(self) -> Pixels {
+    fn setting_height(self) -> Pixels {
         self.text(36.0) + px(22.0)
     }
 
-    pub fn link_height(self) -> Pixels {
+    fn link_height(self) -> Pixels {
         self.text(18.0) + px(28.0)
+    }
+
+    pub fn settings_row_height(self, row: SettingsRow) -> Pixels {
+        match row {
+            SettingsRow::SoundSettings => self.link_height(),
+            _ => self.setting_height(),
+        }
     }
 
     pub fn about_height(self) -> Pixels {
@@ -158,11 +189,50 @@ impl Layout {
         self.text(58.0)
     }
 
-    /// The settings page: three options in one card, a link in another.
-    pub fn settings_height(self) -> Pixels {
-        let options = self.setting_height() * 3.0 + Self::CARD_BORDER * 4.0;
+    /// A card of settings with dividers between its rows.
+    fn settings_card_height(self, rows: usize) -> Pixels {
+        self.setting_height() * rows as f32 + Self::CARD_BORDER * (rows + 1) as f32
+    }
+
+    /// Everything below the header of the settings page: three options in one
+    /// card, the updates in another and a link in the last one.
+    pub fn settings_content_height(self) -> Pixels {
         let link = self.link_height() + Self::CARD_BORDER * 2.0;
-        self.page_header_height() + options + Self::CARD_GAP + link + self.about_height()
+        self.settings_card_height(3)
+            + Self::CARD_GAP
+            + self.settings_card_height(2)
+            + Self::CARD_GAP
+            + link
+            + self.about_height()
+    }
+
+    /// The settings page if nothing had to scroll.
+    fn settings_height(self) -> Pixels {
+        self.page_header_height() + self.settings_content_height()
+    }
+
+    /// The settings page on a screen with `available` room; what does not fit
+    /// scrolls below the header.
+    pub fn settings_page_height(self, available: f32) -> Pixels {
+        self.settings_height().min(px(self.max_height(available)))
+    }
+
+    /// Where a row is within the content of the settings page.
+    pub fn settings_row(self, row: SettingsRow) -> Range<Pixels> {
+        let options = px(0.0);
+        let updates = options + self.settings_card_height(3) + Self::CARD_GAP;
+        let links = updates + self.settings_card_height(2) + Self::CARD_GAP;
+        let (card, index) = match row {
+            SettingsRow::Animations => (options, 0),
+            SettingsRow::Autostart => (options, 1),
+            SettingsRow::Language => (options, 2),
+            SettingsRow::Update => (updates, 0),
+            SettingsRow::CheckUpdates => (updates, 1),
+            SettingsRow::SoundSettings => (links, 0),
+        };
+        let height = self.settings_row_height(row);
+        let top = card + Self::CARD_BORDER + (height + Self::CARD_BORDER) * index as f32;
+        top..top + height
     }
 
     /// The whole flyout while there is no output; there may be an input.
@@ -173,5 +243,46 @@ impl Layout {
             px(0.0)
         };
         self.empty_height() + px(48.0) + input + self.footer_height()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn layout(text_scale: f32) -> Layout {
+        Layout { text_scale }
+    }
+
+    #[test]
+    fn rows_of_the_settings_follow_each_other() {
+        for scale in [1.0, 1.6, 2.25] {
+            let layout = layout(scale);
+            let rows = SettingsRow::ALL.map(|row| layout.settings_row(row));
+            for pair in rows.windows(2) {
+                assert!(pair[0].end < pair[1].start, "{scale}: {pair:?}");
+            }
+            assert_eq!(rows[0].start, Layout::CARD_BORDER);
+            // Below the last row there is its card's border and the version.
+            assert_eq!(
+                rows[5].end + Layout::CARD_BORDER + layout.about_height(),
+                layout.settings_content_height()
+            );
+        }
+    }
+
+    #[test]
+    fn the_settings_are_only_as_high_as_the_screen_allows() {
+        for scale in [1.0, 1.6, 2.25] {
+            let layout = layout(scale);
+            let full = layout.settings_height();
+            assert_eq!(layout.settings_page_height(4000.0), full);
+            assert_eq!(layout.settings_page_height(300.0), px(300.0));
+        }
+        // An ordinary screen shows all of them.
+        assert_eq!(
+            layout(1.0).settings_page_height(700.0),
+            layout(1.0).settings_height()
+        );
     }
 }

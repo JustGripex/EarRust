@@ -27,6 +27,15 @@ impl Level {
         self.right = smooth(self.right, to_display(right), dt);
     }
 
+    /// The louder side on both. A microphone has no left and right.
+    pub fn mono(self) -> Self {
+        let loudest = self.left.max(self.right);
+        Self {
+            left: loudest,
+            right: loudest,
+        }
+    }
+
     pub fn is_silent(self) -> bool {
         self.left == 0.0 && self.right == 0.0
     }

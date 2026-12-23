@@ -72,11 +72,6 @@ pub struct Colors {
 
     /// Live level, painted over `slider_fill`.
     pub meter: Rgba,
-    /// Unlit part of the standalone stereo meter.
-    pub meter_track: Rgba,
-    /// Loud, and close to clipping: the meter heats up toward its end.
-    pub meter_warm: Rgba,
-    pub meter_hot: Rgba,
 
     pub state_idle: Rgba,
     pub muted_icon: Rgba,
@@ -239,17 +234,6 @@ fn standard_colors(input: &ThemeInput) -> Colors {
         slider_thumb_border: if dark { hex(0x3b3533) } else { WHITE },
 
         meter: accent,
-        meter_track: slider_track,
-        meter_warm: ensure_contrast(
-            if dark { hex(0xffb454) } else { hex(0xc77700) },
-            card_solid,
-            CONTROL_CONTRAST,
-        ),
-        meter_hot: ensure_contrast(
-            if dark { hex(0xff6b5e) } else { hex(0xc42b1c) },
-            card_solid,
-            CONTROL_CONTRAST,
-        ),
 
         state_idle: ensure_contrast(
             if dark { hex(0x7d7471) } else { hex(0x8f8580) },
@@ -315,9 +299,6 @@ fn high_contrast_colors(palette: &HighContrastColors, taskbar_mode: Mode) -> Col
         slider_thumb_border: window,
 
         meter: highlight,
-        meter_track: gray_text,
-        meter_warm: highlight,
-        meter_hot: highlight,
 
         state_idle: gray_text,
         muted_icon: button_text,
@@ -435,9 +416,6 @@ mod tests {
                     contrast(theme.color.slider_fill, track) >= 1.9,
                     "{mode:?} {accent:?}"
                 );
-                for heat in [theme.color.meter_warm, theme.color.meter_hot] {
-                    assert!(contrast(heat, card) >= 3.0, "{mode:?}");
-                }
                 assert!(
                     contrast(theme.color.slider_thumb, card) >= 3.0,
                     "{mode:?} {accent:?}"

@@ -9,6 +9,7 @@ use gpui::{
     SharedString, StatefulInteractiveElement, Styled, Window, div, prelude::FluentBuilder, px,
 };
 
+use super::button::square;
 use super::device_trigger::{NAME_TOOLTIP_DELAY, device_name, device_subtitle};
 use super::{
     DeviceChip, IconButton, MuteButton, OnChange, OnClick, Percent, Slider, SliderSize, TextButton,
@@ -21,6 +22,9 @@ use crate::strings::Strings;
 use crate::theme::Theme;
 use crate::theme::color::{alpha, mix};
 use crate::wheel::ListScroll;
+
+/// Edge length of the button that opens the options.
+const OPTIONS_SIZE: Pixels = px(28.0);
 
 /// Handler for the pointer at a position in the window.
 pub type OnPointer = Rc<dyn Fn(Point<Pixels>, &mut Window, &mut App)>;
@@ -89,11 +93,22 @@ impl RenderOnce for PickerRow {
                     .flex_1()
                     .min_w_0()
                     .child(device_name(self.name, layout))
-                    .child(device_subtitle(self.adapter, layout, &theme)),
+                    .child(
+                        // The badge goes with the adapter, which can spare the
+                        // space. The name needs all there is.
+                        div()
+                            .flex()
+                            .gap(px(6.0))
+                            .when(self.is_for_calls, |element| {
+                                element.child(badge(self.strings.calls, layout, &theme))
+                            })
+                            .child(div().flex_1().min_w_0().child(device_subtitle(
+                                self.adapter,
+                                layout,
+                                &theme,
+                            ))),
+                    ),
             )
-            .when(self.is_for_calls, |element| {
-                element.child(badge(self.strings.calls, &theme))
-            })
             // Not only the color tells which one is in use.
             .when(self.is_current, |element| {
                 element.child(icon(glyph::CHECK, metric.text_small, color.text))
@@ -115,23 +130,22 @@ impl RenderOnce for PickerRow {
                     }),
             );
         // The button would be noise on every row, but its place is kept.
-        let options =
-            div()
-                .flex_none()
-                .w(px(28.0))
-                .when(highlighted || self.is_unfolded, |element| {
-                    element.child(
-                        IconButton::new(
-                            "options",
-                            glyph::ADJUST,
-                            self.strings.adjust,
-                            self.on_details,
-                        )
-                        .size(px(28.0))
-                        // The arrow keys do the same without leaving the list.
-                        .skipped_by_tab(),
+        let options = div().flex_none().w(square(OPTIONS_SIZE, &theme)).when(
+            highlighted || self.is_unfolded,
+            |element| {
+                element.child(
+                    IconButton::new(
+                        "options",
+                        glyph::ADJUST,
+                        self.strings.adjust,
+                        self.on_details,
                     )
-                });
+                    .size(OPTIONS_SIZE)
+                    // The arrow keys do the same without leaving the list.
+                    .skipped_by_tab(),
+                )
+            },
+        );
         let spring_id = (self.id.clone(), "highlight");
         div()
             .id(self.id)
@@ -184,15 +198,17 @@ impl RenderOnce for PickerRow {
     }
 }
 
-fn badge(text: &'static str, theme: &Theme) -> impl IntoElement + use<> {
+fn badge(text: &'static str, layout: Layout, theme: &Theme) -> impl IntoElement + use<> {
     div()
         .flex_none()
-        .px(px(7.0))
+        .h(layout.subtitle_height())
+        .line_height(layout.subtitle_height() - px(2.0))
+        .px(px(6.0))
         .rounded_full()
         .bg(theme.color.chip)
         .border_1()
         .border_color(theme.color.chip_border)
-        .text_size(theme.metric.text_small * 0.92)
+        .text_size(theme.metric.text_small * 0.88)
         .text_color(theme.color.text_secondary)
         .child(text)
 }

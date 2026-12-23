@@ -968,6 +968,8 @@ dependencies = [
  "earrust-icons",
  "earrust-spectrum",
  "earrust-theme",
+ "earrust-update",
+ "embed-resource",
  "gpui",
  "gpui_platform",
  "image",

@@ -141,7 +141,7 @@ pub(super) fn device_subtitle(
     text: SharedString,
     layout: Layout,
     theme: &Theme,
-) -> impl IntoElement {
+) -> impl IntoElement + use<> {
     div()
         .h(layout.subtitle_height())
         .truncate()

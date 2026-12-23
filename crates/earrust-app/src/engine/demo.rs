@@ -13,6 +13,9 @@ use super::bridge::{Backend, Command, Failure};
 /// Seconds the visiting app stays, and stays away.
 const VISIT: u64 = 4;
 
+/// Where most of the apps are at the beginning.
+const MAIN_DEVICE: &str = "SteelSeries Sonar - Gaming (SteelSeries Sonar Virtual Audio Device)";
+
 /// Nothing ever plays here, to see the visualizer at rest.
 const SILENT_DEVICE: &str = "C24F390 (NVIDIA High Definition Audio)";
 
@@ -37,13 +40,7 @@ impl DemoMixer {
                 false,
             ),
         ];
-        let mut gaming = device(
-            Flow::Output,
-            "SteelSeries Sonar - Gaming (SteelSeries Sonar Virtual Audio Device)",
-            FormFactor::Speakers,
-            0.64,
-            apps,
-        );
+        let mut gaming = device(Flow::Output, MAIN_DEVICE, FormFactor::Speakers, 0.64, apps);
         gaming.is_default = true;
         let mut headset = device(
             Flow::Output,
@@ -128,7 +125,9 @@ impl Backend for DemoMixer {
         let mut devices = self.of_flow(Flow::Output);
         // One app comes and goes, to see rows appear and disappear.
         if (self.started.elapsed().as_secs() / VISIT) % 2 == 1
-            && let Some(device) = devices.first_mut()
+            && let Some(device) = devices
+                .iter_mut()
+                .find(|device| device.id == id(Flow::Output, MAIN_DEVICE))
         {
             device
                 .apps
@@ -258,5 +257,38 @@ fn app(name: &str, exe: &str, volume: f32, muted: bool, active: bool) -> AppInfo
         },
         is_system_sounds: exe.is_empty(),
         session_count: 1,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::time::Duration;
+
+    use super::*;
+
+    /// The visiting app must not depend on which device is the default.
+    #[test]
+    fn every_device_can_become_the_default_at_any_time() {
+        let mut mixer = DemoMixer::new();
+        let ids: Vec<_> = (mixer.devices.iter())
+            .map(|device| (device.flow, device.id.clone()))
+            .collect();
+        for (flow, device) in ids {
+            for age in [0, VISIT] {
+                if let Some(started) = Instant::now().checked_sub(Duration::from_secs(age)) {
+                    mixer.started = started;
+                }
+                let device = device.clone();
+                let command = Command::SetDefaultDevice { flow, device };
+                assert_eq!(mixer.execute(&command), Ok(()));
+                let snapshot = mixer.snapshot().expect("never fails");
+                let devices = match flow {
+                    Flow::Output => snapshot.devices,
+                    Flow::Input => snapshot.inputs,
+                };
+                assert_eq!(devices.iter().filter(|d| d.is_default).count(), 1);
+                assert!(devices[0].is_default, "the default comes first");
+            }
+        }
     }
 }

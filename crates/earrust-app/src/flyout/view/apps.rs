@@ -62,9 +62,13 @@ impl FlyoutView {
             Icons::identity(app.exe_path.as_deref(), &app.pids, pixels, cx)
         };
         Avatar {
-            name: identity
-                .name
-                .unwrap_or_else(|| SharedString::from(app.display_name.clone())),
+            name: if app.is_system_sounds {
+                SharedString::from(self.strings.system_sounds)
+            } else {
+                identity
+                    .name
+                    .unwrap_or_else(|| SharedString::from(app.display_name.clone()))
+            },
             key: SharedString::from(app.key.clone()),
             is_system: app.is_system_sounds,
             image: identity.icon,

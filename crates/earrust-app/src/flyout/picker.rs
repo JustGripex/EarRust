@@ -2,25 +2,12 @@
 //! row shows its options, and whether a click is meant for a row at all.
 //!
 //! Choosing a row changes the default device of the whole system, so an
-//! accidental click must not get through. The flyout grows upward when a list
-//! opens, which puts a row right under a pointer that has just clicked the
-//! button. Hence a row only responds to a pointer that has moved since.
+//! accidental click must not get through; see [`super::pointer_guard`].
 
 use std::time::{Duration, Instant};
 
+use super::pointer_guard::Pointer;
 use crate::motion::{Easing, Tween};
-
-/// A position on the screen in physical pixels. Positions in the window are of
-/// no use here, since the window moves while the list opens.
-pub type ScreenPoint = (i32, i32);
-
-/// Until then the list is still moving and nobody can aim at a row.
-const SETTLE: Duration = Duration::from_millis(250);
-/// Longer than any sensible double-click. A click later than that at the
-/// very same spot is meant for the button that used to be there.
-const DOUBLE_CLICK: Duration = Duration::from_millis(600);
-/// Less than this is a trembling hand rather than a move.
-const MOVED: i32 = 5;
 
 /// What to do about a click on a row.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -41,12 +28,13 @@ pub enum Step {
 
 pub struct Picker {
     reveal: Tween,
+    /// The ids in display order. Fixed when the list opens: rows trading
+    /// places, because another device became the default, would do so right
+    /// under the pointer.
+    order: Vec<String>,
     highlighted: Option<String>,
     /// Rows that show their options, or are just folding them away.
     details: Vec<(String, Tween)>,
-    opened: Instant,
-    /// Where the pointer was when it opened the list, until it moves away.
-    anchor: Option<ScreenPoint>,
     pressed: Option<(String, Verdict)>,
 }
 
@@ -54,10 +42,9 @@ impl Picker {
     pub fn new(now: Instant) -> Self {
         Self {
             reveal: Tween::at(0.0, now),
+            order: Vec::new(),
             highlighted: None,
             details: Vec::new(),
-            opened: now,
-            anchor: None,
             pressed: None,
         }
     }
@@ -71,20 +58,18 @@ impl Picker {
         self.reveal.value(now)
     }
 
-    /// Opens with the `current` device highlighted. `pointer` is where the
-    /// mouse is if it did this.
+    /// Opens a list of `devices` with the `current` one highlighted.
     pub fn open(
         &mut self,
+        devices: &[&str],
         current: Option<&str>,
-        pointer: Option<ScreenPoint>,
         duration: Duration,
         now: Instant,
     ) {
+        self.order = devices.iter().map(|id| (*id).to_owned()).collect();
         self.reveal.animate_to(1.0, duration, Easing::Out, now);
         self.highlighted = current.map(str::to_owned);
         self.details.clear();
-        self.opened = now;
-        self.anchor = pointer;
         self.pressed = None;
     }
 
@@ -99,32 +84,44 @@ impl Picker {
         self.highlighted.as_deref()
     }
 
-    /// Moves the highlight through `devices`, the ids in display order.
-    pub fn step(&mut self, devices: &[&str], step: Step) {
-        let Some(last) = devices.len().checked_sub(1) else {
-            return;
-        };
-        let current = devices
+    /// The devices in the list, from top to bottom.
+    pub fn order(&self) -> &[String] {
+        &self.order
+    }
+
+    /// Moves the highlight; returns the index of the row it is on now.
+    pub fn step(&mut self, step: Step) -> Option<usize> {
+        let last = self.order.len().checked_sub(1)?;
+        let current = self
+            .order
             .iter()
-            .position(|id| Some(*id) == self.highlighted());
+            .position(|id| Some(id.as_str()) == self.highlighted());
         let index = match (step, current) {
             (Step::First, _) | (Step::Next | Step::Previous, None) => 0,
             (Step::Last, _) => last,
             (Step::Next, Some(index)) => (index + 1).min(last),
             (Step::Previous, Some(index)) => index.saturating_sub(1),
         };
-        self.highlighted = Some(devices[index].to_owned());
+        self.highlighted = Some(self.order[index].clone());
+        Some(index)
     }
 
-    /// Forgets devices that are gone.
-    pub fn retain(&mut self, devices: &[&str]) {
+    /// Adopts the devices there are now: forgets those that are gone and adds
+    /// new ones at the end.
+    pub fn sync(&mut self, devices: &[&str]) {
+        self.order.retain(|id| devices.contains(&id.as_str()));
+        for id in devices {
+            if !self.order.iter().any(|known| known == id) {
+                self.order.push((*id).to_owned());
+            }
+        }
         self.details
             .retain(|(id, _)| devices.contains(&id.as_str()));
         if self
             .highlighted()
             .is_some_and(|highlighted| !devices.contains(&highlighted))
         {
-            self.highlighted = devices.first().map(|id| (*id).to_owned());
+            self.highlighted = self.order.first().cloned();
         }
     }
 
@@ -170,9 +167,10 @@ impl Picker {
         self.reveal.is_running(now) || self.details.iter().any(|(_, shown)| shown.is_running(now))
     }
 
-    /// The pointer moved over a row; highlights it if it really did.
-    pub fn hover(&mut self, device: &str, pointer: ScreenPoint, now: Instant) -> bool {
-        if !self.has_moved(pointer, now) || self.highlighted() == Some(device) {
+    /// The mouse is over a row; highlights it if it was moved there. Returns
+    /// whether that changed anything.
+    pub fn hover(&mut self, device: &str, pointer: Pointer) -> bool {
+        if pointer != Pointer::Moved || self.highlighted() == Some(device) {
             return false;
         }
         self.highlighted = Some(device.to_owned());
@@ -180,16 +178,12 @@ impl Picker {
     }
 
     /// The button went down on a row.
-    pub fn press(&mut self, device: &str, pointer: ScreenPoint, now: Instant) {
-        let age = now.saturating_duration_since(self.opened);
-        let verdict = if !self.is_open() || age < SETTLE {
-            Verdict::Ignore
-        } else if self.has_moved(pointer, now) {
-            Verdict::Choose
-        } else if age < DOUBLE_CLICK {
-            Verdict::Ignore
-        } else {
-            Verdict::Close
+    pub fn press(&mut self, device: &str, pointer: Pointer) {
+        let verdict = match pointer {
+            _ if !self.is_open() => Verdict::Ignore,
+            Pointer::Stray => Verdict::Ignore,
+            Pointer::Resting => Verdict::Close,
+            Pointer::Moved => Verdict::Choose,
         };
         self.pressed = Some((device.to_owned(), verdict));
     }
@@ -201,124 +195,128 @@ impl Picker {
             _ => Verdict::Ignore,
         }
     }
-
-    fn has_moved(&mut self, pointer: ScreenPoint, now: Instant) -> bool {
-        if now.saturating_duration_since(self.opened) < SETTLE {
-            // The window is moving; positions are not reliable yet.
-            return false;
-        }
-        if let Some(anchor) = self.anchor {
-            let far = |a: i32, b: i32| a.abs_diff(b) >= MOVED.unsigned_abs();
-            if !far(anchor.0, pointer.0) && !far(anchor.1, pointer.1) {
-                return false;
-            }
-            self.anchor = None;
-        }
-        true
-    }
 }
 
 #[cfg(test)]
 mod tests {
+    use super::super::pointer_guard::{PointerGuard, ScreenPoint};
     use super::*;
 
     const RESIZE: Duration = Duration::from_millis(200);
+    const DEVICES: [&str; 3] = ["a", "b", "c"];
     const HERE: ScreenPoint = (1000, 700);
     const THERE: ScreenPoint = (1010, 740);
 
-    /// Milliseconds after the list was opened by a click at `HERE`.
-    fn opened() -> (Picker, impl Fn(u64) -> Instant) {
-        let start = Instant::now();
-        let mut picker = Picker::new(start);
-        picker.open(Some("a"), Some(HERE), RESIZE, start);
-        (picker, move |ms| start + Duration::from_millis(ms))
+    /// A list together with the guard that watches the mouse over it.
+    struct Opened {
+        picker: Picker,
+        guard: PointerGuard,
+        start: Instant,
     }
 
-    fn click(picker: &mut Picker, device: &str, pointer: ScreenPoint, now: Instant) -> Verdict {
-        picker.press(device, pointer, now);
-        picker.click(device)
+    impl Opened {
+        /// Opened by a click at this position, or by keyboard.
+        fn by(pointer: Option<ScreenPoint>) -> Self {
+            let start = Instant::now();
+            let mut picker = Picker::new(start);
+            picker.open(&DEVICES, Some("a"), RESIZE, start);
+            Self {
+                picker,
+                guard: PointerGuard::new(pointer, start),
+                start,
+            }
+        }
+
+        fn at(&self, ms: u64) -> Instant {
+            self.start + Duration::from_millis(ms)
+        }
+
+        fn press(&mut self, device: &str, at: ScreenPoint, ms: u64) {
+            let pointer = self.guard.judge(at, self.at(ms));
+            self.picker.press(device, pointer);
+        }
+
+        fn click(&mut self, device: &str, at: ScreenPoint, ms: u64) -> Verdict {
+            self.press(device, at, ms);
+            self.picker.click(device)
+        }
+
+        fn hover(&mut self, device: &str, at: ScreenPoint, ms: u64) -> bool {
+            let pointer = self.guard.judge(at, self.at(ms));
+            self.picker.hover(device, pointer)
+        }
     }
 
     #[test]
     fn the_second_click_of_a_double_click_does_nothing() {
         for ms in [0, 80, 249, 250, 400, 599] {
-            let (mut picker, at) = opened();
+            let mut list = Opened::by(Some(HERE));
             let trembling = (HERE.0 + 3, HERE.1 - 2);
             assert_eq!(
-                click(&mut picker, "b", trembling, at(ms)),
+                list.click("b", trembling, ms),
                 Verdict::Ignore,
                 "after {ms} ms"
             );
-            assert!(picker.is_open());
+            assert!(list.picker.is_open());
         }
     }
 
     #[test]
     fn another_click_on_the_spot_closes_instead_of_choosing() {
-        let (mut picker, at) = opened();
-        assert!(!picker.hover("b", HERE, at(900)), "nor does it highlight");
-        assert_eq!(click(&mut picker, "b", HERE, at(1000)), Verdict::Close);
+        let mut list = Opened::by(Some(HERE));
+        assert!(!list.hover("b", HERE, 900), "nor does it highlight");
+        assert_eq!(list.click("b", HERE, 1000), Verdict::Close);
     }
 
     #[test]
     fn a_pointer_that_has_moved_chooses() {
-        let (mut picker, at) = opened();
-        assert!(picker.hover("b", THERE, at(300)));
-        assert_eq!(picker.highlighted(), Some("b"));
-        assert_eq!(click(&mut picker, "b", THERE, at(310)), Verdict::Choose);
-        // Coming back to where it all began is a move as well.
-        assert_eq!(click(&mut picker, "b", HERE, at(400)), Verdict::Choose);
+        let mut list = Opened::by(Some(HERE));
+        assert!(list.hover("b", THERE, 300));
+        assert_eq!(list.picker.highlighted(), Some("b"));
+        assert_eq!(list.click("b", THERE, 310), Verdict::Choose);
+        assert_eq!(list.click("b", HERE, 400), Verdict::Choose);
     }
 
-    /// While the list opens, positions are off by however far the window has
-    /// moved since the message was sent.
     #[test]
-    fn positions_do_not_count_while_the_list_opens() {
-        let (mut picker, at) = opened();
-        assert!(!picker.hover("b", THERE, at(100)));
-        assert_eq!(click(&mut picker, "b", THERE, at(200)), Verdict::Ignore);
-        assert_eq!(click(&mut picker, "b", HERE, at(300)), Verdict::Ignore);
+    fn nothing_can_be_chosen_while_the_list_opens() {
+        let mut list = Opened::by(Some(HERE));
+        assert!(!list.hover("b", THERE, 100));
+        assert_eq!(list.click("b", THERE, 200), Verdict::Ignore);
+        assert_eq!(list.click("b", HERE, 300), Verdict::Ignore);
     }
 
     #[test]
     fn down_and_up_have_to_be_on_the_same_row() {
-        let (mut picker, at) = opened();
+        let mut list = Opened::by(Some(HERE));
         // Pressed before the list was there.
-        assert_eq!(picker.click("b"), Verdict::Ignore);
-        picker.press("b", THERE, at(400));
-        assert_eq!(picker.click("c"), Verdict::Ignore);
-        assert_eq!(picker.click("b"), Verdict::Ignore, "used up");
+        assert_eq!(list.picker.click("b"), Verdict::Ignore);
+        list.press("b", THERE, 400);
+        assert_eq!(list.picker.click("c"), Verdict::Ignore);
+        assert_eq!(list.picker.click("b"), Verdict::Ignore, "used up");
         // Pressed, but the list closed before the release.
-        picker.press("b", THERE, at(500));
-        picker.close(RESIZE, at(510));
-        assert_eq!(picker.click("b"), Verdict::Ignore);
-        assert_eq!(click(&mut picker, "b", THERE, at(520)), Verdict::Ignore);
+        list.press("b", THERE, 500);
+        let now = list.at(510);
+        list.picker.close(RESIZE, now);
+        assert_eq!(list.picker.click("b"), Verdict::Ignore);
+        assert_eq!(list.click("b", THERE, 520), Verdict::Ignore);
         // Pressed while an earlier list was open.
-        let mut picker = opened().0;
-        picker.press("b", THERE, at(600));
-        picker.open(None, None, RESIZE, at(610));
-        assert_eq!(picker.click("b"), Verdict::Ignore);
+        let mut list = Opened::by(Some(HERE));
+        list.press("b", THERE, 600);
+        let now = list.at(610);
+        list.picker.open(&DEVICES, None, RESIZE, now);
+        assert_eq!(list.picker.click("b"), Verdict::Ignore);
     }
 
     #[test]
     fn opened_by_keyboard_the_mouse_can_choose_anywhere() {
-        let start = Instant::now();
-        let mut picker = Picker::new(start);
-        picker.open(Some("a"), None, RESIZE, start);
-        assert_eq!(
-            click(&mut picker, "b", HERE, start + Duration::from_millis(100)),
-            Verdict::Ignore
-        );
-        assert_eq!(
-            click(&mut picker, "b", HERE, start + SETTLE),
-            Verdict::Choose
-        );
+        let mut list = Opened::by(None);
+        assert_eq!(list.click("b", HERE, 100), Verdict::Ignore);
+        assert_eq!(list.click("b", HERE, 250), Verdict::Choose);
     }
 
     #[test]
     fn keys_move_the_highlight() {
-        let (mut picker, _) = opened();
-        let devices = ["a", "b", "c"];
+        let mut picker = Opened::by(None).picker;
         for (step, expected) in [
             (Step::Previous, "a"),
             (Step::Next, "b"),
@@ -328,21 +326,38 @@ mod tests {
             (Step::Last, "c"),
             (Step::Previous, "b"),
         ] {
-            picker.step(&devices, step);
+            let index = picker.step(step);
             assert_eq!(picker.highlighted(), Some(expected), "{step:?}");
+            assert_eq!(index.map(|index| DEVICES[index]), Some(expected));
         }
-        picker.retain(&["a", "c"]);
+        picker.sync(&["a", "c"]);
         assert_eq!(picker.highlighted(), Some("a"), "b is gone");
-        picker.retain(&[]);
-        picker.step(&[], Step::Next);
+        picker.sync(&[]);
+        assert_eq!(picker.step(Step::Next), None);
         assert_eq!(picker.highlighted(), None);
-        picker.step(&devices, Step::Next);
+        picker.sync(&DEVICES);
+        picker.step(Step::Next);
         assert_eq!(picker.highlighted(), Some("a"));
     }
 
     #[test]
+    fn rows_stay_where_they_are_until_the_list_opens_again() {
+        let mut picker = Opened::by(None).picker;
+        // Another default comes first from now on, and a new device appears.
+        picker.sync(&["c", "a", "aa", "b"]);
+        assert_eq!(picker.order(), ["a", "b", "c", "aa"]);
+        picker.sync(&["c", "aa", "b"]);
+        assert_eq!(picker.order(), ["b", "c", "aa"]);
+        picker.open(&["c", "aa", "b"], Some("c"), RESIZE, Instant::now());
+        assert_eq!(picker.order(), ["c", "aa", "b"]);
+    }
+
+    #[test]
     fn one_row_at_a_time_shows_its_options() {
-        let (mut picker, at) = opened();
+        let Opened {
+            mut picker, start, ..
+        } = Opened::by(None);
+        let at = |ms| start + Duration::from_millis(ms);
         picker.show_details("a", true, RESIZE, at(300));
         assert!(picker.has_details("a"));
         assert_eq!(picker.details_extent(at(500)), 1.0);
@@ -356,7 +371,7 @@ mod tests {
         assert_eq!(picker.details_extent(at(800)), 0.0);
         // Opening again starts without any.
         picker.show_details("b", true, RESIZE, at(900));
-        picker.open(None, None, RESIZE, at(1000));
+        picker.open(&DEVICES, None, RESIZE, at(1000));
         assert!(!picker.has_details("b"));
     }
 }

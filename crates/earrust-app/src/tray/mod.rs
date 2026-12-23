@@ -102,6 +102,8 @@ struct TrayState {
     last_click: Cell<Option<Instant>>,
     /// Whether raw mouse input is on, i.e. the pointer is over the icon.
     hovering: Cell<bool>,
+    /// The icon was taken away for good; nothing may bring it back.
+    removed: Cell<bool>,
 }
 
 impl Tray {
@@ -132,6 +134,7 @@ impl Tray {
                 taskbar_created: RegisterWindowMessageW(w!("TaskbarCreated")),
                 last_click: Cell::new(None),
                 hovering: Cell::new(false),
+                removed: Cell::new(false),
             });
             // Top-level rather than message-only: broadcasts such as
             // TaskbarCreated and WM_SETTINGCHANGE only reach top-level windows.
@@ -171,8 +174,9 @@ impl Tray {
         }
     }
 
-    /// Takes the icon out of the notification area.
+    /// Takes the icon out of the notification area, for good.
     pub fn remove(&self) {
+        self.state.removed.set(true);
         self.state.stop_hovering();
         self.state.registration.take();
         unsafe {
@@ -227,6 +231,9 @@ impl TrayState {
 
     /// Brings the shell's copy of the icon in line with `face`.
     fn sync(&self) {
+        if self.removed.get() {
+            return;
+        }
         let size = unsafe { GetSystemMetricsForDpi(SM_CXSMICON, taskbar::dpi()) }.max(16);
         let face = self.face.borrow();
         let mut icon = self.icon.borrow_mut();

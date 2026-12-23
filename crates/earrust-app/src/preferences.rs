@@ -1,16 +1,19 @@
 //! The live settings: views change them here, everything that depends on them
 //! observes the entity.
 
-use gpui::{App, Context, Entity, Global};
+use std::time::Duration;
+
+use gpui::{App, Context, Entity, Global, Task};
 
 use crate::autostart::Autostart;
-use crate::settings::{Language, Settings, SettingsFile};
+use crate::settings::store::Store;
+use crate::settings::{Change, Language, Settings, SettingsFile};
 use crate::strings::Strings;
 
 pub struct Preferences {
-    settings: Settings,
-    /// `None` if there is nowhere to save; changes then last until quitting.
-    file: Option<SettingsFile>,
+    store: Store,
+    /// Goes on as long as the file cannot be read or written.
+    retrying: Option<Task<()>>,
     autostart: Box<dyn Autostart>,
     starts_with_windows: bool,
 }
@@ -32,17 +35,32 @@ impl ActiveStrings {
 }
 
 impl Preferences {
-    pub fn load(file: Option<SettingsFile>, autostart: Box<dyn Autostart>) -> Self {
-        Self {
-            settings: file.as_ref().map(SettingsFile::load).unwrap_or_default(),
+    /// Without a file there is nowhere to save; changes last until quitting.
+    pub fn load(
+        file: Option<SettingsFile>,
+        autostart: Box<dyn Autostart>,
+        cx: &mut Context<Self>,
+    ) -> Self {
+        let mut preferences = Self {
+            store: Store::open(file),
+            retrying: None,
             starts_with_windows: autostart.is_enabled(),
-            file,
             autostart,
-        }
+        };
+        preferences.retry(cx);
+        preferences
     }
 
+    /// Defaults, plus what the user has changed since, as long as the file
+    /// cannot be read.
     pub fn settings(&self) -> Settings {
-        self.settings
+        self.store.settings()
+    }
+
+    /// Whether to look for updates unasked. Not before it is known that the
+    /// user has not turned it off.
+    pub fn allow_automatic_checks(&self) -> bool {
+        self.store.is_read() && self.settings().check_updates
     }
 
     pub fn starts_with_windows(&self) -> bool {
@@ -59,23 +77,20 @@ impl Preferences {
     }
 
     pub fn set_animations(&mut self, animations: bool, cx: &mut Context<Self>) {
-        self.change(
-            Settings {
-                animations,
-                ..self.settings
-            },
-            cx,
-        );
+        self.change(Change::Animations(animations), cx);
     }
 
     pub fn set_language(&mut self, language: Language, cx: &mut Context<Self>) {
-        self.change(
-            Settings {
-                language,
-                ..self.settings
-            },
-            cx,
-        );
+        self.change(Change::Language(language), cx);
+    }
+
+    pub fn set_check_updates(&mut self, check_updates: bool, cx: &mut Context<Self>) {
+        self.change(Change::CheckUpdates(check_updates), cx);
+    }
+
+    /// Reads the file again, because another process may have changed it.
+    pub fn refresh(&mut self, cx: &mut Context<Self>) {
+        self.with_store(cx, Store::refresh);
     }
 
     pub fn set_starts_with_windows(&mut self, enabled: bool, cx: &mut Context<Self>) {
@@ -87,16 +102,61 @@ impl Preferences {
         cx.notify();
     }
 
-    fn change(&mut self, settings: Settings, cx: &mut Context<Self>) {
-        if self.settings == settings {
+    fn change(&mut self, change: Change, cx: &mut Context<Self>) {
+        self.with_store(cx, |store| store.change(change));
+    }
+
+    /// For what comes from outside; [`Self::retry`] would start over.
+    fn with_store(&mut self, cx: &mut Context<Self>, act: impl FnOnce(&mut Store)) {
+        self.act(cx, act);
+        self.retry(cx);
+    }
+
+    fn act(&mut self, cx: &mut Context<Self>, act: impl FnOnce(&mut Store)) {
+        let before = (self.store.settings(), self.store.is_read());
+        act(&mut self.store);
+        if before != (self.store.settings(), self.store.is_read()) {
+            cx.notify();
+        }
+    }
+
+    /// Something keeps the file from being read or written, usually for a
+    /// moment only.
+    fn retry(&mut self, cx: &Context<Self>) {
+        if self.store.is_settled() {
+            self.retrying = None;
             return;
         }
-        self.settings = settings;
-        if let Some(file) = &self.file
-            && let Err(error) = file.save(settings)
-        {
-            eprintln!("earrust: could not save the settings: {error}");
-        }
-        cx.notify();
+        self.retrying = Some(cx.spawn(async move |this, cx| {
+            for attempt in 0.. {
+                cx.background_executor().timer(retry_pause(attempt)).await;
+                let is_settled = this.update(cx, |this, cx| {
+                    this.act(cx, Store::refresh);
+                    this.store.is_settled()
+                });
+                if is_settled.unwrap_or(true) {
+                    return;
+                }
+            }
+        }));
+    }
+}
+
+/// How long to leave the file alone after so many attempts.
+fn retry_pause(attempt: usize) -> Duration {
+    const SECONDS: [u64; 4] = [2, 10, 60, 5 * 60];
+    Duration::from_secs(SECONDS.get(attempt).copied().unwrap_or(30 * 60))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn pauses_grow_and_then_stay_the_same() {
+        let pauses: Vec<_> = (0..7)
+            .map(|attempt| retry_pause(attempt).as_secs())
+            .collect();
+        assert_eq!(pauses, [2, 10, 60, 300, 1800, 1800, 1800]);
     }
 }

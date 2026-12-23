@@ -19,6 +19,9 @@ mod spectrum;
 mod state_dot;
 mod switch;
 mod tooltip;
+mod update_card;
+mod update_face;
+mod update_pill;
 
 use std::rc::Rc;
 
@@ -42,12 +45,15 @@ pub use output_card::OutputCard;
 pub use percent::Percent;
 pub use picker_row::{OnPointer, PickerDetails, PickerRow};
 pub use segmented::Segmented;
-pub use settings_page::SettingsPage;
+pub use settings_page::{SettingsPage, SettingsScroll};
 pub use slider::{Slider, SliderSize};
 pub use spectrum::SpectrumBars;
 pub use state_dot::StateDot;
 pub use switch::Switch;
 pub use tooltip::Tooltip;
+pub use update_card::UpdateCard;
+pub use update_face::{LinkTarget, UpdateAction, UpdateFace, UpdateInfo, pill_text};
+pub use update_pill::UpdatePill;
 
 /// Icon font of Windows 11.
 pub const ICON_FONT: &str = "Segoe Fluent Icons";
@@ -77,6 +83,10 @@ pub mod glyph {
     pub const STARTUP: &str = "\u{E7E8}";
     pub const LANGUAGE: &str = "\u{E774}";
     pub const OPEN: &str = "\u{E8A7}";
+    pub const FOLDER: &str = "\u{E838}";
+    pub const UPDATE: &str = "\u{E895}";
+    pub const CLOCK: &str = "\u{E823}";
+    pub const INFO: &str = "\u{E946}";
 
     const HEADPHONES: &str = "\u{E7F6}";
     const HEADSET: &str = "\u{E95B}";

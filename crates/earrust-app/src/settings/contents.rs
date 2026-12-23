@@ -1,0 +1,238 @@
+//! The text of a settings file, as a list of `key = value` lines.
+//!
+//! Saving changes only the values that are different. Everything else stays as
+//! it is, to the byte: comments, their order, and whatever another version
+//! keeps in the file that this one does not know.
+
+use super::{Language, Settings};
+
+const ANIMATIONS: &str = "animations";
+const LANGUAGE: &str = "language";
+const CHECK_UPDATES: &str = "check_updates";
+
+const HEADING: &[u8] = b"# EarRust settings\n";
+
+/// Not necessarily valid text. Empty if there is no file.
+#[derive(Clone, Debug, Default)]
+pub struct Contents(Vec<u8>);
+
+impl Contents {
+    pub fn new(bytes: Vec<u8>) -> Self {
+        Self(bytes)
+    }
+
+    pub fn bytes(&self) -> &[u8] {
+        &self.0
+    }
+
+    /// Skips unknown keys and unusable values. Of repeated keys the last one
+    /// counts.
+    pub fn settings(&self) -> Settings {
+        let mut settings = Settings::default();
+        for line in lines(&self.0) {
+            let text = String::from_utf8_lossy(line);
+            let Some((key, value)) = key_and_value(&text) else {
+                continue;
+            };
+            match key {
+                ANIMATIONS => {
+                    settings.animations = parse_switch(value).unwrap_or(settings.animations);
+                }
+                LANGUAGE => {
+                    settings.language = Language::from_tag(value).unwrap_or(settings.language);
+                }
+                CHECK_UPDATES => {
+                    settings.check_updates = parse_switch(value).unwrap_or(settings.check_updates);
+                }
+                _ => {}
+            }
+        }
+        settings
+    }
+
+    /// The same contents, but they say `settings`.
+    pub fn with(&self, settings: Settings) -> Self {
+        let is_new = self.0.trim_ascii().is_empty();
+        let mut contents = if is_new {
+            Self(HEADING.to_vec())
+        } else {
+            self.clone()
+        };
+        let old = self.settings();
+        let language = settings.language;
+        for (key, value, is_different) in [
+            (
+                ANIMATIONS,
+                switch(settings.animations),
+                settings.animations != old.animations,
+            ),
+            (LANGUAGE, language.tag(), language != old.language),
+            (
+                CHECK_UPDATES,
+                switch(settings.check_updates),
+                settings.check_updates != old.check_updates,
+            ),
+        ] {
+            if is_new || is_different {
+                contents.set(key, value);
+            }
+        }
+        contents
+    }
+
+    /// Changes the line that counts when reading, or adds one.
+    fn set(&mut self, key: &str, value: &str) {
+        let mut start = 0;
+        let mut found = None;
+        for line in lines(&self.0) {
+            if key_and_value(&String::from_utf8_lossy(line)).is_some_and(|(it, _)| it == key) {
+                // Up to the value, and up to the end of the line.
+                let equals = line.iter().position(|byte| *byte == b'=');
+                let length = line.trim_ascii_end().len();
+                found = equals.map(|equals| start + equals + 1..start + length);
+            }
+            start += line.len();
+        }
+        if let Some(place) = found {
+            self.0.splice(place, format!(" {value}").into_bytes());
+            return;
+        }
+        let end = if self.0.windows(2).any(|pair| pair == b"\r\n") {
+            "\r\n"
+        } else {
+            "\n"
+        };
+        if !self.0.ends_with(b"\n") {
+            self.0.extend(end.bytes());
+        }
+        self.0.extend(format!("{key} = {value}{end}").into_bytes());
+    }
+}
+
+/// With their line breaks.
+fn lines(bytes: &[u8]) -> impl Iterator<Item = &[u8]> {
+    bytes.split_inclusive(|byte| *byte == b'\n')
+}
+
+fn key_and_value(line: &str) -> Option<(&str, &str)> {
+    let (key, value) = line.trim_start_matches('\u{feff}').split_once('=')?;
+    Some((key.trim(), value.trim()))
+}
+
+fn switch(on: bool) -> &'static str {
+    if on { "on" } else { "off" }
+}
+
+fn parse_switch(value: &str) -> Option<bool> {
+    match value.to_ascii_lowercase().as_str() {
+        "on" | "true" | "yes" | "1" => Some(true),
+        "off" | "false" | "no" | "0" => Some(false),
+        _ => None,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn read(text: &str) -> Settings {
+        contents(text).settings()
+    }
+
+    fn contents(text: &str) -> Contents {
+        Contents::new(text.as_bytes().to_vec())
+    }
+
+    fn all() -> impl Iterator<Item = Settings> {
+        Language::ALL.into_iter().flat_map(|language| {
+            [(true, true), (true, false), (false, true), (false, false)].map(
+                |(animations, check_updates)| Settings {
+                    animations,
+                    language,
+                    check_updates,
+                },
+            )
+        })
+    }
+
+    #[test]
+    fn good_lines_count_even_next_to_bad_ones() {
+        let settings = read(
+            "\u{feff}# comment\r\nfuture = 12\r\n language=TR \r\nanimations = maybe\r\nnonsense",
+        );
+        assert_eq!(settings.language, Language::Turkish);
+        assert!(settings.animations);
+        assert!(!read("\u{feff}animations=0").animations);
+    }
+
+    #[test]
+    fn a_file_from_before_updates_existed_turns_the_check_on() {
+        let settings = read("# EarRust settings\nanimations = off\nlanguage = tr\n");
+        assert!(settings.check_updates);
+        assert!(!settings.animations);
+    }
+
+    #[test]
+    fn a_new_file_lists_everything() {
+        for nothing in ["", "\r\n "] {
+            let new = contents(nothing).with(Settings::default());
+            assert_eq!(
+                String::from_utf8_lossy(new.bytes()),
+                "# EarRust settings\nanimations = on\nlanguage = system\ncheck_updates = on\n"
+            );
+        }
+    }
+
+    /// Whatever the file looks like, it says afterwards what it is told to.
+    #[test]
+    fn what_was_written_is_what_is_read() {
+        for text in [
+            "",
+            "animations = off",
+            "animations = off\nanimations = on\nanimations = maybe\n",
+            "language = de\nanimations\n= on\n",
+            "\u{feff}check_updates=no\r\nlanguage = tr\r\n",
+            "a\0n\0i\0m\0=\0\r\0\n\0",
+        ] {
+            for settings in all() {
+                let written = contents(text).with(settings);
+                assert_eq!(written.settings(), settings, "{text:?}");
+                assert_eq!(written.with(settings).bytes(), written.bytes());
+            }
+        }
+    }
+
+    #[test]
+    fn everything_else_stays_as_it_is() {
+        let text =
+            b"\xef\xbb\xbf; mine\r\nfuture = 12\r\n\r\n  Animations = x\r\n\tanimations=ON  \r\n\
+            # off for now\r\n\xff\xfe raw\r\nlanguage = de\r\nlast";
+        let contents = Contents::new(text.to_vec());
+        assert_eq!(contents.with(contents.settings()).bytes(), text);
+
+        let changed = contents.with(Settings {
+            animations: false,
+            language: Language::System,
+            check_updates: false,
+        });
+        let expected =
+            b"\xef\xbb\xbf; mine\r\nfuture = 12\r\n\r\n  Animations = x\r\n\tanimations= off  \r\n\
+            # off for now\r\n\xff\xfe raw\r\nlanguage = de\r\nlast\r\ncheck_updates = off\r\n";
+        assert_eq!(
+            String::from_utf8_lossy(changed.bytes()),
+            String::from_utf8_lossy(expected)
+        );
+        assert_eq!(changed.bytes(), expected);
+    }
+
+    #[test]
+    fn of_repeated_keys_the_last_one_counts_and_is_changed() {
+        let text = "language = en\nlanguage = tr\n";
+        assert_eq!(read(text).language, Language::Turkish);
+        let changed = contents(text).with(Settings {
+            language: Language::System,
+            ..Settings::default()
+        });
+        assert_eq!(changed.bytes(), b"language = en\nlanguage = system\n");
+    }
+}

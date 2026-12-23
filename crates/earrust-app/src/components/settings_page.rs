@@ -1,21 +1,63 @@
 //! The settings, as the second page of the flyout.
 
+use std::rc::Rc;
+
 use gpui::{
-    AnyElement, App, FocusHandle, IntoElement, ParentElement, Pixels, RenderOnce, SharedString,
-    Styled, Window, div, prelude::FluentBuilder, px,
+    AnyElement, App, FocusHandle, InteractiveElement, IntoElement, ParentElement, RenderOnce, Role,
+    ScrollHandle, SharedString, StatefulInteractiveElement, Styled, Window, div,
+    prelude::FluentBuilder, px,
 };
 
+use super::footer::version_chip;
 use super::segmented::OnPick;
-use super::{IconButton, OnClick, Segmented, Switch, Typography, glyph, icon};
-use crate::flyout::Layout;
+use super::{IconButton, OnClick, Segmented, Switch, Typography, UpdateCard, glyph, icon};
+use crate::flyout::{Layout, SettingsRow};
 use crate::settings::{Language, Settings};
 use crate::strings::Strings;
 use crate::theme::Theme;
+
+/// What it takes to scroll the page to one of its rows.
+#[derive(Clone)]
+pub struct SettingsScroll {
+    pub handle: ScrollHandle,
+    /// Around the controls of each row, to tell which one has the focus. In
+    /// the order of [`SettingsRow::ALL`].
+    rows: Rc<[FocusHandle]>,
+}
+
+impl SettingsScroll {
+    pub fn new(cx: &App) -> Self {
+        Self {
+            handle: ScrollHandle::new(),
+            rows: SettingsRow::ALL.map(|_| cx.focus_handle()).into(),
+        }
+    }
+
+    /// The row with the focused control.
+    pub fn focused(&self, window: &Window, cx: &App) -> Option<SettingsRow> {
+        SettingsRow::ALL
+            .into_iter()
+            .zip(self.rows.iter())
+            .find(|(_, focus)| focus.contains_focused(window, cx))
+            .map(|(row, _)| row)
+    }
+
+    fn focus_of(&self, row: SettingsRow) -> Option<&FocusHandle> {
+        let index = SettingsRow::ALL.iter().position(|other| *other == row)?;
+        self.rows.get(index)
+    }
+}
 
 #[derive(IntoElement)]
 pub struct SettingsPage {
     pub settings: Settings,
     pub starts_with_windows: bool,
+    /// The version that runs.
+    pub version: SharedString,
+    pub updates: UpdateCard,
+    pub scroll: SettingsScroll,
+    /// Shows how far the page is scrolled, if it does not fit.
+    pub scroll_indicator: Option<AnyElement>,
     pub back_focus: FocusHandle,
     pub on_back: OnClick,
     pub on_animations: OnClick,
@@ -30,7 +72,7 @@ impl RenderOnce for SettingsPage {
         let theme = *cx.global::<Theme>();
         let layout = Layout::new(&theme);
         let (color, metric) = (theme.color, theme.metric);
-        let strings = self.strings;
+        let (strings, scroll) = (self.strings, self.scroll);
 
         let header = div()
             .flex_none()
@@ -57,67 +99,78 @@ impl RenderOnce for SettingsPage {
             .unwrap_or(0);
         // Languages are listed under their own names.
         let languages = [strings.language_system, "English", "Türkçe"];
+        let row = |symbol, title: &'static str, line: Option<&'static str>, control| Row {
+            symbol,
+            title: title.into(),
+            line: line.map(|line| hint(&theme, line).into_any_element()),
+            control,
+            spoken: None,
+        };
         let options = card(&theme)
-            .child(row(
-                &theme,
-                layout.setting_height(),
-                glyph::MOTION,
-                strings.animations,
-                Some(strings.animations_hint),
-                Switch::new(
-                    "animations",
-                    self.settings.animations,
+            .child(
+                row(
+                    glyph::MOTION,
                     strings.animations,
-                    self.on_animations,
+                    Some(strings.animations_hint),
+                    Switch::new(
+                        "animations",
+                        self.settings.animations,
+                        strings.animations,
+                        self.on_animations,
+                    )
+                    .into_any_element(),
                 )
-                .into_any_element(),
-            ))
-            .child(divider(&theme))
-            .child(row(
-                &theme,
-                layout.setting_height(),
-                glyph::STARTUP,
-                strings.autostart,
-                Some(strings.autostart_hint),
-                Switch::new(
-                    "autostart",
-                    self.starts_with_windows,
-                    strings.autostart,
-                    self.on_autostart,
-                )
-                .into_any_element(),
-            ))
-            .child(divider(&theme))
-            .child(row(
-                &theme,
-                layout.setting_height(),
-                glyph::LANGUAGE,
-                strings.language,
-                None,
-                Segmented::new(
-                    "language",
-                    strings.language,
-                    languages,
-                    picked,
-                    self.on_language,
-                )
-                .into_any_element(),
-            ));
-
-        let links = card(&theme).child(row(
-            &theme,
-            layout.link_height(),
-            glyph::VOLUME,
-            strings.sound_settings,
-            None,
-            IconButton::new(
-                "sound-settings",
-                glyph::OPEN,
-                strings.open_sound_settings,
-                self.on_sound_settings,
+                .render(SettingsRow::Animations, &scroll, &theme),
             )
-            .into_any_element(),
-        ));
+            .child(divider(&theme))
+            .child(
+                row(
+                    glyph::STARTUP,
+                    strings.autostart,
+                    Some(strings.autostart_hint),
+                    Switch::new(
+                        "autostart",
+                        self.starts_with_windows,
+                        strings.autostart,
+                        self.on_autostart,
+                    )
+                    .into_any_element(),
+                )
+                .render(SettingsRow::Autostart, &scroll, &theme),
+            )
+            .child(divider(&theme))
+            .child(
+                row(
+                    glyph::LANGUAGE,
+                    strings.language,
+                    None,
+                    Segmented::new(
+                        "language",
+                        strings.language,
+                        languages,
+                        picked,
+                        self.on_language,
+                    )
+                    .into_any_element(),
+                )
+                .render(SettingsRow::Language, &scroll, &theme),
+            );
+
+        let links = card(&theme).child(
+            row(
+                glyph::VOLUME,
+                strings.sound_settings,
+                None,
+                IconButton::new(
+                    "sound-settings",
+                    glyph::OPEN,
+                    strings.open_sound_settings,
+                    self.on_sound_settings,
+                )
+                .into_any_element(),
+            )
+            .render(SettingsRow::SoundSettings, &scroll, &theme),
+        );
 
         let about = div()
             .flex_none()
@@ -129,34 +182,42 @@ impl RenderOnce for SettingsPage {
             .text_size(metric.text_small)
             .text_color(color.text_muted)
             .child(div().text_color(color.text).child("EarRust"))
-            .child(
-                div()
-                    .px(px(8.0))
-                    .py(px(1.0))
-                    .rounded_full()
-                    .bg(color.chip)
-                    .border_1()
-                    .border_color(color.chip_border)
-                    .text_color(color.text_secondary)
-                    .tabular()
-                    .child(concat!("v", env!("CARGO_PKG_VERSION"))),
-            )
+            .child(version_chip(&theme, &self.version))
             .child(div().flex_1().min_w_0().truncate().child(strings.about));
+
+        let gap = || div().flex_none().h(Layout::CARD_GAP);
+        let content = div()
+            .id("settings")
+            .size_full()
+            .px(px(Layout::PADDING))
+            .overflow_y_scroll()
+            .track_scroll(&scroll.handle)
+            .flex()
+            .flex_col()
+            .child(options)
+            .child(gap())
+            .child(self.updates)
+            .child(gap())
+            .child(links)
+            .child(about);
 
         div()
             .size_full()
-            .px(px(Layout::PADDING))
             .flex()
             .flex_col()
-            .child(header.ml(px(-8.0)))
-            .child(options)
-            .child(div().flex_none().h(Layout::CARD_GAP))
-            .child(links)
-            .child(about)
+            .child(header.ml(px(4.0)))
+            .child(
+                div()
+                    .relative()
+                    .flex_1()
+                    .min_h_0()
+                    .child(content)
+                    .children(self.scroll_indicator),
+            )
     }
 }
 
-fn card(theme: &Theme) -> gpui::Div {
+pub(super) fn card(theme: &Theme) -> gpui::Div {
     div()
         .flex_none()
         .rounded(theme.metric.radius_card)
@@ -167,56 +228,76 @@ fn card(theme: &Theme) -> gpui::Div {
         .flex_col()
 }
 
-fn divider(theme: &Theme) -> impl IntoElement + use<> {
+pub(super) fn divider(theme: &Theme) -> impl IntoElement + use<> {
     div()
         .flex_none()
         .h(Layout::CARD_BORDER)
         .bg(theme.color.divider)
 }
 
-/// Glyph, name with an optional explanation, and the control on the right.
-fn row(
-    theme: &Theme,
-    height: Pixels,
-    symbol: &'static str,
-    title: &'static str,
-    hint: Option<&'static str>,
-    control: AnyElement,
-) -> impl IntoElement + use<> {
-    let (color, metric) = (theme.color, theme.metric);
+/// The smaller line below the name of a setting.
+pub(super) fn hint(theme: &Theme, text: impl Into<SharedString>) -> gpui::Div {
     div()
-        .flex_none()
-        .h(height)
-        .pl(px(14.0))
-        .pr(px(10.0))
-        .flex()
-        .items_center()
-        .gap(px(12.0))
-        .child(icon(symbol, metric.text_icon, color.text_secondary))
-        .child(
-            div()
-                .flex_1()
-                .min_w_0()
-                .flex()
-                .flex_col()
-                .child(
-                    div()
-                        .truncate()
-                        .text_size(metric.text_body)
-                        .line_height(metric.text_body * 1.4)
-                        .text_color(color.text)
-                        .child(SharedString::from(title)),
-                )
-                .when_some(hint, |element, hint| {
-                    element.child(
-                        div()
-                            .truncate()
-                            .text_size(metric.text_small)
-                            .line_height(metric.text_small * 1.4)
-                            .text_color(color.text_muted)
-                            .child(SharedString::from(hint)),
-                    )
-                }),
-        )
-        .child(control)
+        .truncate()
+        .text_size(theme.metric.text_small)
+        .line_height(theme.metric.text_small * 1.4)
+        .text_color(theme.color.text_muted)
+        .child(text.into())
+}
+
+/// Glyph, name with an optional line below, and the control on the right.
+pub(super) struct Row {
+    pub symbol: &'static str,
+    pub title: SharedString,
+    pub line: Option<AnyElement>,
+    pub control: AnyElement,
+    /// What a screen reader says, for texts that are not the control's name.
+    pub spoken: Option<SharedString>,
+}
+
+impl Row {
+    pub fn render(
+        self,
+        row: SettingsRow,
+        scroll: &SettingsScroll,
+        theme: &Theme,
+    ) -> impl IntoElement + use<> {
+        let (color, metric) = (theme.color, theme.metric);
+        let texts = div()
+            .flex_1()
+            .min_w_0()
+            .flex()
+            .flex_col()
+            .child(
+                div()
+                    .truncate()
+                    .text_size(metric.text_body)
+                    .line_height(metric.text_body * 1.4)
+                    .text_color(color.text)
+                    .child(self.title),
+            )
+            .children(self.line);
+        let texts = match self.spoken {
+            Some(spoken) => texts
+                .id("status")
+                .role(Role::Status)
+                .aria_label(spoken)
+                .into_any_element(),
+            None => texts.into_any_element(),
+        };
+        div()
+            .when_some(scroll.focus_of(row), |element, focus| {
+                element.track_focus(focus)
+            })
+            .flex_none()
+            .h(Layout::new(theme).settings_row_height(row))
+            .pl(px(14.0))
+            .pr(px(10.0))
+            .flex()
+            .items_center()
+            .gap(px(12.0))
+            .child(icon(self.symbol, metric.text_icon, color.text_secondary))
+            .child(texts)
+            .child(self.control)
+    }
 }

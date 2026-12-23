@@ -1,14 +1,21 @@
 //! What the user can configure, and the file it is kept in.
 //!
-//! The file is a list of `key = value` lines. Reading never fails: unknown
-//! keys and unusable values are skipped, a missing or broken file simply
-//! means defaults.
+//! What the file looks like is up to [`contents`]. A missing file means
+//! defaults. One that is there but cannot be read is something else: see
+//! [`store`].
+
+pub mod contents;
+pub mod store;
 
 use std::fs::{self, File};
-use std::io::{self, Write};
+use std::io::{self, Read, Write};
 use std::path::{Path, PathBuf};
 
 use crate::strings::Strings;
+use contents::Contents;
+
+/// In bytes. Far more than there is to say; a larger file is something else.
+const MAX_SIZE: u64 = 64 * 1024;
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum Language {
@@ -52,6 +59,16 @@ pub struct Settings {
     /// Deliberately independent of the Windows "Animation effects" setting.
     pub animations: bool,
     pub language: Language,
+    /// Look for a new version once a day.
+    pub check_updates: bool,
+}
+
+/// Something the user has picked.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Change {
+    Animations(bool),
+    Language(Language),
+    CheckUpdates(bool),
 }
 
 impl Default for Settings {
@@ -59,45 +76,19 @@ impl Default for Settings {
         Self {
             animations: true,
             language: Language::System,
+            check_updates: true,
         }
     }
 }
 
 impl Settings {
-    fn parse(text: &str) -> Self {
-        let mut settings = Self::default();
-        for line in text.trim_start_matches('\u{feff}').lines() {
-            let Some((key, value)) = line.split_once('=') else {
-                continue;
-            };
-            let value = value.trim();
-            match key.trim() {
-                "animations" => {
-                    settings.animations = parse_switch(value).unwrap_or(settings.animations);
-                }
-                "language" => {
-                    settings.language = Language::from_tag(value).unwrap_or(settings.language);
-                }
-                _ => {}
-            }
+    pub fn with(mut self, change: Change) -> Self {
+        match change {
+            Change::Animations(on) => self.animations = on,
+            Change::Language(language) => self.language = language,
+            Change::CheckUpdates(on) => self.check_updates = on,
         }
-        settings
-    }
-
-    fn to_text(self) -> String {
-        format!(
-            "# EarRust settings\nanimations = {}\nlanguage = {}\n",
-            if self.animations { "on" } else { "off" },
-            self.language.tag()
-        )
-    }
-}
-
-fn parse_switch(value: &str) -> Option<bool> {
-    match value.to_ascii_lowercase().as_str() {
-        "on" | "true" | "yes" | "1" => Some(true),
-        "off" | "false" | "no" | "0" => Some(false),
-        _ => None,
+        self
     }
 }
 
@@ -120,49 +111,87 @@ impl SettingsFile {
         ))
     }
 
-    pub fn load(&self) -> Settings {
-        let bytes = fs::read(&self.path).unwrap_or_default();
-        Settings::parse(&String::from_utf8_lossy(&bytes))
+    pub fn path(&self) -> &Path {
+        &self.path
     }
 
-    /// Writes a complete new file and swaps it in, so that a crash leaves
-    /// either the old or the new settings but never half of them.
-    pub fn save(&self, settings: Settings) -> io::Result<()> {
-        if let Some(folder) = self.path.parent() {
-            fs::create_dir_all(folder)?;
+    /// Empty if there is no file. Any other error means that there may well be
+    /// settings, only that nobody knows them.
+    pub fn read(&self) -> io::Result<Contents> {
+        match read_file(&self.path, MAX_SIZE) {
+            Ok(bytes) => Ok(Contents::new(bytes)),
+            Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(Contents::default()),
+            Err(error) => Err(error),
         }
-        let mut temporary = self.path.clone().into_os_string();
-        temporary.push(".tmp");
-        let result = File::create(&temporary)
-            .and_then(|mut file| {
-                file.write_all(settings.to_text().as_bytes())?;
-                file.sync_all()
-            })
-            .and_then(|()| fs::rename(&temporary, &self.path));
-        if result.is_err() {
-            // Best effort; the original error is what matters.
-            let _ = fs::remove_file(&temporary);
+    }
+
+    pub fn write(&self, contents: &Contents) -> io::Result<()> {
+        let bytes = contents.bytes();
+        // Nobody could read it any more.
+        if bytes.len() as u64 > MAX_SIZE {
+            return Err(too_large());
         }
-        result
+        replace_file(&self.path, bytes)
     }
 }
 
+/// The whole file, or an error if it is larger than `limit` bytes.
+pub fn read_file(path: &Path, limit: u64) -> io::Result<Vec<u8>> {
+    let mut bytes = Vec::new();
+    File::open(path)?.take(limit + 1).read_to_end(&mut bytes)?;
+    if bytes.len() as u64 > limit {
+        return Err(too_large());
+    }
+    Ok(bytes)
+}
+
+fn too_large() -> io::Error {
+    io::Error::new(io::ErrorKind::InvalidData, "the file is too large")
+}
+
+/// Writes a complete new file and swaps it in, so that a crash leaves either
+/// the old or the new contents but never half of them.
+pub fn replace_file(path: &Path, contents: &[u8]) -> io::Result<()> {
+    if let Some(folder) = path.parent() {
+        fs::create_dir_all(folder)?;
+    }
+    let mut temporary = path.as_os_str().to_owned();
+    temporary.push(".tmp");
+    let result = File::create(&temporary)
+        .and_then(|mut file| {
+            file.write_all(contents)?;
+            file.sync_all()
+        })
+        .and_then(|()| fs::rename(&temporary, path));
+    if result.is_err() {
+        // Best effort; the original error is what matters.
+        let _ = fs::remove_file(&temporary);
+    }
+    result
+}
+
 #[cfg(test)]
-mod tests {
+pub mod testing {
+    use std::os::windows::fs::OpenOptionsExt;
+
     use super::*;
 
     /// A folder of its own for each test, removed afterwards.
-    struct Folder(PathBuf);
+    pub struct Folder(PathBuf);
 
     impl Folder {
-        fn new(name: &str) -> Self {
+        pub fn new(name: &str) -> Self {
             let folder =
                 std::env::temp_dir().join(format!("earrust-{name}-{}", std::process::id()));
             fs::create_dir_all(&folder).expect("temp folder");
             Self(folder)
         }
 
-        fn file(&self) -> SettingsFile {
+        pub fn path(&self) -> &Path {
+            &self.0
+        }
+
+        pub fn file(&self) -> SettingsFile {
             // The missing sub-folder has to be created on save.
             SettingsFile::at(self.0.join("nested").join("settings.ini"))
         }
@@ -174,35 +203,61 @@ mod tests {
         }
     }
 
+    /// Nobody else can open the file while the result is around.
+    pub fn hold(path: &Path) -> File {
+        File::options()
+            .read(true)
+            .share_mode(0)
+            .open(path)
+            .expect("an existing file")
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::testing::Folder;
+    use super::*;
+
+    fn load(file: &SettingsFile) -> io::Result<Settings> {
+        Ok(file.read()?.settings())
+    }
+
+    fn save(file: &SettingsFile, settings: Settings) -> io::Result<()> {
+        file.write(&file.read().unwrap_or_default().with(settings))
+    }
+
     #[test]
     fn every_combination_survives_a_round_trip() {
         let folder = Folder::new("round-trip");
         let file = folder.file();
         for animations in [true, false] {
             for language in Language::ALL {
-                let settings = Settings {
-                    animations,
-                    language,
-                };
-                file.save(settings).expect("writable");
-                assert_eq!(file.load(), settings);
+                for check_updates in [true, false] {
+                    let settings = Settings {
+                        animations,
+                        language,
+                        check_updates,
+                    };
+                    save(&file, settings).expect("writable");
+                    assert_eq!(load(&file).expect("readable"), settings);
+                }
             }
         }
-        let leftovers = fs::read_dir(folder.0.join("nested")).expect("folder");
+        let leftovers = fs::read_dir(folder.path().join("nested")).expect("folder");
         assert_eq!(leftovers.count(), 1, "the temporary file must be gone");
     }
 
     #[test]
     fn a_missing_file_means_defaults() {
         let file = SettingsFile::at(r"C:\no\such\folder\settings.ini");
-        assert_eq!(file.load(), Settings::default());
+        assert_eq!(load(&file).expect("no error"), Settings::default());
         assert!(Settings::default().animations);
     }
 
     #[test]
     fn garbage_means_defaults() {
         let folder = Folder::new("garbage");
-        let file = SettingsFile::at(folder.0.join("settings.ini"));
+        let file = SettingsFile::at(folder.path().join("settings.ini"));
         for bytes in [
             &b""[..],
             b"\xff\xfe\x00\x01\x02",
@@ -210,27 +265,50 @@ mod tests {
             b"====\n=\n",
         ] {
             fs::write(&file.path, bytes).expect("writable");
-            assert_eq!(file.load(), Settings::default(), "{bytes:?}");
+            let settings = load(&file).expect("readable");
+            assert_eq!(settings, Settings::default(), "{bytes:?}");
         }
     }
 
     #[test]
-    fn good_lines_count_even_next_to_bad_ones() {
-        let settings = Settings::parse(
-            "\u{feff}# comment\r\nfuture = 12\r\n language=TR \r\nanimations = maybe\r\nnonsense",
-        );
-        assert_eq!(settings.language, Language::Turkish);
-        assert!(settings.animations);
-        assert!(!Settings::parse("animations=0").animations);
+    fn a_file_that_cannot_be_read_is_not_a_missing_one() {
+        let folder = Folder::new("unreadable");
+        let file = folder.file();
+        save(&file, Settings::default()).expect("writable");
+        let held = testing::hold(file.path());
+        assert!(load(&file).is_err());
+        drop(held);
+        assert!(load(&file).is_ok());
+    }
+
+    #[test]
+    fn a_file_that_is_too_large_is_unreadable_and_never_written() {
+        let folder = Folder::new("large");
+        let file = SettingsFile::at(folder.path().join("settings.ini"));
+        let mut bytes = b"language = tr\n#".to_vec();
+        bytes.resize(MAX_SIZE as usize, b'x');
+        fs::write(&file.path, &bytes).expect("writable");
+        assert_eq!(load(&file).expect("readable").language, Language::Turkish);
+        // There is no room left for another line.
+        let settings = Settings {
+            animations: false,
+            ..load(&file).expect("readable")
+        };
+        assert!(save(&file, settings).is_err());
+        assert_eq!(fs::read(&file.path).expect("readable"), bytes);
+
+        bytes.push(b'x');
+        fs::write(&file.path, bytes).expect("writable");
+        assert!(load(&file).is_err());
     }
 
     #[test]
     fn a_failed_save_reports_the_error() {
         let folder = Folder::new("blocked");
-        let blocker = folder.0.join("blocker");
+        let blocker = folder.path().join("blocker");
         fs::write(&blocker, "a file, not a folder").expect("writable");
         let file = SettingsFile::at(blocker.join("settings.ini"));
-        assert!(file.save(Settings::default()).is_err());
+        assert!(save(&file, Settings::default()).is_err());
     }
 
     #[test]

@@ -1,15 +1,17 @@
 //! Buttons: icon-only, the animated mute toggle and small text buttons.
 
+use std::rc::Rc;
+
 use gpui::{
-    AnimationExt, App, Div, ElementId, FocusHandle, InteractiveElement, IntoElement, ParentElement,
-    Pixels, RenderOnce, Rgba, Role, SharedString, Stateful, StatefulInteractiveElement, Styled,
-    Toggled, Window, div, prelude::FluentBuilder, px,
+    AnimationExt, App, BoxShadow, Div, ElementId, FocusHandle, InteractiveElement, IntoElement,
+    ParentElement, Pixels, RenderOnce, Rgba, Role, SharedString, Stateful,
+    StatefulInteractiveElement, Styled, Toggled, Window, div, prelude::FluentBuilder, px,
 };
 
 use super::{OnClick, Tooltip, glyph, icon};
 use crate::motion;
 use crate::theme::Theme;
-use crate::theme::color::{alpha, mix};
+use crate::theme::color::{BLACK, WHITE, alpha, luminance, mix};
 
 /// Pointer state of a button, kept between frames.
 #[derive(Clone, Copy, Default)]
@@ -104,6 +106,12 @@ pub(super) fn button(
         })
 }
 
+/// Edge length of a square button that is meant to be `size` big. Large text
+/// has large symbols, which need more.
+pub(super) fn square(size: Pixels, theme: &Theme) -> Pixels {
+    size.max(theme.metric.text_icon + px(8.0))
+}
+
 /// A square button showing one glyph.
 #[derive(IntoElement)]
 pub struct IconButton {
@@ -179,7 +187,7 @@ impl RenderOnce for IconButton {
                 );
                 element
                     .tab_stop(tab_stop)
-                    .size(size)
+                    .size(square(size, theme))
                     .bg(feedback_fill(theme, phase))
                     .tooltip(Tooltip::text(tooltip))
                     .child(icon(glyph, theme.metric.text_icon, color))
@@ -234,7 +242,8 @@ impl RenderOnce for MuteButton {
             glyphs: (glyph_on, glyph_off),
             on_click,
         } = self;
-        let tooltip = label.clone();
+        let tooltip = window.use_keyed_state((id.clone(), "label"), cx, |_, _| label.clone());
+        tooltip.update(cx, |text, _| *text = label.clone());
         button(
             id,
             label,
@@ -280,21 +289,63 @@ impl RenderOnce for MuteButton {
                     },
                 );
                 element
-                    .size(size)
+                    .size(square(size, &theme))
                     .bg(feedback_fill(&theme, feedback))
                     .aria_toggled(if muted { Toggled::True } else { Toggled::False })
-                    .tooltip(Tooltip::text(tooltip))
+                    .tooltip(Tooltip::live(tooltip))
                     .child(glyphs)
             },
         )
     }
 }
 
-/// A small outlined button with text.
+/// Fill, ink and edge of a control filled with the accent, for a point on the
+/// feedback scale.
+fn accent_look(theme: &Theme, phase: f32) -> (Rgba, Rgba, Rgba) {
+    let (accent, on_accent) = (theme.color.accent, theme.color.on_accent);
+    if theme.high_contrast {
+        // Only the pair itself is allowed, so the pointer turns it around.
+        let turned = phase.min(1.0);
+        return (
+            mix(accent, on_accent, turned),
+            mix(on_accent, accent, turned),
+            accent,
+        );
+    }
+    // Away from the ink, so that the text only gets easier to read.
+    let away = if luminance(on_accent) > luminance(accent) {
+        BLACK
+    } else {
+        WHITE
+    };
+    let fill = mix(accent, away, 0.11 * phase);
+    (fill, on_accent, fill)
+}
+
+/// Paints a [`button`] with the accent. The focus ring of the others would
+/// not be visible on it, so this one has a ring outside of a gap.
+pub(super) fn accent_filled(element: Stateful<Div>, phase: f32, theme: &Theme) -> Stateful<Div> {
+    let (fill, ink, edge) = accent_look(theme, phase);
+    let color = theme.color;
+    element
+        .bg(fill)
+        .text_color(ink)
+        .border_color(edge)
+        .focus_visible(move |style| {
+            style.border_color(color.surface_solid).shadow(vec![
+                BoxShadow::new(px(0.0), px(0.0), color.text.into()).spread_radius(px(2.0)),
+            ])
+        })
+}
+
+/// A small button with text, outlined or filled with the accent.
 #[derive(IntoElement)]
 pub struct TextButton {
     id: ElementId,
     text: SharedString,
+    focus: Option<FocusHandle>,
+    primary: bool,
+    enabled: bool,
     on_click: OnClick,
 }
 
@@ -303,36 +354,134 @@ impl TextButton {
         Self {
             id: id.into(),
             text: text.into(),
+            focus: None,
+            primary: false,
+            enabled: true,
             on_click,
         }
+    }
+
+    /// Lets the owner focus the button from code.
+    pub fn focus(mut self, focus: FocusHandle) -> Self {
+        self.focus = Some(focus);
+        self
+    }
+
+    /// Whether it is the one thing to do next, which gets the accent.
+    pub fn primary(mut self, primary: bool) -> Self {
+        self.primary = primary;
+        self
+    }
+
+    /// A button that is not enabled stays in place and keeps the focus, but
+    /// does nothing.
+    pub fn enabled(mut self, enabled: bool) -> Self {
+        self.enabled = enabled;
+        self
     }
 }
 
 impl RenderOnce for TextButton {
     fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
-        let text = self.text;
+        let Self {
+            id,
+            text,
+            focus,
+            primary,
+            enabled,
+            on_click,
+        } = self;
+        let on_click = if enabled {
+            on_click
+        } else {
+            Rc::new(|_: &mut Window, _: &mut App| {})
+        };
         button(
-            self.id,
+            id,
             text.clone(),
-            None,
-            self.on_click,
+            focus,
+            on_click,
             window,
             cx,
             move |element, phase, theme| {
-                element
+                let color = theme.color;
+                let element = element
                     .h(theme.metric.text_small * 2.0)
                     .px(px(8.0))
-                    .bg(feedback_fill(theme, phase))
-                    .border_color(theme.color.control_border)
                     .text_size(theme.metric.text_small)
-                    .text_color(mix(
-                        theme.color.text_secondary,
-                        theme.color.on_control_hover,
-                        phase.min(1.0),
-                    ))
                     .whitespace_nowrap()
-                    .child(text)
+                    .child(text);
+                if !enabled {
+                    let border = if theme.high_contrast {
+                        color.state_idle
+                    } else {
+                        color.control_border
+                    };
+                    element.border_color(border).text_color(color.state_idle)
+                } else if primary {
+                    accent_filled(element, phase, theme)
+                } else {
+                    element
+                        .bg(feedback_fill(theme, phase))
+                        .border_color(color.control_border)
+                        .text_color(mix(
+                            color.text_secondary,
+                            color.on_control_hover,
+                            phase.min(1.0),
+                        ))
+                }
             },
         )
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::theme::Mode;
+    use crate::theme::color::{contrast, hex};
+    use crate::theme::input::{Accent, HighContrastColors, ThemeInput};
+
+    #[test]
+    fn text_on_the_accent_stays_readable_under_the_pointer() {
+        for mode in [Mode::Light, Mode::Dark] {
+            for base in [0x0078d4, 0xffb900, 0x4a51a8, 0xe81123, 0x000000, 0xffffff] {
+                let theme = Theme::from_input(&ThemeInput {
+                    mode,
+                    accent: Accent::from_base(hex(base)),
+                    ..ThemeInput::default()
+                });
+                for phase in [0.0, 0.5, 1.0, 2.0] {
+                    let (fill, ink, _) = accent_look(&theme, phase);
+                    assert!(contrast(ink, fill) >= 4.5, "{mode:?} {base:06x} {phase}");
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn contrast_themes_only_turn_their_own_pair_around() {
+        let palette = HighContrastColors::sample();
+        let theme = Theme::from_input(&ThemeInput {
+            high_contrast: Some(palette),
+            ..ThemeInput::default()
+        });
+        let (light, dark) = (palette.highlight, palette.highlight_text);
+        // Blending is not exact to the last bit.
+        let is_close = |a: Rgba, b: Rgba| {
+            [(a.r, b.r), (a.g, b.g), (a.b, b.b), (a.a, b.a)]
+                .iter()
+                .all(|(a, b)| (a - b).abs() < 1e-5)
+        };
+        for (phase, expected) in [
+            (0.0, [light, dark, light]),
+            (1.0, [dark, light, light]),
+            (2.0, [dark, light, light]),
+        ] {
+            let (fill, ink, edge) = accent_look(&theme, phase);
+            for (color, expected) in [fill, ink, edge].into_iter().zip(expected) {
+                assert!(is_close(color, expected), "{phase}: {color:?}");
+            }
+        }
     }
 }

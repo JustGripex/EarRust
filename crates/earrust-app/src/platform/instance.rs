@@ -46,6 +46,15 @@ impl InstanceGuard {
             Some(Self(handle))
         }
     }
+
+    /// For a new version whose predecessor is still running. The instance
+    /// exists as long as one of the two holds on to it, so it passes from one
+    /// to the other without a gap.
+    pub fn share(identity: Identity) -> Option<Self> {
+        unsafe { CreateMutexW(None, false, identity.mutex) }
+            .ok()
+            .map(Self)
+    }
 }
 
 impl Drop for InstanceGuard {
@@ -53,5 +62,25 @@ impl Drop for InstanceGuard {
         unsafe {
             let _ = CloseHandle(self.0);
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_shared_instance_outlives_the_first_owner() {
+        let identity = Identity {
+            mutex: w!("Local\\EarRust.Test.Instance"),
+            window_class: w!("unused"),
+        };
+        let old = InstanceGuard::acquire(identity).expect("the only one");
+        assert!(InstanceGuard::acquire(identity).is_none());
+        let new = InstanceGuard::share(identity).expect("shared");
+        drop(old);
+        assert!(InstanceGuard::acquire(identity).is_none());
+        drop(new);
+        assert!(InstanceGuard::acquire(identity).is_some());
     }
 }

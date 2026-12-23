@@ -70,9 +70,10 @@ impl Visualizer {
                     }
                 })
             }
-            Source::Demo | Source::DemoEmpty => {
-                Arc::new(|device| Some(Box::new(DemoFeed::new(demo::is_playing(device)))))
-            }
+            Source::Demo | Source::DemoEmpty => Arc::new(|device| {
+                std::thread::sleep(DEMO_START);
+                Some(Box::new(DemoFeed::new(demo::is_playing(device))))
+            }),
         })
     }
 
@@ -92,7 +93,7 @@ impl Visualizer {
         self.bars
     }
 
-    /// Listens to `device` from now on and advances the bars by `dt`. The
+    /// Follows `device` and advances the bars by `dt`. The
     /// `peaks` (left, right) stand in for a missing spectrum. Returns whether
     /// anything moved.
     pub fn step(
@@ -111,7 +112,9 @@ impl Visualizer {
         }
     }
 
-    fn follow(&mut self, device: Option<&str>, now: Instant) {
+    /// Listens to `device` from now on. Returns at once; there is something to
+    /// hear a little later.
+    pub fn follow(&mut self, device: Option<&str>, now: Instant) {
         if self.device.as_deref() != device {
             self.device = device.map(str::to_owned);
             self.retry_delay = FIRST_RETRY_DELAY;
@@ -189,6 +192,8 @@ fn config() -> Config {
 }
 
 const DEMO_RATE: u32 = 48_000;
+/// What a real device takes to open.
+const DEMO_START: Duration = Duration::from_millis(80);
 
 /// Runs made-up music through the real analysis.
 struct DemoFeed {
