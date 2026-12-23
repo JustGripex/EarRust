@@ -1,0 +1,545 @@
+//! The notification area icon: a hidden window that owns the icon, turns
+//! shell callbacks into [`TrayEvent`]s and shows the context menu.
+
+mod glyph;
+
+use std::cell::{Cell, RefCell};
+use std::rc::Rc;
+use std::time::{Duration, Instant};
+
+use gpui::Rgba;
+use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, POINT, WPARAM};
+use windows::Win32::System::LibraryLoader::GetModuleHandleW;
+use windows::Win32::UI::HiDpi::GetSystemMetricsForDpi;
+use windows::Win32::UI::Input::{
+    GetRawInputData, HRAWINPUT, RAWINPUT, RAWINPUTDEVICE, RAWINPUTHEADER, RID_INPUT,
+    RIDEV_INPUTSINK, RIDEV_REMOVE, RIM_TYPEMOUSE, RegisterRawInputDevices,
+};
+use windows::Win32::UI::Shell::{
+    NIF_ICON, NIF_MESSAGE, NIF_SHOWTIP, NIF_TIP, NIM_ADD, NIM_DELETE, NIM_MODIFY, NIM_SETVERSION,
+    NIN_SELECT, NOTIFY_ICON_MESSAGE, NOTIFYICON_VERSION_4, NOTIFYICONDATAW, NOTIFYICONIDENTIFIER,
+    Shell_NotifyIconGetRect, Shell_NotifyIconW,
+};
+use windows::Win32::UI::WindowsAndMessaging::{
+    AllowSetForegroundWindow, CREATESTRUCTW, CreateWindowExW, DefWindowProcW, DestroyWindow,
+    FindWindowW, GWLP_USERDATA, GetCursorPos, GetWindowLongPtrW, GetWindowThreadProcessId,
+    KillTimer, PostMessageW, RI_MOUSE_WHEEL, RegisterClassW, RegisterWindowMessageW, SM_CXSMICON,
+    SetTimer, SetWindowLongPtrW, WHEEL_DELTA, WINDOW_STYLE, WM_APP, WM_CLOSE, WM_CONTEXTMENU,
+    WM_DISPLAYCHANGE, WM_INPUT, WM_LBUTTONDOWN, WM_MOUSEMOVE, WM_NCCREATE, WM_SETTINGCHANGE,
+    WM_SYSCOLORCHANGE, WM_THEMECHANGED, WM_TIMER, WNDCLASSW, WS_EX_TOOLWINDOW,
+};
+use windows::core::w;
+
+use crate::flyout::Rect;
+use crate::platform::instance::Identity;
+use crate::platform::menu::{self, MenuChoice};
+use crate::platform::taskbar;
+use crate::strings::Strings;
+use glyph::Icon;
+pub use glyph::Speaker;
+
+/// Shell callbacks for our icon.
+const WM_TRAY: u32 = WM_APP + 1;
+/// Sent by a second instance that wants the first one to show up.
+const WM_SHOW_FLYOUT: u32 = WM_APP + 2;
+const ICON_ID: u32 = 1;
+/// Tries again to put the icon in place after the shell refused.
+const RETRY_TIMER: usize = 1;
+const RETRY_INTERVAL_MS: u32 = 3000;
+const NIN_KEYSELECT: u32 = NIN_SELECT | 1;
+/// The shell occasionally reports one click twice.
+const DUPLICATE_CLICK: Duration = Duration::from_millis(80);
+/// Longest tooltip the shell accepts, including the terminator.
+const TOOLTIP_LEN: usize = 128;
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum TrayEvent {
+    /// The left button went down on the icon.
+    Press,
+    /// Left click, or Enter/Space with the icon focused.
+    Click,
+    /// Another instance was started.
+    Show,
+    /// The pointer moved over the icon.
+    Hover,
+    /// The wheel turned over the icon, in notches; positive is up.
+    Wheel(f32),
+    Menu(MenuChoice),
+    /// Colors, screen layout or other settings may have changed.
+    EnvironmentChanged,
+}
+
+/// What the icon currently shows.
+#[derive(Clone, Debug, PartialEq)]
+pub struct TrayFace {
+    pub speaker: Speaker,
+    pub color: Rgba,
+    pub tooltip: String,
+}
+
+/// How far the shell has been told about the icon.
+#[derive(Clone, Copy, Default)]
+struct Registration {
+    added: bool,
+    /// Clicks are reported the way we expect.
+    versioned: bool,
+}
+
+/// The tray icon. Lives on the UI thread; dropping it removes the icon.
+pub struct Tray {
+    state: Rc<TrayState>,
+}
+
+struct TrayState {
+    hwnd: Cell<HWND>,
+    events: async_channel::Sender<TrayEvent>,
+    strings: Cell<&'static Strings>,
+    face: RefCell<TrayFace>,
+    /// The icon handed to the shell, with the pixel size it was drawn for.
+    icon: RefCell<Option<(Icon, i32)>>,
+    registration: Cell<Registration>,
+    taskbar_created: u32,
+    last_click: Cell<Option<Instant>>,
+    /// Whether raw mouse input is on, i.e. the pointer is over the icon.
+    hovering: Cell<bool>,
+}
+
+impl Tray {
+    /// Creates the icon. Must be called on a thread that pumps messages.
+    pub fn new(
+        face: TrayFace,
+        strings: &'static Strings,
+        identity: Identity,
+    ) -> windows::core::Result<(Self, async_channel::Receiver<TrayEvent>)> {
+        let (events, receiver) = async_channel::unbounded();
+        unsafe {
+            let instance = GetModuleHandleW(None)?.into();
+            let class = WNDCLASSW {
+                lpfnWndProc: Some(window_procedure),
+                hInstance: instance,
+                lpszClassName: identity.window_class,
+                ..Default::default()
+            };
+            RegisterClassW(&class);
+            let state = Rc::new(TrayState {
+                hwnd: Cell::new(HWND::default()),
+                events,
+                strings: Cell::new(strings),
+                face: RefCell::new(face),
+                icon: RefCell::new(None),
+                registration: Cell::default(),
+                // Broadcast when Explorer (re)starts and has lost all icons.
+                taskbar_created: RegisterWindowMessageW(w!("TaskbarCreated")),
+                last_click: Cell::new(None),
+                hovering: Cell::new(false),
+            });
+            // Top-level rather than message-only: broadcasts such as
+            // TaskbarCreated and WM_SETTINGCHANGE only reach top-level windows.
+            let hwnd = CreateWindowExW(
+                WS_EX_TOOLWINDOW,
+                identity.window_class,
+                w!("EarRust"),
+                WINDOW_STYLE(0),
+                0,
+                0,
+                0,
+                0,
+                None,
+                None,
+                Some(instance),
+                // The state outlives the window: `Drop` destroys the window first.
+                Some(Rc::as_ptr(&state).cast()),
+            )?;
+            state.hwnd.set(hwnd);
+            state.sync();
+            Ok((Self { state }, receiver))
+        }
+    }
+
+    /// Updates icon and tooltip if anything visible changed.
+    pub fn set_face(&self, face: TrayFace) {
+        if *self.state.face.borrow() != face {
+            let redraw = {
+                let current = self.state.face.borrow();
+                current.speaker != face.speaker || current.color != face.color
+            };
+            self.state.face.replace(face);
+            if redraw {
+                self.state.icon.take();
+            }
+            self.state.sync();
+        }
+    }
+
+    /// Takes the icon out of the notification area.
+    pub fn remove(&self) {
+        self.state.stop_hovering();
+        self.state.registration.take();
+        unsafe {
+            let _ = KillTimer(Some(self.state.hwnd.get()), RETRY_TIMER);
+            // Even if adding seemed to fail: it may just have taken too long.
+            let _ = Shell_NotifyIconW(NIM_DELETE, &self.state.data());
+        }
+    }
+
+    pub fn icon_rect(&self) -> Option<Rect> {
+        self.state.icon_rect()
+    }
+
+    /// Changes the language of the context menu.
+    pub fn set_strings(&self, strings: &'static Strings) {
+        self.state.strings.set(strings);
+    }
+}
+
+impl Drop for Tray {
+    fn drop(&mut self) {
+        self.remove();
+        unsafe {
+            let _ = DestroyWindow(self.state.hwnd.get());
+        }
+    }
+}
+
+/// Asks the running instance to show its flyout.
+pub fn wake_running_instance(identity: Identity) {
+    unsafe {
+        if let Ok(hwnd) = FindWindowW(identity.window_class, None) {
+            // The user started this process, so it may take the foreground.
+            // The other one may not unless that right is passed on.
+            let mut process = 0;
+            GetWindowThreadProcessId(hwnd, Some(&mut process));
+            let _ = AllowSetForegroundWindow(process);
+            let _ = PostMessageW(Some(hwnd), WM_SHOW_FLYOUT, WPARAM(0), LPARAM(0));
+        }
+    }
+}
+
+impl TrayState {
+    fn data(&self) -> NOTIFYICONDATAW {
+        NOTIFYICONDATAW {
+            cbSize: size_of::<NOTIFYICONDATAW>() as u32,
+            hWnd: self.hwnd.get(),
+            uID: ICON_ID,
+            ..Default::default()
+        }
+    }
+
+    /// Brings the shell's copy of the icon in line with `face`.
+    fn sync(&self) {
+        let size = unsafe { GetSystemMetricsForDpi(SM_CXSMICON, taskbar::dpi()) }.max(16);
+        let face = self.face.borrow();
+        let mut icon = self.icon.borrow_mut();
+        if icon.as_ref().is_none_or(|(_, drawn)| *drawn != size) {
+            *icon = Icon::draw(face.speaker, face.color, size).map(|icon| (icon, size));
+        }
+
+        let mut data = self.data();
+        data.uFlags = NIF_MESSAGE | NIF_TIP | NIF_SHOWTIP;
+        data.uCallbackMessage = WM_TRAY;
+        if let Some((icon, _)) = icon.as_ref() {
+            data.uFlags |= NIF_ICON;
+            data.hIcon = icon.handle();
+        }
+        copy_tooltip(&face.tooltip, &mut data.szTip);
+
+        let notify =
+            |action, data: &NOTIFYICONDATAW| unsafe { Shell_NotifyIconW(action, data) }.as_bool();
+        let before = self.registration.get();
+        let mut after = Registration {
+            added: place_icon(before.added, |action| notify(action, &data)),
+            versioned: before.added && before.versioned,
+        };
+        if after.added && !after.versioned {
+            data.Anonymous.uVersion = NOTIFYICON_VERSION_4;
+            after.versioned = notify(NIM_SETVERSION, &data);
+        }
+        self.registration.set(after);
+        unsafe {
+            if after.added && after.versioned {
+                let _ = KillTimer(Some(self.hwnd.get()), RETRY_TIMER);
+            } else {
+                // The shell is busy or not there yet.
+                SetTimer(Some(self.hwnd.get()), RETRY_TIMER, RETRY_INTERVAL_MS, None);
+            }
+        }
+    }
+
+    fn icon_rect(&self) -> Option<Rect> {
+        let id = NOTIFYICONIDENTIFIER {
+            cbSize: size_of::<NOTIFYICONIDENTIFIER>() as u32,
+            hWnd: self.hwnd.get(),
+            uID: ICON_ID,
+            ..Default::default()
+        };
+        unsafe { Shell_NotifyIconGetRect(&id) }.ok().map(Rect::from)
+    }
+
+    fn emit(&self, event: TrayEvent) {
+        // The channel is unbounded and only closes at shutdown.
+        let _ = self.events.try_send(event);
+    }
+
+    fn click(&self) {
+        // The flyout may open right under the resting pointer.
+        self.stop_hovering();
+        let now = Instant::now();
+        let duplicate = self
+            .last_click
+            .get()
+            .is_some_and(|last| now.duration_since(last) < DUPLICATE_CLICK);
+        self.last_click.set(Some(now));
+        if !duplicate {
+            self.emit(TrayEvent::Click);
+        }
+    }
+
+    fn on_icon_message(&self, message: u32, at: POINT) {
+        match message {
+            WM_LBUTTONDOWN => self.emit(TrayEvent::Press),
+            NIN_SELECT | NIN_KEYSELECT => self.click(),
+            WM_CONTEXTMENU => {
+                self.stop_hovering();
+                if let Some(choice) = menu::show(self.hwnd.get(), at, self.strings.get()) {
+                    self.emit(TrayEvent::Menu(choice));
+                }
+            }
+            WM_MOUSEMOVE if !self.hovering.get() && self.start_hovering() => {
+                self.emit(TrayEvent::Hover);
+            }
+            _ => {}
+        }
+    }
+
+    /// The shell does not forward the wheel. While the pointer is over the
+    /// icon we listen to raw mouse input instead; it also tells us when the
+    /// pointer leaves, so nothing keeps running afterwards.
+    fn start_hovering(&self) -> bool {
+        if !self.is_pointer_on_icon() {
+            return false;
+        }
+        let device = RAWINPUTDEVICE {
+            usUsagePage: 1, // Generic desktop controls.
+            usUsage: 2,     // Mouse.
+            dwFlags: RIDEV_INPUTSINK,
+            hwndTarget: self.hwnd.get(),
+        };
+        let registered =
+            unsafe { RegisterRawInputDevices(&[device], size_of::<RAWINPUTDEVICE>() as u32) }
+                .is_ok();
+        self.hovering.set(registered);
+        registered
+    }
+
+    /// Asked anew each time, since icons move and other windows cover them.
+    fn is_pointer_on_icon(&self) -> bool {
+        let mut pointer = POINT::default();
+        unsafe { GetCursorPos(&mut pointer) }.is_ok()
+            && self
+                .icon_rect()
+                .is_some_and(|rect| rect.contains(pointer.x, pointer.y))
+            && taskbar::is_at(pointer)
+    }
+
+    fn stop_hovering(&self) {
+        if self.hovering.take() {
+            let device = RAWINPUTDEVICE {
+                usUsagePage: 1,
+                usUsage: 2,
+                dwFlags: RIDEV_REMOVE,
+                hwndTarget: HWND::default(),
+            };
+            unsafe {
+                let _ = RegisterRawInputDevices(&[device], size_of::<RAWINPUTDEVICE>() as u32);
+            }
+        }
+    }
+
+    fn on_raw_input(&self, input: HRAWINPUT) {
+        // Raw input arrives wherever the pointer is, so this has to make sure
+        // that the wheel is really meant for the icon.
+        if !self.hovering.get() {
+            return;
+        }
+        if !self.is_pointer_on_icon() {
+            self.stop_hovering();
+        } else if let Some(delta) = wheel_delta(input) {
+            self.emit(TrayEvent::Wheel(f32::from(delta) / WHEEL_DELTA as f32));
+        }
+    }
+
+    fn handle(&self, message: u32, wparam: WPARAM, lparam: LPARAM) -> bool {
+        match message {
+            WM_TRAY => {
+                // Version 4 layout: event in the low word, position in wparam.
+                let event = lparam.0 as u32 & 0xffff;
+                let at = POINT {
+                    x: i32::from(wparam.0 as i16),
+                    y: i32::from((wparam.0 >> 16) as i16),
+                };
+                self.on_icon_message(event, at);
+            }
+            WM_SHOW_FLYOUT => {
+                self.stop_hovering();
+                self.emit(TrayEvent::Show);
+            }
+            // Polite termination requests, e.g. from an installer.
+            WM_CLOSE => self.emit(TrayEvent::Menu(MenuChoice::Quit)),
+            WM_INPUT => {
+                self.on_raw_input(HRAWINPUT(lparam.0 as *mut _));
+                return false; // Default handling frees the input buffer.
+            }
+            WM_SETTINGCHANGE | WM_THEMECHANGED | WM_SYSCOLORCHANGE => {
+                self.emit(TrayEvent::EnvironmentChanged);
+                return false;
+            }
+            WM_TIMER if wparam.0 == RETRY_TIMER => self.sync(),
+            WM_DISPLAYCHANGE => {
+                self.sync(); // The taskbar may have a different scale now.
+                self.emit(TrayEvent::EnvironmentChanged);
+                return false;
+            }
+            _ if message == self.taskbar_created => {
+                self.registration.take();
+                self.sync();
+            }
+            _ => return false,
+        }
+        true
+    }
+}
+
+/// Gets the icon onto the taskbar, whatever state the shell has it in; returns
+/// whether that worked.
+///
+/// Requests can time out and still have been carried out, so what we remember
+/// is only a hint: adding fails if the icon exists, modifying if it does not.
+fn place_icon(added: bool, mut notify: impl FnMut(NOTIFY_ICON_MESSAGE) -> bool) -> bool {
+    if (added && notify(NIM_MODIFY)) || notify(NIM_ADD) || notify(NIM_MODIFY) {
+        return true;
+    }
+    notify(NIM_DELETE);
+    notify(NIM_ADD)
+}
+
+fn wheel_delta(input: HRAWINPUT) -> Option<i16> {
+    let mut raw = RAWINPUT::default();
+    let mut size = size_of::<RAWINPUT>() as u32;
+    let header = size_of::<RAWINPUTHEADER>() as u32;
+    unsafe {
+        let read = GetRawInputData(
+            input,
+            RID_INPUT,
+            Some((&raw mut raw).cast()),
+            &mut size,
+            header,
+        );
+        if read == u32::MAX || raw.header.dwType != RIM_TYPEMOUSE.0 {
+            return None;
+        }
+        let mouse = raw.data.mouse;
+        let buttons = mouse.Anonymous.Anonymous;
+        (u32::from(buttons.usButtonFlags) & RI_MOUSE_WHEEL != 0)
+            .then_some(buttons.usButtonData as i16)
+    }
+}
+
+fn copy_tooltip(text: &str, buffer: &mut [u16; TOOLTIP_LEN]) {
+    buffer.fill(0);
+    let mut length = 0;
+    // Whole characters only, so a surrogate pair is never cut in half.
+    for character in text.chars() {
+        let mut units = [0; 2];
+        let units = character.encode_utf16(&mut units);
+        if length + units.len() >= TOOLTIP_LEN {
+            break;
+        }
+        buffer[length..length + units.len()].copy_from_slice(units);
+        length += units.len();
+    }
+}
+
+unsafe extern "system" fn window_procedure(
+    hwnd: HWND,
+    message: u32,
+    wparam: WPARAM,
+    lparam: LPARAM,
+) -> LRESULT {
+    unsafe {
+        if message == WM_NCCREATE {
+            let create = &*(lparam.0 as *const CREATESTRUCTW);
+            SetWindowLongPtrW(hwnd, GWLP_USERDATA, create.lpCreateParams as isize);
+            return DefWindowProcW(hwnd, message, wparam, lparam);
+        }
+        let state = GetWindowLongPtrW(hwnd, GWLP_USERDATA) as *const TrayState;
+        // Safety: set from the `Rc` in `Tray`, which destroys this window
+        // before releasing the state. Only shared references are ever made,
+        // as the menu and shell calls can re-enter this procedure.
+        if state
+            .as_ref()
+            .is_some_and(|state| state.handle(message, wparam, lparam))
+        {
+            return LRESULT(0);
+        }
+        DefWindowProcW(hwnd, message, wparam, lparam)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A shell that has the icon or not, and answers accordingly.
+    fn shell(mut exists: bool) -> impl FnMut(NOTIFY_ICON_MESSAGE) -> bool {
+        move |action| match action {
+            NIM_ADD => !std::mem::replace(&mut exists, true),
+            NIM_DELETE => std::mem::replace(&mut exists, false),
+            _ => exists,
+        }
+    }
+
+    #[test]
+    fn the_icon_recovers_from_any_mismatch() {
+        for believed in [true, false] {
+            for actual in [true, false] {
+                assert!(place_icon(believed, shell(actual)), "{believed} {actual}");
+            }
+        }
+    }
+
+    #[test]
+    fn an_unresponsive_shell_is_reported() {
+        assert!(!place_icon(true, |_| false));
+        // Stuck: neither adding nor modifying works until it is deleted.
+        let mut deleted = false;
+        assert!(place_icon(true, |action| match action {
+            NIM_DELETE => {
+                deleted = true;
+                true
+            }
+            NIM_ADD => deleted,
+            _ => false,
+        }));
+    }
+
+    #[test]
+    fn long_tooltips_are_cut_and_terminated() {
+        let mut buffer = [0xffff; TOOLTIP_LEN];
+        copy_tooltip(&"x".repeat(300), &mut buffer);
+        assert_eq!(buffer[TOOLTIP_LEN - 1], 0);
+        assert_eq!(buffer[TOOLTIP_LEN - 2], u16::from(b'x'));
+    }
+
+    #[test]
+    fn a_cut_never_splits_a_surrogate_pair() {
+        let mut buffer = [0; TOOLTIP_LEN];
+        copy_tooltip(&format!("{}{}", "x".repeat(126), "🔊"), &mut buffer);
+        assert_eq!(buffer[126], 0);
+        assert_eq!(
+            String::from_utf16(&buffer[..126])
+                .expect("valid text")
+                .len(),
+            126
+        );
+    }
+}

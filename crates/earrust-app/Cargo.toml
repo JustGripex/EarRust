@@ -1,0 +1,45 @@
+[package]
+name = "earrust-app"
+description = "EarRust tray application: a per-app volume mixer flyout for Windows 11"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+
+[[bin]]
+name = "earrust"
+path = "src/main.rs"
+
+[dependencies]
+earrust-core.workspace = true
+earrust-icons = { path = "../earrust-icons" }
+earrust-spectrum = { path = "../earrust-spectrum" }
+earrust-theme = { path = "../earrust-theme" }
+anyhow = "1"
+async-channel = "2.5"
+gpui = { version = "0.3.0", default-features = false, features = ["windows-manifest"] }
+gpui_platform = { version = "0.3.0", default-features = false }
+# Only the pixel buffer type gpui builds images from.
+image = { version = "0.25", default-features = false }
+raw-window-handle = "0.6"
+
+# Same major version gpui's Windows backend uses.
+[dependencies.windows]
+version = "0.62"
+features = [
+    "Win32_Foundation",
+    "Win32_Globalization",
+    "Win32_Graphics_Dwm",
+    "Win32_Graphics_Gdi",
+    "Win32_Security",
+    "Win32_System_Com",
+    "Win32_System_LibraryLoader",
+    "Win32_System_Registry",
+    "Win32_System_Threading",
+    "Win32_UI_Accessibility",
+    "Win32_UI_HiDpi",
+    "Win32_UI_Input",
+    "Win32_UI_Input_KeyboardAndMouse",
+    "Win32_UI_Shell",
+    "Win32_UI_WindowsAndMessaging",
+]

@@ -1,0 +1,11 @@
+[package]
+name = "earrust-cli"
+description = "Small command-line tool for exercising the EarRust audio engine"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+
+
+[dependencies]
+earrust-core.workspace = true

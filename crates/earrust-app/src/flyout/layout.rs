@@ -1,0 +1,177 @@
+//! Fixed sizes of the flyout's parts. The window has to be sized before its
+//! content is drawn, so every height is known up front instead of measured.
+
+use gpui::{Pixels, px};
+
+use crate::theme::Theme;
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Layout {
+    text_scale: f32,
+}
+
+impl Layout {
+    /// Space around the cards.
+    pub const PADDING: f32 = 12.0;
+    /// Space between the app list and the footer.
+    pub const LIST_END: Pixels = px(8.0);
+    pub const CARD_BORDER: Pixels = px(1.0);
+    pub const CARD_GAP: Pixels = px(8.0);
+    pub const CARD_PADDING: Pixels = px(6.0);
+    /// Above and below the rows of an open list of devices.
+    pub const PICKER_MARGIN: Pixels = px(4.0);
+    /// Rows with a slider and a mute button.
+    pub const MASTER_CONTROLS: Pixels = px(36.0);
+    pub const ROW_CONTROLS: Pixels = px(32.0);
+    /// Tallest the flyout gets, however large the screen.
+    const MAX_HEIGHT: f32 = 760.0;
+
+    pub fn new(theme: &Theme) -> Self {
+        Self {
+            text_scale: theme.metric.text_scale,
+        }
+    }
+
+    fn text(self, height: f32) -> Pixels {
+        px((height * self.text_scale).round())
+    }
+
+    /// Grows with the text, but slower, so it still fits next to the tray.
+    pub fn width(self) -> f32 {
+        (372.0 * (1.0 + (self.text_scale - 1.0) * 0.55)).round()
+    }
+
+    pub fn max_height(self, available: f32) -> f32 {
+        Self::MAX_HEIGHT
+            .max(Self::MAX_HEIGHT * self.text_scale * 0.8)
+            .min(available)
+    }
+
+    pub fn device_name_height(self) -> Pixels {
+        self.text(19.0)
+    }
+
+    pub fn subtitle_height(self) -> Pixels {
+        self.text(16.0)
+    }
+
+    pub fn numeral_height(self) -> Pixels {
+        self.text(58.0)
+    }
+
+    /// A device, on its card as well as in the list.
+    pub fn device_row_height(self) -> Pixels {
+        self.device_name_height() + self.subtitle_height() + px(11.0)
+    }
+
+    pub fn calls_height(self) -> Pixels {
+        self.text(24.0) + px(6.0)
+    }
+
+    /// The options that unfold under a device in the list.
+    pub fn picker_details_height(self) -> Pixels {
+        Self::ROW_CONTROLS + self.calls_height() + px(6.0)
+    }
+
+    /// The open list of devices as far as it needs space, including its
+    /// margins. `details` is how many rows show their options.
+    pub fn picker_height(self, devices: usize, details: f32) -> Pixels {
+        self.device_row_height() * devices as f32
+            + self.picker_details_height() * details
+            + Self::PICKER_MARGIN * 2.0
+    }
+
+    /// The least of a list that has to fit: enough to see that it scrolls.
+    pub fn min_picker_height(self) -> Pixels {
+        self.device_row_height() * 2.5
+    }
+
+    fn output_card_height(self) -> Pixels {
+        self.device_row_height()
+            + self.numeral_height()
+            + Self::MASTER_CONTROLS
+            + (Self::CARD_PADDING + Self::CARD_BORDER) * 2.0
+    }
+
+    pub fn input_card_height(self, has_input: bool) -> Pixels {
+        let controls = if has_input {
+            Self::ROW_CONTROLS
+        } else {
+            px(0.0)
+        };
+        self.device_row_height() + controls + (Self::CARD_PADDING + Self::CARD_BORDER) * 2.0
+    }
+
+    pub fn section_height(self) -> Pixels {
+        self.text(18.0) + px(18.0)
+    }
+
+    pub fn row_title_height(self) -> Pixels {
+        self.text(18.0)
+    }
+
+    pub fn app_row_height(self) -> Pixels {
+        self.row_title_height() + px(20.0 + 8.0)
+    }
+
+    /// Heading of the apps on another output.
+    pub fn group_height(self) -> Pixels {
+        self.text(18.0) + px(24.0)
+    }
+
+    pub fn empty_height(self) -> Pixels {
+        self.text(36.0) + px(92.0)
+    }
+
+    pub fn footer_height(self) -> Pixels {
+        self.text(18.0) + px(24.0)
+    }
+
+    /// Everything around the app list while no list of devices is open.
+    pub fn chrome_height(self, has_input: bool) -> Pixels {
+        px(Self::PADDING)
+            + self.output_card_height()
+            + Self::CARD_GAP
+            + self.input_card_height(has_input)
+            + self.section_height()
+            + Self::LIST_END
+            + self.footer_height()
+    }
+
+    pub fn page_header_height(self) -> Pixels {
+        self.text(20.0) + px(28.0)
+    }
+
+    pub fn setting_height(self) -> Pixels {
+        self.text(36.0) + px(22.0)
+    }
+
+    pub fn link_height(self) -> Pixels {
+        self.text(18.0) + px(28.0)
+    }
+
+    pub fn about_height(self) -> Pixels {
+        self.text(18.0) + px(26.0)
+    }
+
+    pub fn segment_width(self) -> Pixels {
+        self.text(58.0)
+    }
+
+    /// The settings page: three options in one card, a link in another.
+    pub fn settings_height(self) -> Pixels {
+        let options = self.setting_height() * 3.0 + Self::CARD_BORDER * 4.0;
+        let link = self.link_height() + Self::CARD_BORDER * 2.0;
+        self.page_header_height() + options + Self::CARD_GAP + link + self.about_height()
+    }
+
+    /// The whole flyout while there is no output; there may be an input.
+    pub fn message_height(self, has_input: bool) -> Pixels {
+        let input = if has_input {
+            self.input_card_height(true) + px(Self::PADDING)
+        } else {
+            px(0.0)
+        };
+        self.empty_height() + px(48.0) + input + self.footer_height()
+    }
+}

@@ -1,0 +1,15 @@
+//! The mixer popup: where it goes, how big it is, what it shows and when it
+//! opens and closes.
+
+mod click_guard;
+mod device_name;
+mod layout;
+mod picker;
+mod position;
+mod rows;
+mod view;
+mod window;
+
+pub use layout::Layout;
+pub use position::{Anchor, Edge, Rect};
+pub use window::Flyout;
