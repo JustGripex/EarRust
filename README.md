@@ -54,3 +54,12 @@ kütüphanesi çekirdeğe dokunmadan değiştirilebilir.
 
 Belgelenmemiş Windows ses politikası arayüzlerinin düzeni ve logaritmik ses eğrisi, MIT lisanslı
 EarTrumpet projesinden uyarlanmıştır.
+
+## Lisans
+
+Copyright (C) 2026 JustGripex
+
+EarRust özgür bir yazılımdır: Free Software Foundation tarafından yayımlanan GNU Affero Genel Kamu
+Lisansı'nın 3. sürümü ya da (tercihinize bağlı olarak) daha sonraki bir sürümü koşulları altında
+yeniden dağıtabilir ve değiştirebilirsiniz. Program HİÇBİR GARANTİ olmaksızın dağıtılmaktadır.
+Ayrıntılar için [LICENSE](LICENSE) dosyasına bakın.
