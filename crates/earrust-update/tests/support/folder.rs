@@ -8,7 +8,7 @@ pub struct TempFolder(PathBuf);
 impl TempFolder {
     pub fn new(name: &str) -> io::Result<Self> {
         let folder = format!("earrust-update-{name}-{}", std::process::id());
-        let path = std::env::temp_dir().join(folder);
+        let path = temp_dir()?.join(folder);
         fs::create_dir_all(&path)?;
         Ok(Self(path))
     }
@@ -35,6 +35,14 @@ impl Drop for TempFolder {
     fn drop(&mut self) {
         self.remove();
     }
+}
+
+/// The temp folder without links and short names in its path, so that paths can
+/// be compared. On GitHub's runners it is given as `C:\Users\RUNNER~1\...`.
+fn temp_dir() -> io::Result<PathBuf> {
+    let real = fs::canonicalize(std::env::temp_dir())?;
+    let plain = real.to_str().and_then(|path| path.strip_prefix(r"\\?\"));
+    Ok(plain.map_or_else(|| real.clone(), PathBuf::from))
 }
 
 /// The names of the files in a folder, sorted.

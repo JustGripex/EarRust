@@ -1,10 +1,17 @@
-//! Temporary folders, and a file system that fails on command.
+//! Temporary folders, other paths to them, and a file system that fails on
+//! command.
 
 use std::fs::{self, File};
 use std::io;
+use std::os::windows::process::CommandExt;
 use std::path::{Path, PathBuf};
+use std::process::{Command, Stdio};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
+
+use windows::Win32::Storage::FileSystem::GetShortPathNameW;
+use windows::Win32::System::Threading::CREATE_NO_WINDOW;
+use windows::core::HSTRING;
 
 use super::files::{Disk, Files};
 use crate::digest::{self, Digest};
@@ -12,13 +19,21 @@ use crate::digest::{self, Digest};
 pub const OLD: &[u8] = b"the old version";
 pub const NEW: &[u8] = b"the new version, which is a little longer";
 
+/// The temp folder without links and short names in its path, so that paths can
+/// be compared. On GitHub's runners it is given as `C:\Users\RUNNER~1\...`.
+pub fn temp_dir() -> PathBuf {
+    let real = fs::canonicalize(std::env::temp_dir()).expect("temp folder");
+    let plain = real.to_str().and_then(|path| path.strip_prefix(r"\\?\"));
+    plain.map_or_else(|| real.clone(), PathBuf::from)
+}
+
 /// A folder of its own for each test, deleted at the end.
 pub struct Folder(PathBuf);
 
 impl Folder {
     pub fn new(name: &str) -> Self {
         static COUNT: AtomicUsize = AtomicUsize::new(0);
-        let root = std::env::temp_dir().join(format!(
+        let root = temp_dir().join(format!(
             "earrust güncelleme {name} {} {}",
             std::process::id(),
             COUNT.fetch_add(1, Ordering::Relaxed)
@@ -69,6 +84,62 @@ impl Drop for Folder {
         }
         eprintln!("could not delete {}", self.0.display());
     }
+}
+
+/// Another path to an existing folder; needs no special rights.
+pub struct Junction {
+    link: PathBuf,
+    _parent: Folder,
+}
+
+impl Junction {
+    pub fn to(target: &Path) -> Self {
+        let parent = Folder::new("junction");
+        let link = parent.path("başka yol");
+        let command = format!(
+            r#"/d /c mklink /J "{}" "{}""#,
+            link.display(),
+            target.display()
+        );
+        let status = Command::new("cmd.exe")
+            .raw_arg(command)
+            .creation_flags(CREATE_NO_WINDOW.0)
+            .stdout(Stdio::null())
+            .status()
+            .expect("cmd");
+        assert!(status.success());
+        Self {
+            link,
+            _parent: parent,
+        }
+    }
+
+    pub fn path(&self, name: &str) -> PathBuf {
+        self.link.join(name)
+    }
+}
+
+impl Drop for Junction {
+    fn drop(&mut self) {
+        // Removes the link and not what it leads to.
+        let _ = fs::remove_dir(&self.link);
+    }
+}
+
+/// The same path in capitals. Windows does not tell the difference, except for
+/// a few letters such as the dotless i, which it does not take for an I.
+pub fn in_capitals(path: &Path) -> PathBuf {
+    path.to_str().expect("text").to_uppercase().into()
+}
+
+/// The path with short (8.3) names where the drive has any. GitHub's runners
+/// have them, many computers do not.
+pub fn shortened(path: &Path) -> PathBuf {
+    let mut buffer = [0; 1024];
+    // SAFETY: the path is terminated and the buffer comes with its length.
+    let length = unsafe { GetShortPathNameW(&HSTRING::from(path), Some(&mut buffer)) } as usize;
+    assert!((1..buffer.len()).contains(&length));
+    String::from_utf16(&buffer[..length]).expect("text").into()
 }
 
 pub fn digest_of(contents: &[u8]) -> Digest {

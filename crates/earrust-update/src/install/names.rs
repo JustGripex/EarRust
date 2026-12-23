@@ -127,7 +127,7 @@ fn plain(path: PathBuf) -> PathBuf {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::install::testing::Folder;
+    use crate::install::testing::{Folder, Junction, in_capitals, shortened};
 
     #[test]
     fn verbatim_prefixes_are_removed_from_short_paths_only() {
@@ -186,20 +186,31 @@ mod tests {
     }
 
     #[test]
-    fn a_short_name_is_expanded() {
-        use windows::Win32::Storage::FileSystem::GetShortPathNameW;
-        use windows::core::HSTRING;
-
-        let folder = Folder::new("names-short");
-        let exe = folder.file("a rather long name.exe", b"old");
-        let mut buffer = [0; 260];
-        // SAFETY: the path is terminated and the buffer says how long it is.
-        let length = unsafe { GetShortPathNameW(&HSTRING::from(&*exe), Some(&mut buffer)) };
-        let short = String::from_utf16_lossy(&buffer[..length as usize]);
-        if !short.contains("ARATHE~1") {
-            eprintln!("skipped, this drive has no short names: {short}");
-            return;
+    fn every_path_to_a_program_leads_to_the_same_names() {
+        const EXE: &str = "a rather long nämé.exe";
+        let folder = Folder::new("names-aliases");
+        let exe = folder.file(EXE, b"old");
+        let junction = Junction::to(folder.root());
+        let short = shortened(&exe);
+        if short == exe {
+            eprintln!("short names are not tested, this drive has none");
         }
-        assert_eq!(Names::of(short.as_ref()).expect("names").exe, exe);
+        let expected = Names::of(&exe).expect("names");
+        assert_eq!(expected.exe, exe);
+        for alias in [
+            junction.path(EXE),
+            in_capitals(&exe),
+            in_capitals(&junction.path(EXE)),
+            shortened(&junction.path(EXE)),
+            short,
+        ] {
+            let names = Names::of(&alias).expect("names");
+            assert_eq!(names.started_as, alias, "it is started as it was");
+            assert_eq!(names.exe, exe);
+            assert_eq!(names.part, expected.part);
+            assert_eq!(names.new, expected.new);
+            assert_eq!(names.lock, expected.lock);
+            assert!(names.backups().eq(expected.backups()));
+        }
     }
 }

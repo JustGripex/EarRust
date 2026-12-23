@@ -14,7 +14,7 @@ mod swap;
 #[cfg(test)]
 mod process_tests;
 #[cfg(test)]
-mod testing;
+pub(crate) mod testing;
 #[cfg(test)]
 mod tests;
 

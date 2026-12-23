@@ -8,6 +8,7 @@ use serde_json::json;
 
 use super::*;
 use crate::digest;
+use crate::install::testing::temp_dir;
 use crate::transport::fake::Fake;
 
 const LATEST: &str = "https://api.github.com/repos/JustGripex/EarRust/releases/latest";
@@ -24,7 +25,7 @@ impl Folder {
         static COUNT: AtomicUsize = AtomicUsize::new(0);
         let count = COUNT.fetch_add(1, Ordering::Relaxed);
         let name = format!("earrust-updater-{}-{count}", std::process::id());
-        let folder = Self(std::env::temp_dir().join(name));
+        let folder = Self(temp_dir().join(name));
         fs::create_dir(&folder.0).expect("a new folder");
         fs::write(folder.exe(), "the old program").expect("writable");
         folder

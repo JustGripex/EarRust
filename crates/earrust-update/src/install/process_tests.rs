@@ -16,12 +16,13 @@ use std::time::{Duration, Instant};
 
 use windows::Win32::System::Threading::CREATE_NO_WINDOW;
 
-use super::testing::{Folder, NEW, digest_of};
+use super::testing::{Folder, Junction, NEW, digest_of, in_capitals, shortened};
 use super::{HANDOVER_FLAG, Installed, Workspace, await_predecessor, clean_up};
 use crate::Error;
 
 const PING: &str = r"C:\Windows\System32\PING.EXE";
 const PATIENCE: Duration = Duration::from_secs(10);
+const PROGRAM: &str = "sağ kulak.exe";
 
 const PARENT: &str = "role: parent";
 const IMPATIENT_PARENT: &str = "role: impatient parent";
@@ -110,7 +111,7 @@ fn role() {
         let installed = install(&exe, &new);
         let patience = if is(PARENT) { PATIENCE } else { Duration::ZERO };
         let result = installed.relaunch_within(&role_arguments(CHILD), patience);
-        report("parent", format!("{result:?} "));
+        report("parent", format!("{result:?}, exe: {} ", exe.display()));
         // Long enough to show that even a slow new version waits for the end.
         thread::sleep(Duration::from_millis(900));
         report("parent-ends", String::new());
@@ -136,20 +137,24 @@ fn role() {
     }
 }
 
-/// Lets a copy of this program update itself to another copy.
-fn hand_over(role: &str, folder: &Folder) {
+/// Lets a copy of this program update itself to another copy. It is started
+/// through the path that `alias` makes of its real one, and that has to be the
+/// path that both versions see: EarRust registers it to start with Windows.
+fn hand_over(role: &str, folder: &Folder, alias: impl Fn(&Path) -> PathBuf) {
     let own = fs::read(std::env::current_exe().expect("own path")).expect("readable");
-    let exe = folder.file("sağ kulak.exe", &own);
+    let exe = folder.file(PROGRAM, &own);
+    let started_as = alias(&exe);
     // The same program with a different digest: the loader ignores what
     // follows the image.
     let new = [&own[..], b"new"].concat();
     folder.file("download", &new);
 
-    let mut parent = Running::start(&exe, &role_arguments(role));
-    assert_eq!(read_when_there(&folder.path("parent")), "Ok(()) end");
+    let mut parent = Running::start(&started_as, &role_arguments(role));
+    let expected = format!("Ok(()), exe: {} end", started_as.display());
+    assert_eq!(read_when_there(&folder.path("parent")), expected);
     let expected = format!(
         "waited: true, tricky: true, exe: {}, folder: {} end",
-        exe.display(),
+        started_as.display(),
         folder.root().display()
     );
     assert_eq!(read_when_there(&folder.path("child")), expected);
@@ -158,20 +163,49 @@ fn hand_over(role: &str, folder: &Folder) {
     let leftovers = folder
         .list()
         .into_iter()
-        .filter(|name| name.starts_with("sağ kulak.exe."));
-    assert_eq!(leftovers.count(), 0, "the new version cleaned up");
+        .filter(|name| name.to_lowercase().starts_with(PROGRAM));
+    assert!(leftovers.eq([PROGRAM]), "the new version cleaned up");
 }
 
 #[test]
 fn a_program_updates_itself_and_hands_over() {
-    hand_over(PARENT, &Folder::new("hand-over"));
+    hand_over(PARENT, &Folder::new("hand-over"), Path::to_path_buf);
+}
+
+#[test]
+fn a_program_started_through_a_junction_stays_there() {
+    let folder = Folder::new("hand-over-junction");
+    let junction = Junction::to(folder.root());
+    hand_over(PARENT, &folder, |_| junction.path(PROGRAM));
+}
+
+#[test]
+fn a_program_started_in_capitals_keeps_its_name() {
+    hand_over(PARENT, &Folder::new("hand-over-capitals"), in_capitals);
+}
+
+#[test]
+fn a_program_started_by_its_short_name_keeps_its_long_one() {
+    hand_over(PARENT, &Folder::new("hand-over-short"), shortened);
+}
+
+#[test]
+fn a_program_started_through_a_symbolic_link_stays_there() {
+    let folder = Folder::new("hand-over-link");
+    let link = folder.path("bağlantı.exe");
+    if let Err(error) = std::os::windows::fs::symlink_file(folder.path(PROGRAM), &link) {
+        eprintln!("skipped, this user may not create links: {error}");
+        return;
+    }
+    hand_over(PARENT, &folder, |_| link.clone());
+    assert!(link.is_symlink());
 }
 
 #[test]
 fn a_slow_new_version_still_waits_for_the_old_one() {
     let folder = Folder::new("slow");
     folder.file("slow", b"");
-    hand_over(IMPATIENT_PARENT, &folder);
+    hand_over(IMPATIENT_PARENT, &folder, Path::to_path_buf);
 }
 
 /// Swaps a running program, tries to start the new version, and expects the old

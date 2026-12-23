@@ -16,7 +16,9 @@ use super::files::{Disk, Files};
 use super::lock::Lock;
 use super::names::Names;
 use super::startup::clean_up_within;
-use super::testing::{Faults, Faulty, Folder, NEW, OLD, digest_of};
+use super::testing::{
+    Faults, Faulty, Folder, Junction, NEW, OLD, digest_of, in_capitals, shortened,
+};
 use super::{Installed, Staged, Workspace, can_install, clean_up, swap};
 use crate::{Error, Result};
 
@@ -614,5 +616,42 @@ fn a_very_long_path_works() {
         assert_eq!(read(&exe).as_deref(), Some(NEW));
         clean_up(&exe);
         assert_eq!(fs::read_dir(&deep).expect("folder").count(), 1);
+    }
+}
+
+#[test]
+fn different_paths_to_a_program_are_one_program() {
+    let folder = Folder::new("aliases");
+    let exe = folder.file(EXE, OLD);
+    let junction = Junction::to(folder.root());
+    let aliases = [
+        exe.clone(),
+        junction.path(EXE),
+        in_capitals(&exe),
+        shortened(&exe),
+    ];
+    for updating in &aliases {
+        for other in &aliases {
+            let context = format!("{} and {}", updating.display(), other.display());
+            folder.file(EXE, OLD);
+            let staged = stage(updating);
+            assert!(
+                matches!(Workspace::open(other), Err(Error::Busy)),
+                "{context}"
+            );
+            let installed = staged.install().expect("installed");
+            assert!(
+                matches!(Workspace::open(other), Err(Error::Busy)),
+                "{context}"
+            );
+            clean_up(other);
+            assert!(folder.path(&name(".old")).exists(), "{context}");
+            drop(installed);
+            // The program keeps its name, whatever it was called here.
+            assert_eq!(folder.list(), [EXE, &name(".old")], "{context}");
+            assert_eq!(read(other).as_deref(), Some(NEW), "{context}");
+            clean_up(other);
+            assert_eq!(folder.list(), [EXE], "{context}");
+        }
     }
 }
