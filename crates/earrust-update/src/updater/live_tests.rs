@@ -36,7 +36,8 @@ fn updater(endpoint: Endpoint, current: Version, prereleases: bool, exe: &Path) 
     Updater::with_transport(config, Box::new(Printing(WinHttp::new(Proxy::System))))
 }
 
-/// A small asset with the same name in every release of a busy project.
+/// A small asset with the same name in every release of a busy project. It is
+/// no program, which is noticed only after its digest was found to be right.
 #[test]
 #[ignore = "needs the internet"]
 fn live_download_through_the_real_redirect() {
@@ -47,16 +48,13 @@ fn live_download_through_the_real_redirect() {
         panic!("a release was expected");
     };
     println!("{release:?}");
-    let staged = updater
-        .download(&release, &Cancel::default(), &mut |progress| {
-            println!("{progress:?}");
-        })
-        .expect("verified");
-    let files = folder.files();
-    let (name, contents) = &files[1];
-    println!("staged {name}, {} bytes, digest verified", contents.len());
-    assert_eq!(contents.len() as u64, release.size());
-    drop(staged);
+    let mut received = 0;
+    let result = updater.download(&release, &Cancel::default(), &mut |progress| {
+        println!("{progress:?}");
+        received = progress.received;
+    });
+    assert!(matches!(result, Err(Error::WrongVersion)), "{result:?}");
+    assert_eq!(received, release.size());
     assert_eq!(folder.files().len(), 1);
 }
 

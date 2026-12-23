@@ -3,13 +3,15 @@
 use std::fs::File;
 use std::path::Path;
 
+use semver::Version;
+
 use super::Installed;
 use super::files::{Disk, Files};
 use super::lock::Lock;
 use super::names::{Names, is_file};
 use super::swap;
 use crate::digest::Digest;
-use crate::{Error, Result};
+use crate::{Error, Result, program};
 
 /// The right to change the files of one program. Unfinished files are deleted
 /// when it ends, then the lock is released.
@@ -18,6 +20,17 @@ pub(super) struct Claim {
     pub names: Names,
     pub files: Box<dyn Files>,
     _lock: Lock,
+}
+
+impl Claim {
+    pub fn new(names: Names, files: Box<dyn Files>) -> Result<Self> {
+        let lock = Lock::acquire(&names)?;
+        Ok(Self {
+            names,
+            files,
+            _lock: lock,
+        })
+    }
 }
 
 impl Drop for Claim {
@@ -43,20 +56,13 @@ impl Workspace {
     }
 
     pub(super) fn open_with(exe: &Path, files: Box<dyn Files>) -> Result<Self> {
-        let names = Names::of(exe)?;
-        let lock = Lock::acquire(&names)?;
-        for stale in [&names.part, &names.new] {
+        let claim = Claim::new(Names::of(exe)?, files)?;
+        for stale in [&claim.names.part, &claim.names.new] {
             if is_file(stale) {
-                files.remove(stale)?;
+                claim.files.remove(stale)?;
             }
         }
-        Ok(Self {
-            claim: Claim {
-                names,
-                files,
-                _lock: lock,
-            },
-        })
+        Ok(Self { claim })
     }
 
     /// The file to write the download to.
@@ -64,21 +70,32 @@ impl Workspace {
         Ok(self.claim.files.create(&self.claim.names.part)?)
     }
 
-    /// Checks the finished download as it is on disk.
-    pub(crate) fn stage(self, part: File, size: u64, digest: &Digest) -> Result<Staged> {
+    /// Checks the finished download as it is on disk: the digest first, then
+    /// whether the program says that it is the version it was offered as.
+    pub(crate) fn stage(
+        self,
+        part: File,
+        size: u64,
+        digest: &Digest,
+        version: &Version,
+    ) -> Result<Staged> {
         let Self { claim } = self;
         let synced = claim.files.sync(&part);
         drop(part);
         synced?;
-        let file = swap::open_verified(&*claim.files, &claim.names.part, digest)?;
+        let mut file = swap::open_verified(&*claim.files, &claim.names.part, digest)?;
         if file.metadata()?.len() != size {
             return Err(Error::DigestMismatch);
+        }
+        if program::version_of(&mut file)?.as_ref() != Some(version) {
+            return Err(Error::WrongVersion);
         }
         claim.files.rename_open(&file, &claim.names.new)?;
         drop(file);
         Ok(Staged {
             claim,
             digest: *digest,
+            version: version.clone(),
         })
     }
 }
@@ -88,14 +105,26 @@ impl Workspace {
 pub struct Staged {
     claim: Claim,
     digest: Digest,
+    version: Version,
 }
 
 impl Staged {
     /// Puts the new version in place; the running program is not affected.
-    /// After an error the old version is still in place, except for
-    /// [`Error::RollbackFailed`].
+    /// [`Error::Superseded`] when the program on disk is no longer older than
+    /// this version. After an error what was there before is still in place,
+    /// except for [`Error::RollbackFailed`].
     pub fn install(self) -> Result<Installed> {
-        let Self { claim, digest } = self;
+        let Self {
+            claim,
+            digest,
+            version,
+        } = self;
+        // The program that is running can be older than the one on disk: a copy
+        // in another Windows session may have updated it.
+        let on_disk = program::embedded_version(&claim.names.exe);
+        if on_disk.is_some_and(|on_disk| on_disk.cmp_precedence(&version).is_ge()) {
+            return Err(Error::Superseded);
+        }
         let backup = swap::install(&*claim.files, &claim.names, &digest)?;
         Ok(Installed { claim, backup })
     }

@@ -1,10 +1,10 @@
 //! Lets the program update itself from its GitHub releases.
 //!
 //! [`Updater`] asks for the newest release, downloads it next to the program
-//! and verifies it against the SHA-256 digest that GitHub publishes. The
-//! result is put in place by [`Staged::install`] and started by
-//! [`Installed::relaunch`]. Requests carry no account, no cookies and nothing
-//! about the computer, and go to GitHub's own hosts only.
+//! and verifies it against the SHA-256 digest that GitHub publishes and the
+//! version it carries. The result is put in place by [`Staged::install`] and
+//! started by [`Installed::relaunch`]. Requests carry no account, no cookies
+//! and nothing about the computer, and go to GitHub's own hosts only.
 //!
 //! ```no_run
 //! use earrust_update::{Cancel, Check, Config, Endpoint, Updater, Version};
@@ -21,9 +21,31 @@
 //!     let staged = updater.download(&release, &Cancel::default(), &mut |progress| {
 //!         println!("{} of {} bytes", progress.received, progress.total);
 //!     })?;
-//!     staged.install()?.relaunch(&[])?;
-//!     // The new version waits for this one to end.
+//!     staged.install()?.relaunch(&[], &Cancel::default())?;
+//!     // The new version works and waits for this one to end.
 //! }
+//! # Ok(())
+//! # }
+//! ```
+//!
+//! A version that was started like this finds [`HANDOVER_FLAG`] and a process
+//! id among its arguments. It has a minute to report in, and should do so only
+//! when it really works: otherwise it is ended and the old version put back.
+//! That also happens if it ends too early, whatever its exit code, unless the
+//! user has quit it: then it has to end with [`QUIT_BY_USER`].
+//!
+//! ```no_run
+//! use earrust_update::{Predecessor, clean_up};
+//!
+//! # fn after_a_healthy_start(argument: Option<u32>) -> std::io::Result<()> {
+//! // Found before anything else, used once the program has come up.
+//! let predecessor = argument.and_then(Predecessor::find);
+//! if let Some(predecessor) = predecessor {
+//!     predecessor.report_in();
+//!     predecessor.wait();
+//! }
+//! // At every healthy start, and never earlier: this deletes the old version.
+//! clean_up(&std::env::current_exe()?);
 //! # Ok(())
 //! # }
 //! ```
@@ -36,6 +58,7 @@ mod endpoint;
 mod error;
 mod fetch;
 mod install;
+mod program;
 mod rate_limit;
 mod release;
 mod schedule;
@@ -48,7 +71,11 @@ mod winhttp;
 pub use cancel::Cancel;
 pub use endpoint::{ASSET_NAME, Endpoint, REPOSITORY};
 pub use error::{Error, Result};
-pub use install::{HANDOVER_FLAG, Installed, Staged, await_predecessor, can_install, clean_up};
+pub use install::{
+    HANDOVER_FLAG, Installed, Predecessor, QUIT_BY_USER, Staged, Successor, can_install, clean_up,
+    put_back,
+};
+pub use program::embedded_version;
 pub use release::Release;
 pub use schedule::Schedule;
 pub use semver::Version;

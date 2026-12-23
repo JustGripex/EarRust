@@ -5,6 +5,7 @@
 
 pub mod folder;
 mod http;
+pub mod program;
 mod server;
 mod sha256;
 

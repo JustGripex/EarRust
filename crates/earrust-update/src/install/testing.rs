@@ -6,9 +6,10 @@ use std::io;
 use std::os::windows::process::CommandExt;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
-use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::{Arc, OnceLock};
 
+use semver::Version;
 use windows::Win32::Storage::FileSystem::GetShortPathNameW;
 use windows::Win32::System::Threading::CREATE_NO_WINDOW;
 use windows::core::HSTRING;
@@ -16,8 +17,21 @@ use windows::core::HSTRING;
 use super::files::{Disk, Files};
 use crate::digest::{self, Digest};
 
+#[allow(dead_code, reason = "shared with the examples")]
+#[path = "../../tests/support/program.rs"]
+pub mod program;
+
+/// Has no version, and that must not be in the way.
 pub const OLD: &[u8] = b"the old version";
-pub const NEW: &[u8] = b"the new version, which is a little longer";
+
+/// The version of [`newer`] and of every program these tests stamp.
+pub const NEW_VERSION: Version = Version::new(2, 0, 0);
+
+/// A new version that Windows refuses to run.
+pub fn newer() -> &'static [u8] {
+    static NEWER: OnceLock<Vec<u8>> = OnceLock::new();
+    NEWER.get_or_init(|| program::unusable(&NEW_VERSION.to_string()))
+}
 
 /// The temp folder without links and short names in its path, so that paths can
 /// be compared. On GitHub's runners it is given as `C:\Users\RUNNER~1\...`.
@@ -157,6 +171,8 @@ pub struct Faults {
     pub no_links: bool,
     /// The first replacement of the program is refused.
     pub refuse_replacing: Option<PathBuf>,
+    /// So many replacements of this program are denied, as while it runs.
+    pub deny_replacing: Option<(PathBuf, usize)>,
 }
 
 #[derive(Debug)]
@@ -188,6 +204,12 @@ impl Faulty {
     fn replacing(&self, to: &Path) -> io::Result<()> {
         let refuses = self.faults.refuse_replacing.as_deref() == Some(to);
         if refuses && self.refused.fetch_add(1, Ordering::Relaxed) == 0 {
+            return Err(io::ErrorKind::Unsupported.into());
+        }
+        if let Some((exe, times)) = &self.faults.deny_replacing
+            && exe == to
+            && self.refused.fetch_add(1, Ordering::Relaxed) < *times
+        {
             return Err(io::ErrorKind::PermissionDenied.into());
         }
         Ok(())

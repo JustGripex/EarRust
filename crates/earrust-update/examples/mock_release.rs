@@ -1,5 +1,7 @@
 //! Serves a program as if it were the newest release on GitHub, for trying out
-//! the update from inside the app. Stop it with Ctrl+C.
+//! the update from inside the app. Stop it with Ctrl+C. What is served is a copy
+//! of the file whose version resource says `<version>`; the file itself stays as
+//! it is, and what the program shows as its version does not change.
 //!
 //! `cargo run -p earrust-update --example mock_release -- <file> <version> [fault]`
 
@@ -12,6 +14,8 @@ use std::thread;
 use std::time::Duration;
 
 use earrust_update::Version;
+use support::folder::TempFolder;
+use support::program::stamped;
 use support::{Fault, Published, ReleaseServer};
 
 fn main() -> Result<(), Box<dyn Error>> {
@@ -22,9 +26,16 @@ fn main() -> Result<(), Box<dyn Error>> {
         _ => return Err(usage().into()),
     };
     let fault = fault.ok_or_else(usage)?;
+    let version = Version::parse(version)?;
+    let program = std::fs::read(file)?;
+    // Removed before serving, which only ends with the process.
+    let program = {
+        let scratch = TempFolder::new("mock-release")?;
+        stamped(&program, &version, &scratch.path().join("program.exe"))?
+    };
     let published = Published {
-        version: Version::parse(version)?,
-        program: Arc::new(std::fs::read(file)?),
+        version: version.clone(),
+        program: Arc::new(program),
     };
     println!(
         "{file} ({} bytes) as version {version}",

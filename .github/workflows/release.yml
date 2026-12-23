@@ -59,7 +59,41 @@ jobs:
       - name: Build
         run: cargo build --release --locked -p earrust-app
 
-      - name: Check that no Visual C++ runtime is needed
+      # Installed copies refuse a download of more than 64 MiB, and no release
+      # can teach them otherwise. The limit here is half of that, so that a
+      # program that grows is noticed while there is still room.
+      - name: Check the size
+        shell: pwsh
+        env:
+          EXE: target\release\earrust.exe
+        run: |
+          $size = (Get-Item $env:EXE).Length
+          Write-Output "earrust.exe has $size bytes."
+          if ($size -gt 32MB) {
+            Write-Output "::error::earrust.exe has $size bytes, the limit for a release is $(32MB)."
+            exit 1
+          }
+
+      # Installed copies refuse a program whose embedded version is not the
+      # release's, so without it the release would reach nobody.
+      - name: Check the embedded version
+        shell: pwsh
+        env:
+          EXE: target\release\earrust.exe
+          TAG: ${{ github.ref_name }}
+        run: |
+          $embedded = (Get-Item $env:EXE).VersionInfo.ProductVersion
+          if ("v$embedded" -cne $env:TAG) {
+            Write-Output "::error::The ProductVersion of earrust.exe is '$embedded', which does not match the tag $env:TAG."
+            exit 1
+          }
+          Write-Output "ProductVersion is $embedded."
+
+      # What build.rs asks the linker for could get lost without anybody noticing.
+      # The load flag keeps DLLs next to the program out, except those that four
+      # Windows DLLs load in turn. Those four must therefore be delay-loaded:
+      # the list is `DELAYED` in crates/earrust-app/build.rs.
+      - name: Check the DLLs it needs
         shell: pwsh
         env:
           EXE: target\release\earrust.exe
@@ -70,15 +104,36 @@ jobs:
           if (-not $dumpbin) { throw 'dumpbin.exe was not found' }
           $report = & $dumpbin /nologo /dependents $env:EXE
           if ($LASTEXITCODE -ne 0) { throw "dumpbin failed: $report" }
-          $imports = @($report | ForEach-Object { $_.Trim() } | Where-Object { $_ -match '^\S+\.dll$' })
-          if ($imports.Count -eq 0) { throw 'dumpbin listed no imports at all' }
-          Write-Output "Imports: $($imports -join ', ')"
-          # Upper-cased first: ignoring case depends on the language of the system.
-          $runtime = @($imports | Where-Object { $_.ToUpperInvariant() -cmatch '^(VCRUNTIME|MSVCP|API-MS-WIN-CRT-)' })
-          if ($runtime.Count -gt 0) {
-            Write-Output "::error::earrust.exe needs the Visual C++ runtime: $($runtime -join ', ')"
-            exit 1
+          $config = & $dumpbin /nologo /loadconfig $env:EXE
+          if ($LASTEXITCODE -ne 0) { throw "dumpbin failed: $config" }
+
+          $lists = @{ start = @(); delayed = @() }
+          $list = $null
+          foreach ($line in $report) {
+            # Upper-cased: ignoring case depends on the language of the system.
+            switch -Regex -CaseSensitive ($line.Trim().ToUpperInvariant()) {
+              '^IMAGE HAS THE FOLLOWING DEPENDENCIES:$' { $list = 'start' }
+              '^IMAGE HAS THE FOLLOWING DELAY LOAD DEPENDENCIES:$' { $list = 'delayed' }
+              '^SUMMARY$' { $list = $null }
+              '^\S+\.DLL$' { if ($list) { $lists[$list] += $_ } }
+            }
           }
+          if ($lists.start.Count -eq 0) { throw 'dumpbin listed no imports at all' }
+          Write-Output "Loaded at the start: $($lists.start -join ', ')"
+          Write-Output "Loaded at first use: $($lists.delayed -join ', ')"
+
+          $problems = @()
+          $runtime = @($lists.start + $lists.delayed | Where-Object { $_ -cmatch '^(VCRUNTIME|MSVCP|API-MS-WIN-CRT-)' })
+          if ($runtime.Count -gt 0) { $problems += "needs the Visual C++ runtime: $($runtime -join ', ')" }
+          foreach ($dll in 'DCOMP.DLL', 'ICUUC.DLL', 'PROPSYS.DLL', 'UIAUTOMATIONCORE.DLL') {
+            if ($lists.start -ccontains $dll) { $problems += "loads $dll at the start" }
+            if ($lists.delayed -cnotcontains $dll) { $problems += "does not delay-load $dll" }
+          }
+          if (-not ($config -cmatch '^\s*0800 Dependent Load Flag\s*$')) {
+            $problems += 'does not have the Dependent Load Flag 0800'
+          }
+          foreach ($problem in $problems) { Write-Output "::error::earrust.exe $problem" }
+          if ($problems.Count -gt 0) { exit 1 }
 
       # Written by hand because sha256sum on Windows marks binary files with `*`.
       - name: Write the checksum
@@ -102,6 +157,12 @@ jobs:
     needs: build
     runs-on: ubuntu-latest
     timeout-minutes: 15
+    # One version at a time: whether a release becomes the latest depends on the
+    # ones already published. GitHub keeps one job waiting and cancels the others.
+    # A cancelled one has published nothing and can be run again.
+    concurrency:
+      group: publish-release
+      cancel-in-progress: false
     permissions:
       contents: write
     defaults:
@@ -123,6 +184,7 @@ jobs:
       # but publish it without a chance to look at it. Immutable releases lock
       # the assets at the moment of publishing, so this is the last chance.
       - name: Create the release
+        id: release
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
@@ -173,34 +235,113 @@ jobs:
             sleep 3
           done
 
-          # From here on the release may be public, so nothing is deleted any more.
-          trap - EXIT
-          gh release edit "$TAG" --draft=false --verify-tag
+          # The updater only sees the release marked as the latest. Left alone,
+          # GitHub marks whatever was published last, so a fix for an old version
+          # would hide the newer ones. Compared by jq as numbers, because `sort -V`
+          # would let build metadata count. Tags that are no versions are skipped.
+          # Asks for the higher ones because jq sees one page at a time.
+          case "${TAG%%+*}" in
+            *-*) latest=false; reason="a pre-release" ;;
+            *)
+              higher=$(releases '
+                def numbers: capture("^v?(?<x>0|[1-9][0-9]*)[.](?<y>0|[1-9][0-9]*)[.](?<z>0|[1-9][0-9]*)([+].*)?$")
+                  | [.x, .y, .z] | map(tonumber);
+                (env.TAG | numbers) as $ours
+                | .[] | select((.draft or .prerelease) | not) | .tag_name
+                | select(numbers > $ours)')
+              if [ -z "$higher" ]; then
+                latest=true; reason="no stable release is higher"
+              else
+                latest=false; reason="higher: ${higher//$'\n'/, }"
+              fi
+              ;;
+          esac
+          echo "Mark as the latest release: $latest ($reason)."
+          echo "latest=$latest" >> "$GITHUB_OUTPUT"
 
-      # The same request, fields and download address the updater uses.
+          # From here on the release may be public, so nothing is deleted any more.
+          # `--verify-tag` has no effect here without `--tag`.
+          trap - EXIT
+          gh release edit "$TAG" --draft=false --latest="$latest" --tag "$TAG" --verify-tag
+
+      # The same requests the updater sends, so with curl: gh names an API version
+      # of its own. Only the token is ours, because GitHub limits requests without
+      # one by address, and runners share theirs. A release that is not the latest
+      # is looked up by its tag, and must not be offered.
       - name: Verify what the updater will find
         env:
           GH_TOKEN: ${{ github.token }}
+          LATEST: ${{ steps.release.outputs.latest }}
         run: |
           set -u
-          case "${TAG%%+*}" in
-            *-*) release="tags/$TAG" ;;
-            *) release=latest ;;
+          case "$LATEST" in
+            true) release=latest ;;
+            false) release="tags/$TAG" ;;
+            *) echo "::error::The step before did not say whether $TAG is the latest."; exit 1 ;;
           esac
           hash=$(cut -d ' ' -f 1 earrust.exe.sha256)
           expected="$TAG earrust.exe uploaded sha256:$hash"
+          actual=
+          offered=
+          # Prints the status; the answer is in answer.json.
+          ask() {
+            curl --silent --show-error --max-time 60 --output answer.json --write-out '%{http_code}' \
+              --user-agent earrust-update --header 'Accept: application/vnd.github+json' \
+              --header "Authorization: Bearer $GH_TOKEN" "https://api.github.com/repos/$GH_REPO/releases/$1"
+          }
+          as_intended() {
+            status=$(ask "$release")
+            actual="HTTP status $status"
+            [ "$status" = 200 ] || return 1
+            actual=$(jq -r '.tag_name as $tag | .assets[] | select(.name == "earrust.exe")
+              | "\($tag) \(.name) \(.state) \(.digest)"' answer.json)
+            [ "$actual" = "$expected" ] || return 1
+            url=$(jq -r '.assets[] | select(.name == "earrust.exe") | .browser_download_url' answer.json)
+            [ "$LATEST" = false ] || return 0
+            status=$(ask latest)
+            case "$status" in
+              200) offered=$(jq -r .tag_name answer.json) ;;
+              # There may be no stable release yet.
+              404) offered=nothing ;;
+              *) offered="HTTP status $status"; return 1 ;;
+            esac
+            [ "$offered" != "$TAG" ]
+          }
           for attempt in 1 2 3 4 5; do
-            actual=$(gh api "repos/$GH_REPO/releases/$release" \
-              --jq '.tag_name as $tag | .assets[] | select(.name == "earrust.exe") | "\($tag) \(.name) \(.state) \(.digest)"') || true
-            if [ "$actual" = "$expected" ]; then break; fi
+            if as_intended; then break; fi
             if [ "$attempt" = 5 ]; then
-              echo "::error::releases/$release is not what the updater needs."
+              echo "::error::releases/$release is not what the updater needs, or releases/latest offers the wrong release."
               printf 'Expected: %s\nFound:    %s\n' "$expected" "$actual"
+              if [ "$LATEST" = false ]; then printf 'releases/latest must not be %s: %s\n' "$TAG" "$offered"; fi
               exit 1
             fi
             sleep 5
           done
+
           # Without a token, like the updater: fails if the repository is private.
-          curl --fail --silent --show-error --location --retry 3 --output downloaded.exe \
-            "https://github.com/$GH_REPO/releases/download/$TAG/earrust.exe"
+          # Every address is looked at before it is used, also like the updater:
+          # the hosts are `DOWNLOAD_HOSTS` in crates/earrust-update/src/endpoint.rs.
+          for hop in 0 1 2 3 4 5 6; do
+            case "$url" in
+              https://github.com/* | https://release-assets.githubusercontent.com/* | https://objects.githubusercontent.com/*) ;;
+              *)
+                echo "::error::GitHub serves the download from ${url%%\?*}, and installed copies refuse that address. They can no longer update by themselves. $TAG is public and need not be withdrawn: people can download it by hand. Teach the updater the new host, publish that as the next version and ask users to download it once by hand. See 'When no copy updates any more' in docs/RELEASING.md."
+                exit 1
+                ;;
+            esac
+            if [ "$hop" = 6 ]; then
+              echo "::error::GitHub redirects the download more than five times, and installed copies give up after that. They can no longer update by themselves. $TAG is public and need not be withdrawn: people can download it by hand. See 'When no copy updates any more' in docs/RELEASING.md."
+              exit 1
+            fi
+            answer=$(curl --silent --show-error --retry 3 --output downloaded.exe --write-out '%{http_code} %{redirect_url}' \
+              --user-agent earrust-update --header 'Accept: application/octet-stream' "$url")
+            case "$answer" in
+              "200 "*) break ;;
+              30[12378]" "?*) url=${answer#* } ;;
+              *)
+                echo "::error::$TAG is public, but its download answers with HTTP status ${answer%% *}. Try the link on the release page: if it does not work there either, withdraw the release as docs/RELEASING.md says."
+                exit 1
+                ;;
+            esac
+          done
           echo "$hash  downloaded.exe" | sha256sum --check --strict

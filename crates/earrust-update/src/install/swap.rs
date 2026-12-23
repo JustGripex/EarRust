@@ -4,14 +4,19 @@
 //! second name (a hard link), then the new one is renamed over the first. A
 //! running program can be replaced like this because its file lives on under
 //! the second name. Where that does not work, two renames do it; if the machine
-//! stops between them, the old version is complete under its backup name.
+//! stops between them, the old version is complete under its backup name. The
+//! way back is one rename as well, or two if the new version cannot be ended.
+//!
+//! Installing always takes two renames on FAT and exFAT, which have no hard links. Nothing of
+//! ours runs then to repair it: the user renames `earrust.exe.update-old` to
+//! `earrust.exe`.
 
 use std::fs::File;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 use std::{io, thread};
 
-use super::files::Files;
+use super::files::{Files, while_denied};
 use super::names::{Names, is_file};
 use crate::digest::{self, Digest};
 use crate::{Error, Result};
@@ -61,11 +66,13 @@ pub(super) fn install(files: &dyn Files, names: &Names, digest: &Digest) -> Resu
 
 /// Puts the old version back over an installed one that did not start.
 pub(super) fn undo(files: &dyn Files, names: &Names, backup: PathBuf) -> Result<()> {
-    if files.rename(&backup, &names.exe).is_ok() {
+    // Patiently, unlike when installing: the new version was running until just
+    // now, and this way the path is never empty.
+    if while_denied(|| files.rename(&backup, &names.exe)).is_ok() {
         return Ok(());
     }
-    // The new version is in use, by its dying process or in another Windows
-    // session. A running program cannot be replaced, but it can be renamed.
+    // The new version still runs, for example in another Windows session. Then
+    // it cannot be replaced, but it can be renamed.
     if files.rename(&names.exe, &names.new).is_err() {
         return Err(Error::RollbackFailed { backup });
     }

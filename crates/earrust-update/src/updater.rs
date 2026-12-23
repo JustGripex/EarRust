@@ -1,11 +1,12 @@
 //! Checking and downloading, from the first request to a verified file.
 
 use std::path::PathBuf;
-use std::time::SystemTime;
+use std::time::{Duration, SystemTime};
 
 use semver::Version;
 
 use crate::endpoint::{Endpoint, Purpose};
+use crate::fetch::Deadline;
 use crate::install::{Staged, Workspace};
 use crate::release::{self, Release};
 use crate::transport::Transport;
@@ -13,6 +14,9 @@ use crate::winhttp::{Proxy, WinHttp};
 use crate::{Cancel, Error, Result, fetch};
 
 const MAX_JSON: u64 = 4 * 1024 * 1024;
+/// For everything a check does. Each single step has its own limit as well, by
+/// which this one can be exceeded.
+const CHECK_PATIENCE: Duration = Duration::from_secs(60);
 
 #[derive(Clone, Debug)]
 pub struct Config {
@@ -58,8 +62,13 @@ impl Updater {
         Self { config, transport }
     }
 
-    /// Looks for a newer version. Downloads nothing.
+    /// Looks for a newer version. Downloads nothing, and gives up when the
+    /// server takes more than a minute in all.
     pub fn check(&self) -> Result<Check> {
+        self.check_before(Deadline::after(CHECK_PATIENCE))
+    }
+
+    fn check_before(&self, deadline: Deadline) -> Result<Check> {
         let Config {
             endpoint,
             current,
@@ -67,13 +76,13 @@ impl Updater {
             ..
         } = &self.config;
         let url = endpoint.releases_url(*prereleases)?;
-        let response = fetch::get(&*self.transport, endpoint, Purpose::Api, url)?;
+        let response = fetch::get(&*self.transport, endpoint, Purpose::Api, url, deadline)?;
         if response.status == 404 {
             // Nothing has been published yet.
             return Ok(Check::UpToDate);
         }
         let response = fetch::expect_ok(response, Purpose::Api, SystemTime::now())?;
-        let json = fetch::read_all(response, MAX_JSON)?;
+        let json = fetch::read_all(response, MAX_JSON, deadline)?;
         let release = if *prereleases {
             release::from_list(&json, endpoint, current)?
         } else {
@@ -82,9 +91,9 @@ impl Updater {
         Ok(release.map_or(Check::UpToDate, Check::Available))
     }
 
-    /// Downloads a release next to the program and verifies it. The program
-    /// itself stays as it is until [`Staged::install`]. After an error, or
-    /// when cancelled, nothing is left behind.
+    /// Downloads a release next to the program and verifies its digest and its
+    /// version. The program itself stays as it is until [`Staged::install`].
+    /// After an error, or when cancelled, nothing is left behind.
     pub fn download(
         &self,
         release: &Release,
@@ -101,11 +110,12 @@ impl Updater {
             &self.config.endpoint,
             Purpose::Download,
             release.url.clone(),
+            Deadline::NEVER,
         )?;
         let response = fetch::expect_ok(response, Purpose::Download, SystemTime::now())?;
         let mut part = workspace.create_part()?;
         fetch::receive(response, release.size(), &mut part, cancel, progress)?;
-        workspace.stage(part, release.size(), &release.digest)
+        workspace.stage(part, release.size(), &release.digest, release.version())
     }
 }
 

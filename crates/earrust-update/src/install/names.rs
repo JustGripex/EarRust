@@ -6,7 +6,15 @@ use std::path::{self, Component, Path, PathBuf, Prefix};
 use std::{fs, io};
 
 const BACKUPS: [&str; 9] = [
-    ".old", ".old2", ".old3", ".old4", ".old5", ".old6", ".old7", ".old8", ".old9",
+    ".update-old",
+    ".update-old2",
+    ".update-old3",
+    ".update-old4",
+    ".update-old5",
+    ".update-old6",
+    ".update-old7",
+    ".update-old8",
+    ".update-old9",
 ];
 
 /// Paths up to this length stay below `MAX_PATH` with every suffix we use.
@@ -33,18 +41,36 @@ impl Names {
         let started_as = path::absolute(exe)?;
         let exe = real_path(&started_as)?;
         if !is_file(&exe) {
-            return Err(io::Error::new(
-                io::ErrorKind::InvalidInput,
-                "the program is not a regular file",
-            ));
+            return Err(invalid("the program is not a regular file"));
         }
-        Ok(Self {
-            part: suffixed(&exe, ".part"),
-            new: suffixed(&exe, ".new"),
+        Ok(Self::new(started_as, exe))
+    }
+
+    /// The names for a program that may be missing, found by one of its
+    /// backups. Fails when the backup is not one of `exe`.
+    pub fn by_backup(exe: &Path, backup: &Path) -> io::Result<Self> {
+        let started_as = path::absolute(exe)?;
+        let backup = real_path(&path::absolute(backup)?)?;
+        let program = BACKUPS
+            .iter()
+            .find_map(|suffix| without_suffix(&backup, suffix))
+            .ok_or_else(|| invalid("this is not the name of a backup"))?;
+        // Either both are there and the same, or both are missing. More cannot
+        // be asked of a missing one: `exe` may be a link or a short name.
+        if real_path(&started_as).ok() != real_path(&program).ok() {
+            return Err(invalid("this is the backup of another program"));
+        }
+        Ok(Self::new(started_as, program))
+    }
+
+    fn new(started_as: PathBuf, exe: PathBuf) -> Self {
+        Self {
+            part: suffixed(&exe, ".update-part"),
+            new: suffixed(&exe, ".update-new"),
             lock: suffixed(&exe, ".update-lock"),
             started_as,
             exe,
-        })
+        }
     }
 
     /// Where previous versions are kept, in the order they are tried.
@@ -78,8 +104,18 @@ pub(super) fn is_file(path: &Path) -> bool {
     fs::symlink_metadata(path).is_ok_and(|metadata| metadata.is_file())
 }
 
-fn is_free(path: &Path) -> bool {
+/// Whether there is certainly nothing at `path`.
+pub(super) fn is_free(path: &Path) -> bool {
     fs::symlink_metadata(path).is_err_and(|error| error.kind() == io::ErrorKind::NotFound)
+}
+
+fn invalid(why: &str) -> io::Error {
+    io::Error::new(io::ErrorKind::InvalidInput, why)
+}
+
+fn without_suffix(path: &Path, suffix: &str) -> Option<PathBuf> {
+    let name = path.file_name()?.to_str()?.strip_suffix(suffix)?;
+    (!name.is_empty()).then(|| path.with_file_name(name))
 }
 
 fn suffixed(path: &Path, suffix: &str) -> PathBuf {
@@ -153,14 +189,14 @@ mod tests {
             path.file_name().unwrap().to_str().unwrap().to_owned()
         };
         assert_eq!(name(&names.exe), "sağ kulak.exe");
-        assert_eq!(name(&names.part), "sağ kulak.exe.part");
-        assert_eq!(name(&names.new), "sağ kulak.exe.new");
+        assert_eq!(name(&names.part), "sağ kulak.exe.update-part");
+        assert_eq!(name(&names.new), "sağ kulak.exe.update-new");
         assert_eq!(name(&names.lock), "sağ kulak.exe.update-lock");
         let backups: Vec<_> = names.backups().map(|path| name(&path)).collect();
         assert_eq!(backups.len(), 9);
-        assert_eq!(backups[0], "sağ kulak.exe.old");
-        assert_eq!(backups[1], "sağ kulak.exe.old2");
-        assert_eq!(backups[8], "sağ kulak.exe.old9");
+        assert_eq!(backups[0], "sağ kulak.exe.update-old");
+        assert_eq!(backups[1], "sağ kulak.exe.update-old2");
+        assert_eq!(backups[8], "sağ kulak.exe.update-old9");
     }
 
     #[test]
@@ -175,12 +211,18 @@ mod tests {
         let folder = Folder::new("names-free");
         let exe = folder.file("a.exe", b"old");
         let names = Names::of(&exe).expect("names");
-        assert_eq!(names.free_backup().unwrap(), folder.path("a.exe.old"));
-        folder.file("a.exe.old", b"older");
-        fs::create_dir(folder.path("a.exe.old2")).unwrap();
-        assert_eq!(names.free_backup().unwrap(), folder.path("a.exe.old3"));
+        assert_eq!(
+            names.free_backup().unwrap(),
+            folder.path("a.exe.update-old")
+        );
+        folder.file("a.exe.update-old", b"older");
+        fs::create_dir(folder.path("a.exe.update-old2")).unwrap();
+        assert_eq!(
+            names.free_backup().unwrap(),
+            folder.path("a.exe.update-old3")
+        );
         for number in 3..=9 {
-            folder.file(&format!("a.exe.old{number}"), b"older");
+            folder.file(&format!("a.exe.update-old{number}"), b"older");
         }
         assert!(names.free_backup().is_err());
     }

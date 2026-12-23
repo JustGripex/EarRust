@@ -36,10 +36,31 @@ EarRust is licensed under AGPL-3.0-or-later. Each release links the source code 
 The tag must be `v` followed by exactly the version in `Cargo.toml`, otherwise the run stops before
 building. A version such as `0.3.0-beta.1` becomes a pre-release, which the app does not offer.
 
-If a run fails before publishing, fix the cause and use *Re-run failed jobs*. The run never touches a
-release that already exists; a draft that was left behind has to be deleted by hand first. If the
-fix needs a commit, prefer a new version over moving the tag. If only the last step, *Verify what the
-updater will find*, fails, the release is public already: withdraw it as described below.
+After the build the run also stops if
+
+- `earrust.exe` is larger than 32 MiB. Installed copies refuse more than 64 MiB; the lower limit
+  leaves room to react.
+- the `ProductVersion` in `earrust.exe` is not exactly the version of the tag. Installed copies
+  would refuse the file.
+- `earrust.exe` needs the Visual C++ runtime, which not every Windows has.
+- `earrust.exe` could load DLLs from the folder it was downloaded to: it lacks the load flag `0800`,
+  or one of the DLLs listed as `DELAYED` in [`build.rs`](../crates/earrust-app/build.rs) is not
+  delay-loaded. The step in the workflow repeats that list.
+
+The run marks the release as the latest only if it is stable and no published stable release has a
+higher version. Installed copies only see the latest release. So a `0.1.5` published after `0.2.0`
+is public, but no copy is offered it, and `0.2.0` stays the latest. The last step checks that GitHub
+agrees.
+
+If a run fails before publishing, fix the cause and use *Re-run failed jobs*. The run never touches
+a release that already exists; a draft that was left behind has to be deleted by hand first. If the
+fix needs a commit, prefer a new version over moving the tag. Only one run publishes at a time and
+one more can wait; if you push several tags at once, GitHub may cancel the job *publish* of the
+others. Use *Re-run failed jobs* for those too. If only the last step, *Verify what the updater will
+find*, fails, the release is public already. If the message says that installed copies refuse the
+download, the release itself is fine: see
+[When no copy updates any more](#when-no-copy-updates-any-more). Otherwise withdraw it as described
+below.
 
 ## How the updater finds and verifies a release
 
@@ -49,21 +70,69 @@ updater will find*, fails, the release is public already: withdraw it as describ
 2. `tag_name` must be a higher version than the running one.
 3. The asset named `earrust.exe` is downloaded over HTTPS, following redirects to GitHub's own
    download hosts only.
-4. Its size and SHA-256 must equal the `size` and `digest` that the API reports. GitHub computes the
-   digest when the file is uploaded. `earrust.exe.sha256` is for people who download by hand; the
-   updater ignores it.
-5. The new file takes the old one's place and is started with `--after-update <pid>`. If it does not
-   start, the old version is put back.
+4. The file may have at most 64 MiB. Its size and SHA-256 must equal the `size` and `digest` that
+   the API reports. GitHub computes the digest when the file is uploaded. `earrust.exe.sha256` is
+   for people who download by hand; the updater ignores it.
+5. The `ProductVersion` in the file must be the version of the release. It is read without running
+   the file.
+6. If the program on disk already has this version or a higher one, because another copy has updated
+   it, nothing is installed.
+7. The new file takes the old one's place and is started with `--after-update <pid>`, the process ID
+   of the old version. The old file is kept as `earrust.exe.update-old`.
+8. The old version waits up to 60 seconds for the new one to report in. If it does, the old version
+   ends. If the new one ends or stays silent, the old version makes sure that it is gone, puts the
+   old file back and keeps running.
+
+## When a new version counts as started
+
+Running is not enough. A new version has to report in, and it does so only when it is up: the app
+has started without an error and its event loop has kept running for one second. An error or a panic
+before that ends it with a failure exit code and without a report.
+
+The old version decides, and the first of these that is true counts:
+
+1. The user has quit the old version: the new one is ended and the old file put back. Just after a
+   success the new one is ended too, but stays installed.
+2. The new process has ended: a failed start, whatever the exit code, 0 included, and even if it has
+   reported in. The one exception is exit code 1223, see below.
+3. It has reported in: a success. The old version looks once more, a moment later, whether it is
+   still alive.
+4. The 60 seconds are over: a failed start.
+
+Exit code 1223 means that *the user* has quit the new version while the old one was still running.
+Whoever could operate it has a version that works, so it stays installed and the old version ends.
+
+The order in the new process: it finds the old one by its process ID, opens the single-instance
+mutex next to it, starts the app and reports in. Then it waits for the old process to end, removes
+the old file and reads the settings again.
+
+Until the old process has ended there are two tray icons, for a second or two. A version that was
+started without `--after-update` also removes old files only once it is up: until then they may be
+all there is.
 
 ## What must never change
 
-Installed copies contain the rules above and cannot be told about new ones. Breaking any of these
-leaves them on their version for ever:
+Installed copies contain the rules in this guide and cannot be told about new ones. Break one of
+these, and they stay on their version for ever or lose what the user has set. Look for what you want
+to change:
+
+- [the release, the workflow or the repository](#the-release)
+- [requests to GitHub](#requests-to-github)
+- [command line, manifest or how the program starts](#how-a-new-version-is-started)
+- [start-up, quitting or exit codes](#what-a-new-version-has-to-do)
+- [files next to the program](#files-next-to-the-program)
+- [settings](#settings)
+- [the single instance or the tray window](#other-copies-that-are-running)
+- [waiting times](#waiting-times)
+
+### The release
 
 - **The asset name** `earrust.exe`, one self-contained file.
+- **The size limit**: `earrust.exe` never has more than 64 MiB. A higher limit in a new version does
+  not help the copies that are already installed.
 - **The tag format** `v1.2.3`.
-- **`--after-update <pid>`**: every future version has to accept it and call `await_predecessor`
-  early. An old version is what starts the new one, and it rolls back a program that exits at once.
+- **The `ProductVersion` string** in the version resource of `earrust.exe`: exactly the version in
+  `Cargo.toml`, such as `1.2.3`, not `1.2.3.0`.
 - **The repository being public.** For a private one GitHub answers "not found", which old copies
   take for "up to date".
 - **The repository's name and owner.** After a rename GitHub redirects the API and the updater
@@ -71,21 +140,182 @@ leaves them on their version for ever:
   Never rename the account: that frees its old name, and whoever registers it could ship updates to
   every old copy.
 
+### Requests to GitHub
+
+These are GitHub's to change, not ours. What to do when that happens is in
+[When no copy updates any more](#when-no-copy-updates-any-more).
+
+- **The request**: `releases/latest` on `api.github.com`, with the header
+  `Accept: application/vnd.github+json`. The answer has to be 200, or 404 for "no release yet", and
+  at most 4 MiB.
+- **No `X-GitHub-Api-Version`**, on purpose. GitHub answers "410 Gone" to a request that names a
+  version that has ended, and `2022-11-28` ends on 10 March 2028. Without the header the oldest
+  version that is still supported answers.
+- **The fields**: `tag_name`, `draft`, `prerelease` and `assets`; of an asset `name`, `size`,
+  `state` (`uploaded`), `digest` (`sha256:` and 64 digits) and `browser_download_url`. All of them
+  have to be there. `html_url` is used for the link to the release and may be missing.
+- **The hosts** a download may come from: `github.com`, `release-assets.githubusercontent.com` and
+  `objects.githubusercontent.com`. HTTPS only, at most five redirects, and each has to lead to one
+  of these. The API may only redirect to itself.
+
+### How a new version is started
+
+By an old version, with `CreateProcess`:
+
+- **The path** is the one the old version was started with. The working directory is the folder of
+  the program.
+- **The command line** is `--after-update <pid>` and nothing else. Only development runs, such as
+  `--demo`, pass on their other flags.
+- **No console window, no inherited handles.** The user, the rights and the environment are those of
+  the old version.
+- **The manifest** stays `asInvoker`. `CreateProcess` cannot ask for administrator rights, so a
+  version that wants them does not start at all.
+
+### What a new version has to do
+
+- **Accept `--after-update <pid>`.** With it the command line never is an error: a flag that this
+  version does not know or cannot use is reported on stderr and ignored. A development run stays
+  one: `--demo`, `--demo-empty`, `--read-only` and `--config` still count when another flag is
+  ignored.
+- **Share the mutex** `Local\EarRust.SingleInstance`: open it while the old version still holds it,
+  and keep it. With `--after-update` an existing mutex does not mean that another copy is running.
+- **Report in**, within 60 seconds and only when it is up: set the event
+  `Local\EarRust.Update.<pid>`, which the old version has created.
+- **Stay the same process** until the old one has ended. The old version watches the process it has
+  started and no other. A launcher that starts the real program and ends, or a version that restarts
+  itself, is a failed start.
+- **End with exit code 1223** if the user quits it while the old version is still running, before or
+  after the report. Every other code means that it did not start.
+
+### Files next to the program
+
+- **The names**: `earrust.exe.update-part` (a download), `.update-new` (verified), `.update-old` and
+  `.update-old2` to `.update-old9` (previous versions), `.update-lock`. A new version removes what
+  the old one left, and under other names it would stay there for ever. The clean-up touches nothing
+  else; a file such as `earrust.exe.old` belongs to the user.
+- **Hands off until the old process has ended.** Until then it may have to put its file back.
+- **The lock** is not the file `.update-lock` but having it open without sharing it. Whoever changes
+  one of the other files has to hold it. Windows releases it when the process ends, and a file that
+  was left behind means nothing. The old version holds it from the download until the new one has
+  reported in.
+
+### Settings
+
+Two versions use the same files during an update, and the old one goes on with them after a failed
+start. So a new version may add to them, but what is there keeps its meaning.
+
+- **`%APPDATA%\EarRust\settings.ini`**: lines of `key = value` in UTF-8. The keys are `animations`
+  and `check_updates` (`on` or `off`) and `language` (`system`, `en` or `tr`). A value that an old
+  version does not know is the default for it.
+- **Unknown lines are kept.** A version that saves a change leaves keys and comments that it does
+  not know as they are.
+- **At most 64 KiB.** Old versions neither read nor write a larger `settings.ini`.
+- **`%APPDATA%\EarRust\settings.ini.last-check`**: when a server was last asked for updates, in
+  whole seconds since 1970, and nothing else. An old version ignores anything it cannot read as
+  that.
+
+### Other copies that are running
+
+- **The mutex** `Local\EarRust.SingleInstance` says that EarRust is running in this Windows session.
+- **The window class** `EarRust.Tray` and the message `WM_APP + 2`, both parameters 0. A copy that
+  finds the mutex sends it to the first window of this class, which then shows the flyout. The copy
+  that is running can be older or newer than the one that was started.
+
+### Waiting times
+
+Old copies have these built in:
+
+- **60 seconds** for a new version to report in, counted from when Windows has started the process.
+  Time that the computer sleeps does not count.
+- **120 seconds** at most for quitting during a restart. The tray icon goes at once; the process
+  stays until the new version is gone and the files are in order. Until then it ignores other
+  starts.
+- **3 seconds** for a new version to be gone after it was ended, then **about 2 seconds** of trying
+  to put the old file back in one step. After that the new file is moved aside first. Do not leave
+  helpers behind that run from `earrust.exe`: they keep the file in use.
+
+The other direction has no limit: a new version waits for the old process as long as it takes.
+
+## When no copy updates any more
+
+If copies stay on their version although a higher one is published, first open
+<https://api.github.com/repos/JustGripex/EarRust/releases/latest>. It has to show the new version,
+otherwise see [Withdrawing a bad release](#withdrawing-a-bad-release) for how to mark the latest
+one. Then compare what GitHub does today with [Requests to GitHub](#requests-to-github):
+
+- **Downloads come from a new host.** This command shows where GitHub sends a download:
+
+  ```powershell
+  curl.exe -sIL https://github.com/JustGripex/EarRust/releases/latest/download/earrust.exe |
+    Select-String '^Location:'
+  ```
+
+  If a `Location` leads to a host that is not in the list, old copies still find the new version,
+  but the download fails and the app says that something is wrong with the release.
+- **GitHub has changed the answer.** From 10 March 2028 at the latest, requests without a version
+  get the next one, `2026-03-10`. If a field from [the list](#requests-to-github) is missing or
+  means something else there, old copies find nothing any more, and the automatic check does not say
+  so. This command asks for that version, so that the fields can be compared before then:
+
+  ```powershell
+  curl.exe -si -H "X-GitHub-Api-Version: 2026-03-10" `
+    https://api.github.com/repos/JustGripex/EarRust/releases/latest
+  ```
+
+  First look at the header `x-github-api-version-selected` in the answer. Only if it says
+  `2026-03-10` does the comparison mean anything. As of December 2026 GitHub answers this request,
+  without an account, with `2022-11-28`, whatever version it asks for.
+
+Neither can be repaired for the copies that are installed: they only accept what they know. Publish
+a version that knows the new host or the new answer, and ask users to download it once by hand from
+the release page. The app has a link to that page next to *Try again*, after a download or a check
+by hand has failed. Prepare for a change as soon as GitHub announces it: every copy that has updated
+before is safe. The last step of the release run fails when a download comes from a new host.
+
 ## Withdrawing a bad release
 
 Copies never go back to a lower version, so a withdrawn release stays wherever it was installed.
 
-1. Stop it from spreading: edit the release and tick *Set as a pre-release*. `releases/latest` then
-   answers with the one before. This also works for immutable releases.
+1. Stop it from spreading: edit the release and tick *Set as a pre-release*. This also works for
+   immutable releases. Then open
+   <https://api.github.com/repos/JustGripex/EarRust/releases/latest>. If it does not answer with the
+   release you want, edit that one and tick *Set as the latest release*.
 2. Publish a fixed version with a **higher** number, even if it is only the old code again.
 
 Do not delete the release and reuse its number: copies that already have it would never notice, and
 with immutable releases GitHub refuses to use the tag again.
 
+## Recovering by hand
+
+For users whose EarRust does not start after an update. Three cases need this:
+
+- The computer stopped in the middle of the update and `earrust.exe` is missing. On a FAT or exFAT
+  drive, such as a USB stick, that can happen with every update. On other drives the file is missing
+  only when it cannot be exchanged in one step, for example while a failed update is undone, and
+  then only for a moment.
+- The new version did not start and the old file could not be put back. EarRust says so and offers
+  to try again; this is the way if that does not help.
+- The restart was interrupted before the new version had reported in: by a power cut, by signing out
+  or because somebody ended the old process. The new version is in place then, but nobody watches it
+  any more. If it starts, all is well and it cleans up by itself. If it does not, nothing puts the
+  old version back.
+
+The previous version is complete, in the same folder, as `earrust.exe.update-old`. If that file is
+not there, download EarRust again instead.
+
+1. Quit EarRust if it is running.
+2. If there is an `earrust.exe`, delete it.
+3. Rename `earrust.exe.update-old` to `earrust.exe` and start it.
+
+If there are also files such as `earrust.exe.update-old2`, take the one with the highest version:
+**Properties > Details > Product version**.
+
 ## What the checks do and do not cover
 
 They cover damaged or incomplete downloads, a tampered connection, redirects to foreign servers,
-older versions offered as updates, and a new version that does not start.
+older versions offered as updates, a file that is not the version it is offered as, and a new
+version that does not come up within 60 seconds, as long as the old one is there to watch it. They
+do not notice a fault that only shows later.
 
 They do **not** cover a taken-over GitHub account, repository or workflow. The digest comes from the
 same place as the file, and nothing is signed with a key kept elsewhere. Protect the account with a

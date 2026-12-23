@@ -19,6 +19,12 @@ pub enum Error {
     NoDigest,
     #[error("the downloaded file does not match its published digest")]
     DigestMismatch,
+    /// The digest is right, but the file is not the version it is offered as.
+    #[error("the downloaded program is not the announced version")]
+    WrongVersion,
+    /// Another copy of the program was faster.
+    #[error("this version or a newer one is already installed")]
+    Superseded,
     #[error("cancelled")]
     Cancelled,
     #[error("the program folder is not writable")]
@@ -29,7 +35,7 @@ pub enum Error {
     Io(#[from] io::Error),
     /// Has a `raw_os_error` when Windows refused to start the new version, for
     /// example because of a virus scanner, and none when it started but ended
-    /// too early.
+    /// too early or never reported in.
     #[error("the new version did not start ({0}); the old one was put back")]
     StartFailed(#[source] io::Error),
     #[error("the old version could not be put back; it is at {}", backup.display())]

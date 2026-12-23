@@ -10,7 +10,8 @@ use crate::url::Url;
 use crate::version::{is_newer, parse_tag};
 use crate::{Error, Result};
 
-const MAX_SIZE: u64 = 64 * 1024 * 1024;
+/// More than any version of this program will ever need.
+pub(crate) const MAX_SIZE: u64 = 64 * 1024 * 1024;
 
 /// A newer version that can be downloaded and verified.
 #[derive(Clone, Debug, PartialEq)]

@@ -10,10 +10,11 @@ use std::time::{Duration, Instant};
 use std::{env, fs};
 
 use earrust_update::{
-    Cancel, Check, Config, Endpoint, Error, HANDOVER_FLAG, Progress, Release, Result, Staged,
-    Updater, Version, await_predecessor, can_install, clean_up,
+    Cancel, Check, Config, Endpoint, Error, HANDOVER_FLAG, Predecessor, Progress, Release, Result,
+    Staged, Updater, Version, can_install, clean_up, embedded_version,
 };
 use support::folder::{TempFolder, list};
+use support::program::{stamped, unusable};
 use support::{Fault, Published, ReleaseServer};
 
 const OLD: &[u8] = b"the old version";
@@ -82,18 +83,20 @@ fn successor() {
     let Some(flag) = args.iter().position(|arg| arg == HANDOVER_FLAG) else {
         return;
     };
-    // The test process that started this one does not end now, so do not wait.
-    await_predecessor(args[flag + 1].parse().unwrap(), Duration::ZERO);
     let exe = env::current_exe().unwrap();
-    clean_up(&exe);
     fs::write(exe.with_file_name("report"), args[flag + 1].as_bytes()).unwrap();
+    let predecessor = Predecessor::find(args[flag + 1].parse().unwrap()).unwrap();
+    assert!(predecessor.report_in());
+    // The test process that started this one does not end now, but ends this.
+    thread::sleep(PATIENCE);
 }
 
 #[test]
 fn a_release_is_found_downloaded_installed_and_started() {
-    // This test program, with something after its end that Windows ignores.
     let own = fs::read(env::current_exe().unwrap()).unwrap();
-    let new = [&own[..], b"version 2.0.0"].concat();
+    let scratch = TempFolder::new("stamp").unwrap();
+    let scratch = scratch.path().join("program.exe");
+    let new = stamped(&own, &Version::new(2, 0, 0), &scratch).unwrap();
     let scene = Scene::new("flow", new.clone(), "2.0.0", Fault::None);
     assert!(can_install(&scene.exe));
 
@@ -114,13 +117,14 @@ fn a_release_is_found_downloaded_installed_and_started() {
     assert_eq!(seen.last(), Some(&(release.size(), release.size())));
 
     let args = ["--exact", "successor", "--"].map(Into::into);
-    staged.install().unwrap().relaunch(&args).unwrap();
+    let successor = staged
+        .install()
+        .unwrap()
+        .relaunch(&args, &Cancel::default())
+        .unwrap();
+    assert!(successor.end());
+    clean_up(&scene.exe);
     let report = scene.folder.path().join("report");
-    let deadline = Instant::now() + PATIENCE;
-    while !fs::read_to_string(&report).is_ok_and(|text| !text.is_empty()) {
-        assert!(Instant::now() < deadline, "the new version did not report");
-        thread::sleep(Duration::from_millis(20));
-    }
     assert_eq!(
         fs::read_to_string(&report).unwrap(),
         std::process::id().to_string()
@@ -149,6 +153,29 @@ fn bad_downloads_are_refused() {
             .any(|path| path.starts_with("/release-assets"));
         assert_eq!(reached, fault != Fault::ForeignRedirect);
     }
+}
+
+#[test]
+fn a_program_that_is_not_the_announced_version_is_refused() {
+    let another = Scene::new("wrong", unusable("2.0.0"), "2.0.0", Fault::WrongVersion);
+    let none = Scene::new("versionless", vec![7; 300_000], "2.0.0", Fault::None);
+    for scene in [another, none] {
+        let result = scene.download();
+        assert!(matches!(result, Err(Error::WrongVersion)), "{result:?}");
+        scene.assert_untouched();
+    }
+}
+
+#[test]
+fn a_newer_program_that_came_first_is_not_replaced() {
+    let scene = Scene::new("superseded", unusable("2.0.0"), "2.0.0", Fault::None);
+    let staged = scene.download().unwrap();
+    fs::write(&scene.exe, unusable("2.1.0")).unwrap();
+    let result = staged.install();
+    assert!(matches!(result, Err(Error::Superseded)), "{result:?}");
+    let on_disk = embedded_version(&scene.exe);
+    assert_eq!(on_disk, Some(Version::new(2, 1, 0)));
+    assert_eq!(list(scene.folder.path()).unwrap(), ["sağ kulak.exe"]);
 }
 
 #[test]

@@ -1,7 +1,7 @@
 //! Requests with every hop checked, and bodies with every byte counted.
 
 use std::io::{self, Read, Write};
-use std::time::SystemTime;
+use std::time::{Duration, Instant, SystemTime};
 
 use crate::endpoint::{Endpoint, Purpose, malformed};
 use crate::rate_limit;
@@ -13,6 +13,26 @@ use crate::{Cancel, Error, Result};
 const MAX_REDIRECTS: usize = 5;
 const CHUNK: usize = 64 * 1024;
 
+/// When to give up, however lively the server is. Looked at between the steps
+/// that can take long.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct Deadline(Option<Instant>);
+
+impl Deadline {
+    pub(crate) const NEVER: Self = Self(None);
+
+    pub(crate) fn after(patience: Duration) -> Self {
+        Self(Instant::now().checked_add(patience))
+    }
+
+    fn check(self) -> Result<()> {
+        if self.0.is_some_and(|end| Instant::now() >= end) {
+            return Err(Error::Network("the server took too long".into()));
+        }
+        Ok(())
+    }
+}
+
 /// Asks for `url` and follows redirects, each only after a look at where it
 /// leads. The answer can have any status that is not a redirect.
 pub(crate) fn get(
@@ -20,8 +40,10 @@ pub(crate) fn get(
     endpoint: &Endpoint,
     purpose: Purpose,
     mut url: Url,
+    deadline: Deadline,
 ) -> Result<Response> {
     for _ in 0..=MAX_REDIRECTS {
+        deadline.check()?;
         endpoint.check(purpose, &url)?;
         let response = transport.get(&Request::new(url.clone(), headers(purpose)))?;
         if !matches!(response.status, 301 | 302 | 303 | 307 | 308) {
@@ -41,7 +63,8 @@ fn headers(purpose: Purpose) -> Headers {
     match purpose {
         Purpose::Api => {
             headers.push("Accept", "application/vnd.github+json");
-            headers.push("X-GitHub-Api-Version", "2022-11-28");
+            // No X-GitHub-Api-Version: a version that has ended is answered with
+            // 410, so naming one would end updates for every copy on that day.
         }
         Purpose::Download => headers.push("Accept", "application/octet-stream"),
     }
@@ -56,22 +79,28 @@ pub(crate) fn expect_ok(response: Response, purpose: Purpose, now: SystemTime) -
         (403, Purpose::Api) | (429, _) => Err(Error::RateLimited {
             retry_after: rate_limit::retry_after(&response.headers, now),
         }),
+        // Not from the server at all.
+        (407, _) => Err(Error::Network("the proxy asks for a sign-in".into())),
         (status, _) => Err(Error::BadResponse(format!("HTTP status {status}"))),
     }
 }
 
 /// The whole body, as long as it is not larger than `limit` bytes.
-pub(crate) fn read_all(response: Response, limit: u64) -> Result<Vec<u8>> {
+pub(crate) fn read_all(mut response: Response, limit: u64, deadline: Deadline) -> Result<Vec<u8>> {
     let mut bytes = Vec::new();
-    response
-        .body
-        .take(limit + 1)
-        .read_to_end(&mut bytes)
-        .map_err(lost)?;
-    if bytes.len() as u64 > limit {
-        return Err(Error::TooLarge);
+    let mut buffer = vec![0; CHUNK];
+    loop {
+        deadline.check()?;
+        match response.body.read(&mut buffer) {
+            Ok(0) => return Ok(bytes),
+            Ok(count) => bytes.extend_from_slice(&buffer[..count]),
+            Err(error) if error.kind() == io::ErrorKind::Interrupted => {}
+            Err(error) => return Err(lost(error)),
+        }
+        if bytes.len() as u64 > limit {
+            return Err(Error::TooLarge);
+        }
     }
-    Ok(bytes)
 }
 
 /// Copies a body of exactly `size` bytes to `target`.
@@ -130,7 +159,13 @@ mod tests {
 
     fn download(fake: &Fake) -> Result<Response> {
         let url = Url::parse(START).expect("url");
-        get(fake, &Endpoint::github(), Purpose::Download, url)
+        get(
+            fake,
+            &Endpoint::github(),
+            Purpose::Download,
+            url,
+            Deadline::NEVER,
+        )
     }
 
     fn hosts(fake: &Fake) -> Vec<String> {
@@ -148,7 +183,10 @@ mod tests {
             .on(START, 302, &[("location", ASSET)], "")
             .on(ASSET, 200, &[], "data");
         let response = download(&fake).expect("allowed");
-        assert_eq!(read_all(response, 10).expect("body"), b"data");
+        assert_eq!(
+            read_all(response, 10, Deadline::NEVER).expect("body"),
+            b"data"
+        );
         let requests = fake.requests();
         assert_eq!(requests.len(), 2);
         for request in requests {
@@ -219,7 +257,15 @@ mod tests {
         let endpoint = Endpoint::github();
         let start = endpoint.releases_url(false).expect("url");
         let moved = "https://api.github.com/repositories/1/releases/latest";
-        let ask = |fake: &Fake| get(fake, &endpoint, Purpose::Api, start.clone());
+        let ask = |fake: &Fake| {
+            get(
+                fake,
+                &endpoint,
+                Purpose::Api,
+                start.clone(),
+                Deadline::NEVER,
+            )
+        };
 
         let fake = Fake::default()
             .on(&start.to_string(), 301, &[("Location", moved)], "")
@@ -227,13 +273,8 @@ mod tests {
         assert_eq!(ask(&fake).expect("allowed").status, 200);
         let request = &fake.requests()[1];
         let headers: Vec<_> = request.headers().iter().collect();
-        assert_eq!(
-            headers,
-            [
-                ("Accept", "application/vnd.github+json"),
-                ("X-GitHub-Api-Version", "2022-11-28")
-            ]
-        );
+        assert_eq!(headers, [("Accept", "application/vnd.github+json")]);
+        assert_eq!(request.headers().get("X-GitHub-Api-Version"), None);
 
         let away = [("Location", "https://github.com/a")];
         assert!(untrusted(ask(&Fake::default().on(
@@ -261,7 +302,8 @@ mod tests {
         for purpose in [Purpose::Api, Purpose::Download] {
             assert!(judge(200, purpose).is_ok());
             assert!(limited(judge(429, purpose)));
-            for status in [204, 206, 304, 400, 404, 500, 503] {
+            assert!(matches!(judge(407, purpose), Err(Error::Network(_))));
+            for status in [204, 206, 304, 400, 404, 410, 500, 503] {
                 assert!(matches!(judge(status, purpose), Err(Error::BadResponse(_))));
             }
         }
@@ -270,6 +312,50 @@ mod tests {
             judge(403, Purpose::Download),
             Err(Error::BadResponse(_))
         ));
+    }
+
+    #[test]
+    fn a_deadline_is_looked_at_before_each_request() {
+        /// Every answer takes a while and leads to the next one.
+        struct Slow(AtomicUsize);
+        impl Transport for Slow {
+            fn get(&self, _: &Request) -> Result<Response> {
+                self.0.fetch_add(1, Ordering::Relaxed);
+                std::thread::sleep(Duration::from_millis(60));
+                let mut headers = Headers::default();
+                headers.push("Location", START);
+                Ok(Response {
+                    status: 302,
+                    headers,
+                    body: Box::new(io::empty()),
+                })
+            }
+        }
+        let slow = Slow(AtomicUsize::new(0));
+        let url = Url::parse(START).expect("url");
+        let deadline = Deadline::after(Duration::from_millis(100));
+        let endpoint = Endpoint::github();
+        let result = get(&slow, &endpoint, Purpose::Download, url, deadline);
+        // Without the deadline it would be "too many redirects".
+        assert!(matches!(result, Err(Error::Network(_))));
+        assert!(slow.0.load(Ordering::Relaxed) <= 2);
+    }
+
+    #[test]
+    fn a_deadline_ends_a_body_that_trickles() {
+        struct Trickle;
+        impl Read for Trickle {
+            fn read(&mut self, buffer: &mut [u8]) -> io::Result<usize> {
+                std::thread::sleep(Duration::from_millis(5));
+                buffer[0] = b' ';
+                Ok(1)
+            }
+        }
+        let start = Instant::now();
+        let deadline = Deadline::after(Duration::from_millis(50));
+        let result = read_all(body(None, Trickle), u64::MAX, deadline);
+        assert!(matches!(result, Err(Error::Network(_))));
+        assert!(start.elapsed() < Duration::from_secs(5));
     }
 
     /// A body in small pieces that counts how often it is read.
@@ -335,11 +421,11 @@ mod tests {
         assert!(matches!(result, Err(Error::TooLarge)));
         assert!(target.len() <= 100_000);
         assert!(matches!(
-            read_all(body(None, io::repeat(0)), 1000),
+            read_all(body(None, io::repeat(0)), 1000, Deadline::NEVER),
             Err(Error::TooLarge)
         ));
         assert_eq!(
-            read_all(body(None, &b"data"[..]), 4).expect("fits"),
+            read_all(body(None, &b"data"[..]), 4, Deadline::NEVER).expect("fits"),
             b"data"
         );
     }

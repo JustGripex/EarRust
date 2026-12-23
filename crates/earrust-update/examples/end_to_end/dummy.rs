@@ -7,7 +7,8 @@ use std::time::{Duration, Instant};
 use std::{fs, thread};
 
 use earrust_update::{
-    Cancel, Check, Config, Endpoint, HANDOVER_FLAG, Updater, Version, await_predecessor, clean_up,
+    Cancel, Check, Config, Endpoint, HANDOVER_FLAG, Predecessor, QUIT_BY_USER, Updater, Version,
+    clean_up, embedded_version,
 };
 use serde_json::json;
 
@@ -18,25 +19,11 @@ pub const ROLE: &str = "dummy";
 /// How long the old version stays after starting the new one, to show that the
 /// new one waits.
 pub const LINGER: Duration = Duration::from_millis(500);
+/// In this version the user quits before the old one has ended.
+pub const IS_QUIT: Version = Version::new(4, 0, 0);
+/// This version crashes right after it has reported in.
+pub const CRASHES: Version = Version::new(5, 0, 0);
 const LIFETIME: Duration = Duration::from_secs(40);
-
-/// Comes before the version at the very end of the file, where Windows does
-/// not look. A program without it is version 1.0.0.
-const MARKER: &[u8] = b"\nearrust-dummy-version=";
-const LONGEST_TRAILER: usize = 64;
-
-pub fn as_version(program: &[u8], version: &Version) -> Vec<u8> {
-    [program, MARKER, version.to_string().as_bytes()].concat()
-}
-
-fn version_of(program: &[u8]) -> Result<Version, Box<dyn Error>> {
-    let tail = &program[program.len().saturating_sub(LONGEST_TRAILER)..];
-    let marker = tail.windows(MARKER.len()).position(|part| part == MARKER);
-    Ok(match marker {
-        Some(at) => Version::parse(std::str::from_utf8(&tail[at + MARKER.len()..])?)?,
-        None => Version::new(1, 0, 0),
-    })
-}
 
 pub fn run(args: &[String]) -> Result<(), Box<dyn Error>> {
     crate::exit_after(LIFETIME);
@@ -44,14 +31,24 @@ pub fn run(args: &[String]) -> Result<(), Box<dyn Error>> {
         return Err("a dummy needs a server and a report folder".into());
     };
     let exe = std::env::current_exe()?;
-    let version = version_of(&fs::read(&exe)?)?;
+    let version = embedded_version(&exe).ok_or("a dummy needs a version")?;
 
     let mut waited = Duration::ZERO;
     if let [flag, pid] = rest
         && flag == HANDOVER_FLAG
     {
         let start = Instant::now();
-        await_predecessor(pid.parse()?, Duration::from_secs(10));
+        let predecessor = Predecessor::find(pid.parse()?).ok_or("nobody waits for this dummy")?;
+        if version == IS_QUIT {
+            println!("  [{version}] the user quits it before it has reported in");
+            std::process::exit(QUIT_BY_USER);
+        }
+        predecessor.report_in();
+        if version == CRASHES {
+            println!("  [{version}] reports in and crashes");
+            std::process::exit(7);
+        }
+        predecessor.wait();
         waited = start.elapsed();
     }
     clean_up(&exe);
@@ -116,7 +113,7 @@ fn update(
         folder.join(", ")
     );
     installed
-        .relaunch(relaunch)
+        .relaunch(relaunch, &Cancel::default())
         .inspect_err(|error| println!("{me} stays: {error}"))?;
     println!("{me} started the new version and ends in {LINGER:?}");
     thread::sleep(LINGER);

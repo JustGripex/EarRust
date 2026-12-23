@@ -6,11 +6,13 @@ use std::process::{Command, Stdio};
 use std::time::{Duration, Instant};
 use std::{fs, io, thread};
 
+use earrust_update::Version;
 use serde_json::Value;
 
 use crate::dummy;
 use crate::support::ReleaseServer;
 use crate::support::folder::{TempFolder, list};
+use crate::support::program::stamped;
 
 pub const DUMMY: &str = "earrust-dummy.exe";
 const PATIENCE: Duration = Duration::from_secs(30);
@@ -23,7 +25,7 @@ pub struct Setup {
     pub folder: PathBuf,
     pub exe: PathBuf,
     reports: PathBuf,
-    /// The bytes of version 1.0.0: this program itself.
+    /// The bytes of version 1.0.0: this program itself, with that version.
     pub original: Vec<u8>,
 }
 
@@ -34,13 +36,19 @@ impl Setup {
         let reports = temp.path().join("reports");
         fs::create_dir(&folder)?;
         fs::create_dir(&reports)?;
+        let own = fs::read(std::env::current_exe()?)?;
         Ok(Self {
             exe: folder.join(DUMMY),
             folder,
             reports,
-            original: fs::read(std::env::current_exe()?)?,
+            original: stamped(&own, &Version::new(1, 0, 0), &temp.path().join(DUMMY))?,
             temp,
         })
+    }
+
+    /// The same program as another version.
+    pub fn as_version(&self, version: &Version) -> io::Result<Vec<u8>> {
+        stamped(&self.original, version, &self.temp.path().join(DUMMY))
     }
 
     /// Puts version 1.0.0 in place and forgets earlier reports.

@@ -35,6 +35,8 @@ fn demonstrate() -> Result<bool, Box<dyn std::error::Error>> {
     scenes::update(&setup, &mut checks)?;
     scenes::refusals(&setup, &mut checks)?;
     scenes::rollback(&setup, &mut checks)?;
+    scenes::crash(&setup, &mut checks)?;
+    scenes::quit(&setup, &mut checks)?;
 
     println!("\nAfterwards");
     checks.expect("no dummy process is left", setup::no_dummy_runs());

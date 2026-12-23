@@ -22,6 +22,7 @@ use windows::Win32::Storage::FileSystem::{
 const REPLACE_POSIX_IGNORE_READONLY: u32 = 0x1 | 0x2 | 0x40;
 
 const IN_USE_ATTEMPTS: u32 = 25;
+const DENIED_ATTEMPTS: u32 = 100;
 const RETRY_PAUSE: Duration = Duration::from_millis(20);
 
 /// Everything an update changes on disk goes through here, one call per step,
@@ -124,6 +125,16 @@ fn while_in_use<T>(attempt: impl FnMut() -> io::Result<T>) -> io::Result<T> {
     })
 }
 
+/// Repeats a replacement for about two seconds as long as access is denied.
+/// Windows says so when the program to be replaced is still running, which it
+/// can be for a moment after its process has ended, and also when somebody just
+/// has it open.
+pub(super) fn while_denied<T>(attempt: impl FnMut() -> io::Result<T>) -> io::Result<T> {
+    retry(DENIED_ATTEMPTS, attempt, |error| {
+        error.kind() == io::ErrorKind::PermissionDenied
+    })
+}
+
 /// Repeats `attempt` with short pauses as long as its error `may_pass`.
 pub(super) fn retry<T>(
     attempts: u32,
@@ -172,7 +183,7 @@ fn rename_handle(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::install::testing::{Folder, NEW, OLD};
+    use crate::install::testing::{Folder, OLD, newer};
 
     #[test]
     fn both_kinds_of_rename_replace_a_file() {
@@ -186,25 +197,25 @@ mod tests {
             (FileRenameInfo, FILE_RENAME_INFO_0 { ReplaceIfExists: 1 }),
         ] {
             let folder = Folder::new("rename");
-            let from = folder.file("yeni sürüm", NEW);
+            let from = folder.file("yeni sürüm", newer());
             let to = folder.file("ç.exe", OLD);
             let file = open_for_rename(&from).expect("open");
             rename_handle(&file, &to, class, mode).expect("renamed");
             drop(file);
             assert_eq!(folder.list(), ["ç.exe"]);
-            assert_eq!(fs::read(&to).expect("readable"), NEW);
+            assert_eq!(fs::read(&to).expect("readable"), newer());
         }
     }
 
     #[test]
     fn a_read_only_file_is_replaced_in_one_step() {
         let folder = Folder::new("rename-read-only");
-        let from = folder.file("new", NEW);
+        let from = folder.file("new", newer());
         let to = folder.file("a.exe", OLD);
         let mut permissions = fs::metadata(&to).expect("metadata").permissions();
         permissions.set_readonly(true);
         fs::set_permissions(&to, permissions).expect("read-only");
         Disk.rename(&from, &to).expect("renamed");
-        assert_eq!(fs::read(&to).expect("readable"), NEW);
+        assert_eq!(fs::read(&to).expect("readable"), newer());
     }
 }

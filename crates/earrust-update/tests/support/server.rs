@@ -37,16 +37,19 @@ pub enum Fault {
     ForeignRedirect,
     /// The download takes about ten seconds.
     Slow,
+    /// The program is announced as the version after the one it is.
+    WrongVersion,
 }
 
 impl Fault {
-    pub const ALL: [(&str, Fault); 6] = [
+    pub const ALL: [(&str, Fault); 7] = [
         ("none", Fault::None),
         ("wrong-digest", Fault::WrongDigest),
         ("truncated", Fault::Truncated),
         ("rate-limited", Fault::RateLimited),
         ("foreign-redirect", Fault::ForeignRedirect),
         ("slow", Fault::Slow),
+        ("wrong-version", Fault::WrongVersion),
     ];
 
     pub fn parse(name: &str) -> Option<Self> {
@@ -176,6 +179,10 @@ fn answer(stream: &TcpStream, port: u16, state: &Mutex<State>) -> io::Result<()>
 /// The fields of GitHub's answer that matter here, and a few that do not.
 fn describe(published: &Published, fault: Fault, port: u16) -> Value {
     let Published { version, program } = published;
+    let mut version = version.clone();
+    if fault == Fault::WrongVersion {
+        version.patch += 1;
+    }
     let tag = format!("v{version}");
     let digest = match fault {
         Fault::WrongDigest => sha256::hex_digest(b"another file"),

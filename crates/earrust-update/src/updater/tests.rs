@@ -8,6 +8,7 @@ use serde_json::json;
 
 use super::*;
 use crate::digest;
+use crate::install::testing::program::unusable;
 use crate::install::testing::temp_dir;
 use crate::transport::fake::Fake;
 
@@ -15,7 +16,11 @@ const LATEST: &str = "https://api.github.com/repos/JustGripex/EarRust/releases/l
 const LIST: &str = "https://api.github.com/repos/JustGripex/EarRust/releases?per_page=30";
 const DOWNLOAD: &str = "https://github.com/JustGripex/EarRust/releases/download/v1.1.0/earrust.exe";
 const ASSET: &str = "https://release-assets.githubusercontent.com/1/2?sig=3";
-const NEW: &[u8] = b"the new program";
+
+/// What the release of version 1.1.0 consists of.
+fn newer() -> Vec<u8> {
+    unusable("1.1.0")
+}
 
 /// A folder of its own for each test, removed afterwards.
 pub(super) struct Folder(PathBuf);
@@ -73,8 +78,13 @@ fn check(fake: Fake) -> Result<Check> {
     updater(&fake, Path::new("unused.exe"), false).check()
 }
 
-/// Version 1.1.0 with the digest of [`NEW`].
+/// Version 1.1.0 with the digest of [`newer()`].
 fn answer() -> String {
+    answer_for(&newer())
+}
+
+/// Version 1.1.0 with these contents and the right digest for them.
+fn answer_for(program: &[u8]) -> String {
     json!({
         "tag_name": "v1.1.0",
         "html_url": "https://github.com/JustGripex/EarRust/releases/tag/v1.1.0",
@@ -82,9 +92,9 @@ fn answer() -> String {
         "prerelease": false,
         "assets": [{
             "name": "earrust.exe",
-            "size": NEW.len(),
+            "size": program.len(),
             "state": "uploaded",
-            "digest": digest::of_reader(&mut &NEW[..]).expect("digest").to_string(),
+            "digest": digest::of_reader(&mut &program[..]).expect("digest").to_string(),
             "browser_download_url": DOWNLOAD
         }]
     })
@@ -114,8 +124,8 @@ fn can_be_shared_between_threads() {
 #[test]
 fn finds_downloads_and_verifies() {
     let folder = Folder::new();
-    let length = NEW.len().to_string();
-    let fake = redirecting().on(ASSET, 200, &[("Content-Length", &length)], NEW);
+    let length = newer().len().to_string();
+    let fake = redirecting().on(ASSET, 200, &[("Content-Length", &length)], newer());
     let updater = updater(&fake, &folder.exe(), false);
     let Check::Available(release) = updater.check().expect("answer") else {
         panic!("an update was expected");
@@ -128,11 +138,11 @@ fn finds_downloads_and_verifies() {
             seen.push(progress);
         })
         .expect("verified");
-    let total = NEW.len() as u64;
+    let total = newer().len() as u64;
     let received = total;
     assert_eq!(seen, [Progress { received, total }]);
     let names: Vec<_> = folder.files().into_iter().map(|(name, _)| name).collect();
-    assert_eq!(names, ["dummy.exe", "dummy.exe.new"]);
+    assert_eq!(names, ["dummy.exe", "dummy.exe.update-new"]);
     drop(staged);
     assert!(folder.is_untouched());
 }
@@ -167,7 +177,13 @@ fn prereleases_come_from_the_list() {
 #[test]
 fn bad_answers() {
     let answer = |status, body: &str| check(Fake::default().on(LATEST, status, &[], body));
-    for (status, body) in [(200, "<html>"), (200, ""), (500, "{}"), (304, "")] {
+    for (status, body) in [
+        (200, "<html>"),
+        (200, ""),
+        (500, "{}"),
+        (304, ""),
+        (410, "{}"),
+    ] {
         assert!(
             matches!(answer(status, body), Err(Error::BadResponse(_))),
             "{status} {body}"
@@ -186,7 +202,7 @@ fn bad_answers() {
 
 #[test]
 fn a_bad_download_leaves_nothing_behind() {
-    let mut altered = NEW.to_vec();
+    let mut altered = newer();
     altered[0] ^= 1;
     let download = |status, body: &[u8]| {
         let folder = Folder::new();
@@ -199,13 +215,19 @@ fn a_bad_download_leaves_nothing_behind() {
         download(200, &altered),
         Err(Error::DigestMismatch)
     ));
-    assert!(matches!(download(200, &NEW[1..]), Err(Error::Network(_))));
     assert!(matches!(
-        download(200, &[NEW, b"!"].concat()),
+        download(200, &newer()[1..]),
+        Err(Error::Network(_))
+    ));
+    assert!(matches!(
+        download(200, &[&newer()[..], b"!"].concat()),
         Err(Error::TooLarge)
     ));
     for status in [403, 404, 500] {
-        assert!(matches!(download(status, NEW), Err(Error::BadResponse(_))));
+        assert!(matches!(
+            download(status, &newer()),
+            Err(Error::BadResponse(_))
+        ));
     }
 }
 
@@ -213,7 +235,7 @@ fn a_bad_download_leaves_nothing_behind() {
 fn cancelling_leaves_nothing_behind() {
     // Before the start: not a single request.
     let folder = Folder::new();
-    let fake = redirecting().on(ASSET, 200, &[], NEW);
+    let fake = redirecting().on(ASSET, 200, &[], newer());
     let cancel = Cancel::default();
     cancel.cancel();
     let result = update(fake.clone(), &folder, &cancel);
@@ -230,4 +252,33 @@ fn cancelling_leaves_nothing_behind() {
     let result = updater.download(&release, &cancel, &mut |_| cancel.cancel());
     assert!(matches!(result, Err(Error::Cancelled)));
     assert!(folder.is_untouched());
+}
+
+#[test]
+fn a_program_of_another_version_is_refused() {
+    for program in [unusable("1.0.9"), unusable("1.2.0"), b"no program".to_vec()] {
+        let folder = Folder::new();
+        let fake = Fake::default()
+            .on(LATEST, 200, &[], answer_for(&program))
+            .on(DOWNLOAD, 302, &[("Location", ASSET)], "")
+            .on(ASSET, 200, &[], program);
+        let result = update(fake, &folder, &Cancel::default());
+        assert!(matches!(result, Err(Error::WrongVersion)), "{result:?}");
+        assert!(folder.is_untouched());
+    }
+}
+
+#[test]
+fn a_check_has_a_limit_for_everything_it_does() {
+    let fake = redirecting();
+    let updater = updater(&fake, Path::new("unused.exe"), false);
+    let long_over = Deadline::after(Duration::ZERO);
+    let result = updater.check_before(long_over);
+    assert!(matches!(result, Err(Error::Network(_))));
+    assert_eq!(fake.requests().len(), 0);
+    let enough = Deadline::after(CHECK_PATIENCE);
+    assert!(matches!(
+        updater.check_before(enough),
+        Ok(Check::Available(_))
+    ));
 }

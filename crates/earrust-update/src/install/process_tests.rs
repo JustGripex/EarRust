@@ -7,6 +7,8 @@
 use std::ffi::OsString;
 use std::fs;
 use std::io::{self, Write};
+use std::os::windows::fs::OpenOptionsExt;
+use std::os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle};
 use std::os::windows::process::CommandExt;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
@@ -14,19 +16,33 @@ use std::sync::{Mutex, MutexGuard, PoisonError};
 use std::thread;
 use std::time::{Duration, Instant};
 
-use windows::Win32::System::Threading::CREATE_NO_WINDOW;
+use windows::Win32::Foundation::{ERROR_ACCESS_DENIED, HANDLE, WAIT_OBJECT_0};
+use windows::Win32::Storage::FileSystem::FILE_SHARE_READ;
+use windows::Win32::System::Threading::{
+    CREATE_NO_WINDOW, OpenProcess, PROCESS_SYNCHRONIZE, WaitForSingleObject,
+};
 
-use super::testing::{Folder, Junction, NEW, digest_of, in_capitals, shortened};
-use super::{HANDOVER_FLAG, Installed, Workspace, await_predecessor, clean_up};
-use crate::Error;
+use super::files::{Disk, Files, while_denied};
+use super::names::Names;
+use super::testing::program::{stamped, unusable};
+use super::testing::{Folder, Junction, NEW_VERSION, digest_of, in_capitals, newer, shortened};
+use super::{HANDOVER_FLAG, Installed, Predecessor, QUIT_BY_USER, Successor, Workspace, clean_up};
+use crate::{Cancel, Error, embedded_version};
 
 const PING: &str = r"C:\Windows\System32\PING.EXE";
 const PATIENCE: Duration = Duration::from_secs(10);
 const PROGRAM: &str = "sağ kulak.exe";
 
 const PARENT: &str = "role: parent";
-const IMPATIENT_PARENT: &str = "role: impatient parent";
 const CHILD: &str = "role: child";
+/// Runs, but never reports in.
+const SILENT_CHILD: &str = "role: silent child";
+/// Reports in and lives until there is a file "stop".
+const REPORTING_CHILD: &str = "role: reporting child";
+/// Ends with the code after [`EXIT`], with [`REPORTS`] after reporting in.
+const ENDING_CHILD: &str = "role: ending child";
+const REPORTS: &str = "reports first";
+const EXIT: &str = "exit code";
 /// A spelling that shows whether arguments survive the command line.
 const TRICKY: &str = r#"tricky "çift" \" \\ sağ\"#;
 
@@ -44,13 +60,33 @@ fn role_arguments(role: &str) -> Vec<OsString> {
         .to_vec()
 }
 
+/// Installs a program as the version that it says it is.
 fn install(exe: &Path, contents: &[u8]) -> Installed {
     let workspace = Workspace::open(exe).expect("workspace");
     let mut part = workspace.create_part().expect("part");
     part.write_all(contents).expect("written");
-    let digest = digest_of(contents);
-    let staged = workspace.stage(part, contents.len() as u64, &digest);
+    let version = embedded_version(&Names::of(exe).expect("names").part);
+    let staged = workspace.stage(
+        part,
+        contents.len() as u64,
+        &digest_of(contents),
+        &version.expect("a version"),
+    );
     staged.expect("staged").install().expect("installed")
+}
+
+/// The contents of a program that can be run, as [`NEW_VERSION`].
+fn as_new_version(program: &[u8]) -> Vec<u8> {
+    let folder = Folder::new("stamp");
+    stamped(program, &NEW_VERSION, &folder.path("program.exe")).expect("stamped")
+}
+
+fn own_program() -> Vec<u8> {
+    fs::read(std::env::current_exe().expect("own path")).expect("readable")
+}
+
+fn ping() -> Vec<u8> {
+    fs::read(PING).expect("readable")
 }
 
 /// Waits for a file that another process writes.
@@ -106,23 +142,29 @@ fn role() {
     let report = |file: &str, text: String| {
         fs::write(exe.with_file_name(file), text + "end").expect("writable");
     };
-    if is(PARENT) || is(IMPATIENT_PARENT) {
-        let new = fs::read(exe.with_file_name("download")).expect("download");
-        let installed = install(&exe, &new);
-        let patience = if is(PARENT) { PATIENCE } else { Duration::ZERO };
-        let result = installed.relaunch_within(&role_arguments(CHILD), patience);
-        report("parent", format!("{result:?}, exe: {} ", exe.display()));
-        // Long enough to show that even a slow new version waits for the end.
-        thread::sleep(Duration::from_millis(900));
-        report("parent-ends", String::new());
-    } else if is(CHILD) {
-        if exe.with_file_name("slow").exists() {
-            thread::sleep(Duration::from_millis(300));
-        }
+    let predecessor = || {
         let flag = args.iter().position(|arg| arg == HANDOVER_FLAG);
         let pid = args[flag.expect("flag") + 1].parse().expect("process id");
-        await_predecessor(pid, PATIENCE);
-        let waited = exe.with_file_name("parent-ends").exists();
+        Predecessor::find(pid).expect("a process that waits for this one")
+    };
+    if is(PARENT) {
+        let new = fs::read(exe.with_file_name("download")).expect("download");
+        let installed = install(&exe, &new);
+        let result = installed.relaunch(&role_arguments(CHILD), &Cancel::default());
+        let result = result.map(drop);
+        report("parent", format!("{result:?}, exe: {} ", exe.display()));
+        // Long enough to show that the new version waits for the end.
+        thread::sleep(Duration::from_millis(500));
+        report("parent-ends", String::new());
+    } else if is(CHILD) {
+        let predecessor = predecessor();
+        if exe.with_file_name("slow").exists() {
+            thread::sleep(Duration::from_millis(1000));
+        }
+        let was_early = exe.with_file_name("parent").exists();
+        assert!(predecessor.report_in());
+        predecessor.wait();
+        let waited = !was_early && exe.with_file_name("parent-ends").exists();
         clean_up(&exe);
         let folder = std::env::current_dir().expect("folder");
         report(
@@ -134,22 +176,38 @@ fn role() {
                 folder.display()
             ),
         );
+    } else if is(SILENT_CHILD) {
+        let _predecessor = predecessor();
+        report("silent", format!("{} ", std::process::id()));
+        thread::sleep(Duration::from_secs(30));
+    } else if is(REPORTING_CHILD) {
+        report("pid", format!("{} ", std::process::id()));
+        assert!(predecessor().report_in());
+        let start = Instant::now();
+        while !exe.with_file_name("stop").exists() && start.elapsed().as_secs() < 30 {
+            thread::sleep(Duration::from_millis(20));
+        }
+    } else if is(ENDING_CHILD) {
+        let predecessor = predecessor();
+        if is(REPORTS) {
+            assert!(predecessor.report_in());
+        }
+        let at = args.iter().position(|arg| arg == EXIT).expect("exit code");
+        std::process::exit(args[at + 1].parse().expect("a number"));
     }
 }
 
 /// Lets a copy of this program update itself to another copy. It is started
 /// through the path that `alias` makes of its real one, and that has to be the
 /// path that both versions see: EarRust registers it to start with Windows.
-fn hand_over(role: &str, folder: &Folder, alias: impl Fn(&Path) -> PathBuf) {
-    let own = fs::read(std::env::current_exe().expect("own path")).expect("readable");
+fn hand_over(folder: &Folder, alias: impl Fn(&Path) -> PathBuf) {
+    let own = own_program();
     let exe = folder.file(PROGRAM, &own);
     let started_as = alias(&exe);
-    // The same program with a different digest: the loader ignores what
-    // follows the image.
-    let new = [&own[..], b"new"].concat();
+    let new = as_new_version(&own);
     folder.file("download", &new);
 
-    let mut parent = Running::start(&started_as, &role_arguments(role));
+    let mut parent = Running::start(&started_as, &role_arguments(PARENT));
     let expected = format!("Ok(()), exe: {} end", started_as.display());
     assert_eq!(read_when_there(&folder.path("parent")), expected);
     let expected = format!(
@@ -169,24 +227,24 @@ fn hand_over(role: &str, folder: &Folder, alias: impl Fn(&Path) -> PathBuf) {
 
 #[test]
 fn a_program_updates_itself_and_hands_over() {
-    hand_over(PARENT, &Folder::new("hand-over"), Path::to_path_buf);
+    hand_over(&Folder::new("hand-over"), Path::to_path_buf);
 }
 
 #[test]
 fn a_program_started_through_a_junction_stays_there() {
     let folder = Folder::new("hand-over-junction");
     let junction = Junction::to(folder.root());
-    hand_over(PARENT, &folder, |_| junction.path(PROGRAM));
+    hand_over(&folder, |_| junction.path(PROGRAM));
 }
 
 #[test]
 fn a_program_started_in_capitals_keeps_its_name() {
-    hand_over(PARENT, &Folder::new("hand-over-capitals"), in_capitals);
+    hand_over(&Folder::new("hand-over-capitals"), in_capitals);
 }
 
 #[test]
 fn a_program_started_by_its_short_name_keeps_its_long_one() {
-    hand_over(PARENT, &Folder::new("hand-over-short"), shortened);
+    hand_over(&Folder::new("hand-over-short"), shortened);
 }
 
 #[test]
@@ -197,22 +255,28 @@ fn a_program_started_through_a_symbolic_link_stays_there() {
         eprintln!("skipped, this user may not create links: {error}");
         return;
     }
-    hand_over(PARENT, &folder, |_| link.clone());
+    hand_over(&folder, |_| link.clone());
     assert!(link.is_symlink());
 }
 
 #[test]
-fn a_slow_new_version_still_waits_for_the_old_one() {
+fn a_new_version_may_take_its_time() {
     let folder = Folder::new("slow");
     folder.file("slow", b"");
-    hand_over(IMPATIENT_PARENT, &folder, Path::to_path_buf);
+    hand_over(&folder, Path::to_path_buf);
 }
 
 /// Swaps a running program, tries to start the new version, and expects the old
-/// one back. Returns why it did not start.
-fn rolled_back(test: &str, contents: &[u8]) -> io::Error {
+/// one back. Returns why it did not start and how long that took.
+fn rolled_back(
+    test: &str,
+    contents: &[u8],
+    args: &[OsString],
+    patience: Duration,
+    cancel: &Cancel,
+) -> (Error, Duration) {
     let folder = Folder::new(test);
-    let old = fs::read(PING).expect("readable");
+    let old = ping();
     let exe = folder.file("kulak.exe", &old);
     let mut running = Running::ping(&exe);
     let installed = install(&exe, contents);
@@ -220,65 +284,210 @@ fn rolled_back(test: &str, contents: &[u8]) -> io::Error {
 
     let _turn = one_relaunch_at_a_time();
     let start = Instant::now();
-    let result = installed.relaunch(&[]);
-    let Err(Error::StartFailed(cause)) = result else {
-        panic!("{result:?}");
-    };
-    assert!(start.elapsed() < Duration::from_secs(5), "noticed at once");
+    let result = thread::scope(|scope| {
+        if args.iter().any(|arg| arg == CANCEL_WHEN_UP) {
+            scope.spawn(|| {
+                read_when_there(&folder.path("silent"));
+                cancel.cancel();
+            });
+        }
+        installed.relaunch_within(args, cancel, patience)
+    });
+    let took = start.elapsed();
+    let error = result.expect_err("not started");
     assert!(running.is_alive());
     assert_eq!(fs::read(&exe).expect("readable"), old);
+    if let Ok(report) = fs::read_to_string(folder.path("silent")) {
+        let pid = report.split(' ').next().expect("process id");
+        assert!(has_ended(pid.parse().expect("process id")));
+        fs::remove_file(folder.path("silent")).expect("no longer in use");
+    }
     assert_eq!(folder.list(), ["kulak.exe"]);
-    cause
+    (error, took)
+}
+
+/// Installs a copy of this test program and starts it with these arguments.
+fn try_out(folder: &Folder, args: &[OsString]) -> crate::Result<Successor> {
+    let exe = folder.file("kulak.exe", b"old");
+    let installed = install(&exe, &as_new_version(&own_program()));
+    let _turn = one_relaunch_at_a_time();
+    installed.relaunch_within(args, &Cancel::default(), PATIENCE)
+}
+
+fn ending_child(code: i32, reports: bool) -> Vec<OsString> {
+    let mut args = role_arguments(ENDING_CHILD);
+    args.extend([EXIT.into(), code.to_string().into()]);
+    args.extend(reports.then(|| REPORTS.into()));
+    args
+}
+
+#[test]
+fn a_version_that_ends_is_rolled_back_even_after_its_report() {
+    const STILL_ACTIVE: i32 = 259;
+    for (code, reports) in [
+        (0, false),
+        (0, true),
+        (3, true),
+        (STILL_ACTIVE, false),
+        (STILL_ACTIVE, true),
+    ] {
+        let context = format!("{code}, reports: {reports}");
+        let folder = Folder::new("ends");
+        let result = try_out(&folder, &ending_child(code, reports));
+        let Err(Error::StartFailed(cause)) = result else {
+            panic!("{context}: {result:?}");
+        };
+        assert_eq!(
+            cause.to_string(),
+            format!("it ended with code {code:#010x}")
+        );
+        assert_eq!(folder.list(), ["kulak.exe"], "{context}");
+        let contents = fs::read(folder.path("kulak.exe")).expect("readable");
+        assert_eq!(contents, b"old", "{context}");
+    }
+}
+
+#[test]
+fn a_version_that_the_user_quits_stays() {
+    for reports in [false, true] {
+        let folder = Folder::new("quit");
+        let successor = try_out(&folder, &ending_child(QUIT_BY_USER, reports));
+        assert!(successor.expect("works").end(), "it has ended already");
+        assert_eq!(folder.list(), ["kulak.exe", "kulak.exe.update-old"]);
+        let version = embedded_version(&folder.path("kulak.exe"));
+        assert_eq!(version, Some(NEW_VERSION));
+    }
+}
+
+#[test]
+fn a_successor_can_be_ended_and_its_file_stays() {
+    for end in [true, false] {
+        let folder = Folder::new("successor");
+        let successor = try_out(&folder, &role_arguments(REPORTING_CHILD)).expect("works");
+        let report = read_when_there(&folder.path("pid"));
+        let pid = report.split(' ').next().expect("process id");
+        let pid = pid.parse().expect("process id");
+        assert!(!has_ended(pid));
+        // The update is over: nothing is locked any more.
+        assert_eq!(folder.list(), ["kulak.exe", "kulak.exe.update-old", "pid"]);
+        if end {
+            assert!(successor.end());
+            assert!(has_ended(pid));
+        } else {
+            drop(successor);
+            thread::sleep(Duration::from_millis(100));
+            assert!(!has_ended(pid), "left alone");
+            folder.file("stop", b"");
+        }
+        let version = embedded_version(&folder.path("kulak.exe"));
+        assert_eq!(version, Some(NEW_VERSION));
+    }
+}
+
+/// For the harness one more name of a test that does not exist.
+const CANCEL_WHEN_UP: &str = "cancel when up";
+
+fn has_ended(pid: u32) -> bool {
+    // SAFETY: plain values; nobody else owns the returned handle.
+    let process = unsafe {
+        OpenProcess(PROCESS_SYNCHRONIZE, false, pid)
+            .map(|process| OwnedHandle::from_raw_handle(process.0))
+    };
+    process.map_or(true, |process| {
+        // SAFETY: the handle is open.
+        unsafe { WaitForSingleObject(HANDLE(process.as_raw_handle()), 0) == WAIT_OBJECT_0 }
+    })
+}
+
+fn why_it_did_not_start(test: &str, contents: &[u8]) -> io::Error {
+    match rolled_back(test, contents, &[], PATIENCE, &Cancel::default()) {
+        (Error::StartFailed(cause), took) => {
+            assert!(took < PATIENCE, "noticed at once");
+            cause
+        }
+        (error, _) => panic!("{error:?}"),
+    }
 }
 
 #[test]
 fn a_version_that_ends_at_once_is_rolled_back() {
     // Without a host name it prints its help and ends.
-    let ping = [&fs::read(PING).expect("readable")[..], b"new"].concat();
-    let cause = rolled_back("dies", &ping);
+    let cause = why_it_did_not_start("dies", &as_new_version(&ping()));
     assert_eq!(cause.raw_os_error(), None);
-    let text = "it ended with code 0x00000001 before it reported in";
+    let text = "it ended with code 0x00000001";
     assert_eq!(cause.to_string(), text);
 }
 
 #[test]
 fn a_file_that_is_no_program_is_rolled_back() {
-    let cause = rolled_back("text", NEW);
+    let cause = why_it_did_not_start("unusable", newer());
     // Which code it is depends on the Windows version (193 or 216).
     assert!(cause.raw_os_error().is_some(), "{cause:?}");
 }
 
 #[test]
 fn a_version_with_a_missing_library_is_rolled_back() {
-    let mut ping = fs::read(PING).expect("readable");
+    let mut ping = as_new_version(&ping());
     let library = b"IPHLPAPI.DLL";
     let at = ping
         .windows(library.len())
         .position(|bytes| bytes.eq_ignore_ascii_case(library))
         .expect("an import of PING.EXE");
     ping[at..at + 4].copy_from_slice(b"XXXX");
-    let cause = rolled_back("missing-library", &ping);
+    let cause = why_it_did_not_start("missing-library", &ping);
     // STATUS_DLL_NOT_FOUND
     assert!(cause.to_string().contains("0xc0000135"), "{cause}");
 }
 
 #[test]
+fn a_version_that_lives_but_does_not_report_in_is_ended_and_rolled_back() {
+    let new = as_new_version(&own_program());
+    let args = role_arguments(SILENT_CHILD);
+    let patience = Duration::from_secs(3);
+    let (error, _) = rolled_back("silent", &new, &args, patience, &Cancel::default());
+    let Error::StartFailed(cause) = error else {
+        panic!("{error:?}");
+    };
+    assert_eq!(cause.to_string(), "it did not report in");
+}
+
+#[test]
+fn cancelling_ends_the_new_version_and_puts_the_old_one_back() {
+    let new = as_new_version(&own_program());
+    let mut args = role_arguments(SILENT_CHILD);
+    args.push(CANCEL_WHEN_UP.into());
+    let (error, took) = rolled_back("cancel", &new, &args, PATIENCE * 2, &Cancel::default());
+    assert!(matches!(error, Error::Cancelled), "{error:?}");
+    assert!(took < PATIENCE * 2);
+}
+
+#[test]
+fn a_relaunch_that_is_already_cancelled_starts_nothing() {
+    let cancel = Cancel::default();
+    cancel.cancel();
+    // It would fail with something else if it were started.
+    let (error, _) = rolled_back("cancelled", newer(), &[], PATIENCE, &cancel);
+    assert!(matches!(error, Error::Cancelled), "{error:?}");
+}
+
+#[test]
 fn a_running_program_is_replaced_and_its_backup_deleted_after_its_end() {
     let folder = Folder::new("running");
-    let exe = folder.file("kulak.exe", &fs::read(PING).expect("readable"));
+    let exe = folder.file("kulak.exe", &ping());
     let mut running = Running::ping(&exe);
     thread::sleep(Duration::from_millis(100));
-    drop(install(&exe, NEW));
+    drop(install(&exe, newer()));
     assert!(running.is_alive());
-    assert_eq!(fs::read(&exe).expect("readable"), NEW);
-    let backup = folder.path("kulak.exe.old");
+    assert_eq!(fs::read(&exe).expect("readable"), newer());
+    let backup = folder.path("kulak.exe.update-old");
     assert!(fs::remove_file(&backup).is_err(), "still running from it");
 
     // A second update while the first version still runs somewhere.
-    drop(install(&exe, b"even newer"));
+    let newest = unusable("2.0.1");
+    drop(install(&exe, &newest));
     assert_eq!(
         folder.list(),
-        ["kulak.exe", "kulak.exe.old", "kulak.exe.old2"]
+        ["kulak.exe", "kulak.exe.update-old", "kulak.exe.update-old2"]
     );
 
     thread::scope(|scope| {
@@ -288,16 +497,14 @@ fn a_running_program_is_replaced_and_its_backup_deleted_after_its_end() {
         drop(running);
     });
     assert_eq!(folder.list(), ["kulak.exe"]);
-    assert_eq!(fs::read(&exe).expect("readable"), b"even newer");
+    assert_eq!(fs::read(&exe).expect("readable"), newest);
 }
 
 #[test]
 fn a_running_program_is_replaced_in_one_step() {
-    use super::files::{Disk, Files};
-
     let folder = Folder::new("one-step");
-    let exe = folder.file("kulak.exe", &fs::read(PING).expect("readable"));
-    let new = folder.file("new", NEW);
+    let exe = folder.file("kulak.exe", &ping());
+    let new = folder.file("new", newer());
     let mut running = Running::ping(&exe);
     thread::sleep(Duration::from_millis(100));
     assert!(
@@ -311,39 +518,39 @@ fn a_running_program_is_replaced_in_one_step() {
     Disk.hard_link(&exe, &second).expect("linked again");
     Disk.rename(&new, &exe).expect("replaced");
     assert!(running.is_alive());
-    assert_eq!(fs::read(&exe).expect("readable"), NEW);
+    assert_eq!(fs::read(&exe).expect("readable"), newer());
 }
 
 #[test]
 fn two_renames_replace_a_running_program_too() {
     use super::testing::{Faults, Faulty};
 
-    let folder = Folder::new("running-no-links");
-    let exe = folder.file("kulak.exe", &fs::read(PING).expect("readable"));
-    let mut running = Running::ping(&exe);
-    thread::sleep(Duration::from_millis(100));
-    let refuse_replacing: [Option<PathBuf>; 2] = [None, Some(exe.clone())];
-    for refuse_replacing in refuse_replacing {
+    for no_links in [true, false] {
+        let folder = Folder::new("running-two-renames");
+        let exe = folder.file("kulak.exe", &ping());
+        let mut running = Running::ping(&exe);
+        thread::sleep(Duration::from_millis(100));
         let faults = Faults {
-            no_links: refuse_replacing.is_none(),
-            refuse_replacing,
+            no_links,
+            refuse_replacing: (!no_links).then(|| exe.clone()),
             ..Faults::default()
         };
         let files = Box::new(Faulty::new(faults, &Default::default()));
         let workspace = Workspace::open_with(&exe, files).expect("workspace");
         let mut part = workspace.create_part().expect("part");
-        part.write_all(NEW).expect("written");
-        let staged = workspace.stage(part, NEW.len() as u64, &digest_of(NEW));
+        part.write_all(newer()).expect("written");
+        let size = newer().len() as u64;
+        let staged = workspace.stage(part, size, &digest_of(newer()), &NEW_VERSION);
         drop(staged.expect("staged").install().expect("installed"));
         assert!(running.is_alive());
-        assert_eq!(fs::read(&exe).expect("readable"), NEW);
+        assert_eq!(fs::read(&exe).expect("readable"), newer());
     }
 }
 
 #[test]
 fn undoing_works_while_the_new_version_runs() {
     let folder = Folder::new("undo-running");
-    let ping = fs::read(PING).expect("readable");
+    let ping = as_new_version(&ping());
     let exe = folder.file("kulak.exe", b"old");
     let Installed { claim, backup } = install(&exe, &ping);
     let running = Running::ping(&exe);
@@ -356,17 +563,74 @@ fn undoing_works_while_the_new_version_runs() {
     assert_eq!(folder.list(), ["kulak.exe"]);
 }
 
+/// What [`swap::undo`](super::swap::undo) relies on to know when to wait.
 #[test]
-fn a_process_that_waits_for_nobody_is_not_waited_for() {
-    let folder = Folder::new("foreign");
-    let exe = folder.file("kulak.exe", &fs::read(PING).expect("readable"));
+fn replacing_a_program_in_use_is_denied() {
+    let folder = Folder::new("denied");
+    let exe = folder.file("kulak.exe", &ping());
+    let old = folder.file("old", b"old");
+    let denied = |why: &str| {
+        let error = Disk.rename(&old, &exe).expect_err(why);
+        assert_eq!(
+            error.raw_os_error(),
+            Some(ERROR_ACCESS_DENIED.0 as i32),
+            "{why}"
+        );
+        assert_eq!(error.kind(), io::ErrorKind::PermissionDenied);
+    };
     let running = Running::ping(&exe);
-    let start = Instant::now();
-    await_predecessor(running.0.id(), PATIENCE);
-    let id = running.0.id();
+    thread::sleep(Duration::from_millis(100));
+    denied("it runs");
     drop(running);
-    await_predecessor(id, PATIENCE);
-    await_predecessor(0, PATIENCE);
-    await_predecessor(u32::MAX, PATIENCE);
-    assert!(start.elapsed() < Duration::from_secs(5));
+
+    let reader = fs::OpenOptions::new()
+        .read(true)
+        .share_mode(FILE_SHARE_READ.0)
+        .open(&exe)
+        .expect("open");
+    denied("somebody reads it and does not share it");
+    drop(reader);
+    while_denied(|| Disk.rename(&old, &exe)).expect("no longer in use");
+    assert_eq!(fs::read(&exe).expect("readable"), b"old");
+}
+
+#[test]
+fn undoing_waits_until_the_new_version_has_ended() {
+    let folder = Folder::new("undo-dying");
+    let exe = folder.file("kulak.exe", b"old");
+    let Installed { claim, backup } = install(&exe, &as_new_version(&ping()));
+    let running = Running::ping(&exe);
+    let dies = thread::spawn(move || {
+        thread::sleep(Duration::from_millis(500));
+        drop(running);
+    });
+    let start = Instant::now();
+    super::swap::undo(&*claim.files, &claim.names, backup).expect("undone");
+    // With two renames it would have been done at once.
+    assert!(start.elapsed() >= Duration::from_millis(400));
+    drop(claim);
+    assert_eq!(folder.list(), ["kulak.exe"]);
+    assert_eq!(fs::read(&exe).expect("readable"), b"old");
+    dies.join().expect("ended");
+}
+
+#[test]
+fn a_process_that_waits_for_nobody_is_not_a_predecessor() {
+    let folder = Folder::new("foreign");
+    let running = Running::ping(&folder.file("kulak.exe", &ping()));
+    let id = running.0.id();
+    assert!(Predecessor::find(id).is_none());
+    drop(running);
+    for pid in [id, 0, 4, u32::MAX] {
+        assert!(Predecessor::find(pid).is_none(), "{pid}");
+    }
+    let _turn = one_relaunch_at_a_time();
+    assert!(Predecessor::find(std::process::id()).is_none());
+}
+
+#[test]
+fn both_sides_can_be_moved_to_another_thread() {
+    fn is_send<T: Send>() {}
+    is_send::<Predecessor>();
+    is_send::<Successor>();
 }
