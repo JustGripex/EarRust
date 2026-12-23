@@ -1,0 +1,205 @@
+//! The files an update works with. All of them are next to the program and
+//! named after it, so that programs sharing a folder do not meet.
+
+use std::ffi::OsString;
+use std::path::{self, Component, Path, PathBuf, Prefix};
+use std::{fs, io};
+
+const BACKUPS: [&str; 9] = [
+    ".old", ".old2", ".old3", ".old4", ".old5", ".old6", ".old7", ".old8", ".old9",
+];
+
+/// Paths up to this length stay below `MAX_PATH` with every suffix we use.
+const SHORT: usize = 240;
+
+#[derive(Debug)]
+pub(super) struct Names {
+    /// The program the way the caller knows it, possibly through a link. It is
+    /// started from here, so that it sees the same path as before the update.
+    pub started_as: PathBuf,
+    /// The file itself.
+    pub exe: PathBuf,
+    /// A download in progress.
+    pub part: PathBuf,
+    /// Verified and ready to take the place of `exe`.
+    pub new: PathBuf,
+    /// Held by whoever is updating or cleaning up.
+    pub lock: PathBuf,
+}
+
+impl Names {
+    /// Fails when `exe` is not an existing file.
+    pub fn of(exe: &Path) -> io::Result<Self> {
+        let started_as = path::absolute(exe)?;
+        let exe = real_path(&started_as)?;
+        if !is_file(&exe) {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "the program is not a regular file",
+            ));
+        }
+        Ok(Self {
+            part: suffixed(&exe, ".part"),
+            new: suffixed(&exe, ".new"),
+            lock: suffixed(&exe, ".update-lock"),
+            started_as,
+            exe,
+        })
+    }
+
+    /// Where previous versions are kept, in the order they are tried.
+    pub fn backups(&self) -> impl Iterator<Item = PathBuf> {
+        BACKUPS.iter().map(|suffix| suffixed(&self.exe, suffix))
+    }
+
+    /// The first backup name nothing has. More than one can be taken by
+    /// versions that still run in other Windows sessions.
+    pub fn free_backup(&self) -> io::Result<PathBuf> {
+        self.backups().find(|path| is_free(path)).ok_or_else(|| {
+            io::Error::new(
+                io::ErrorKind::AlreadyExists,
+                "every backup name is already taken",
+            )
+        })
+    }
+
+    /// What earlier updates left behind.
+    pub fn leftovers(&self) -> impl Iterator<Item = PathBuf> {
+        [self.part.clone(), self.new.clone()]
+            .into_iter()
+            .chain(self.backups())
+            .filter(|path| is_file(path))
+    }
+}
+
+/// Whether `path` is a regular file. We never create anything else, so links
+/// and folders with one of our names are not ours.
+pub(super) fn is_file(path: &Path) -> bool {
+    fs::symlink_metadata(path).is_ok_and(|metadata| metadata.is_file())
+}
+
+fn is_free(path: &Path) -> bool {
+    fs::symlink_metadata(path).is_err_and(|error| error.kind() == io::ErrorKind::NotFound)
+}
+
+fn suffixed(path: &Path, suffix: &str) -> PathBuf {
+    let mut name = OsString::from(path);
+    name.push(suffix);
+    name.into()
+}
+
+/// Follows links and expands short (8.3) names: renaming a file onto its short
+/// name would lose the long one.
+fn real_path(path: &Path) -> io::Result<PathBuf> {
+    match fs::canonicalize(path) {
+        Ok(real) => Ok(plain(real)),
+        // Some RAM disks cannot tell the final path of a file.
+        Err(_) if is_file(path) => Ok(path.to_path_buf()),
+        Err(error) => Err(error),
+    }
+}
+
+/// Removes the `\\?\` that `canonicalize` adds, except from long paths, which
+/// need it.
+fn plain(path: PathBuf) -> PathBuf {
+    if path.as_os_str().len() > SHORT {
+        return path;
+    }
+    let mut parts = path.components();
+    let Some(Component::Prefix(prefix)) = parts.next() else {
+        return path;
+    };
+    let mut plain = match prefix.kind() {
+        Prefix::VerbatimDisk(letter) => OsString::from(format!("{}:", char::from(letter))),
+        Prefix::VerbatimUNC(server, share) => {
+            let mut root = OsString::from(r"\\");
+            root.push(server);
+            root.push(r"\");
+            root.push(share);
+            root
+        }
+        _ => return path,
+    };
+    plain.push(parts.as_path());
+    plain.into()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::install::testing::Folder;
+
+    #[test]
+    fn verbatim_prefixes_are_removed_from_short_paths_only() {
+        for (verbatim, expected) in [
+            (r"\\?\C:\a b\ç.exe", r"C:\a b\ç.exe"),
+            (r"\\?\UNC\server\share\a.exe", r"\\server\share\a.exe"),
+            (r"C:\a.exe", r"C:\a.exe"),
+            (r"\\?\Volume{1}\a.exe", r"\\?\Volume{1}\a.exe"),
+        ] {
+            assert_eq!(plain(verbatim.into()), PathBuf::from(expected));
+        }
+        let long = PathBuf::from(format!(r"\\?\C:\{}\a.exe", "x".repeat(SHORT)));
+        assert_eq!(plain(long.clone()), long);
+    }
+
+    #[test]
+    fn every_name_is_the_programs_name_and_a_suffix() {
+        let folder = Folder::new("names");
+        let exe = folder.file("sağ kulak.exe", b"old");
+        let names = Names::of(&exe).expect("names");
+        let name = |path: &Path| {
+            assert_eq!(path.parent(), names.exe.parent());
+            path.file_name().unwrap().to_str().unwrap().to_owned()
+        };
+        assert_eq!(name(&names.exe), "sağ kulak.exe");
+        assert_eq!(name(&names.part), "sağ kulak.exe.part");
+        assert_eq!(name(&names.new), "sağ kulak.exe.new");
+        assert_eq!(name(&names.lock), "sağ kulak.exe.update-lock");
+        let backups: Vec<_> = names.backups().map(|path| name(&path)).collect();
+        assert_eq!(backups.len(), 9);
+        assert_eq!(backups[0], "sağ kulak.exe.old");
+        assert_eq!(backups[1], "sağ kulak.exe.old2");
+        assert_eq!(backups[8], "sağ kulak.exe.old9");
+    }
+
+    #[test]
+    fn a_missing_program_or_a_folder_has_no_names() {
+        let folder = Folder::new("names-missing");
+        assert!(Names::of(&folder.path("missing.exe")).is_err());
+        assert!(Names::of(folder.root()).is_err());
+    }
+
+    #[test]
+    fn the_first_backup_name_that_nothing_has_is_free() {
+        let folder = Folder::new("names-free");
+        let exe = folder.file("a.exe", b"old");
+        let names = Names::of(&exe).expect("names");
+        assert_eq!(names.free_backup().unwrap(), folder.path("a.exe.old"));
+        folder.file("a.exe.old", b"older");
+        fs::create_dir(folder.path("a.exe.old2")).unwrap();
+        assert_eq!(names.free_backup().unwrap(), folder.path("a.exe.old3"));
+        for number in 3..=9 {
+            folder.file(&format!("a.exe.old{number}"), b"older");
+        }
+        assert!(names.free_backup().is_err());
+    }
+
+    #[test]
+    fn a_short_name_is_expanded() {
+        use windows::Win32::Storage::FileSystem::GetShortPathNameW;
+        use windows::core::HSTRING;
+
+        let folder = Folder::new("names-short");
+        let exe = folder.file("a rather long name.exe", b"old");
+        let mut buffer = [0; 260];
+        // SAFETY: the path is terminated and the buffer says how long it is.
+        let length = unsafe { GetShortPathNameW(&HSTRING::from(&*exe), Some(&mut buffer)) };
+        let short = String::from_utf16_lossy(&buffer[..length as usize]);
+        if !short.contains("ARATHE~1") {
+            eprintln!("skipped, this drive has no short names: {short}");
+            return;
+        }
+        assert_eq!(Names::of(short.as_ref()).expect("names").exe, exe);
+    }
+}

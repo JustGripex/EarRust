@@ -1,0 +1,206 @@
+# Builds earrust.exe for a pushed `v*` tag and publishes it as a GitHub release.
+# docs/RELEASING.md describes the procedure and what the updater relies on.
+name: Release
+
+on:
+  push:
+    tags: ["v*"]
+
+permissions: {}
+
+# Never two runs for one tag at a time, and never abort one while it publishes.
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  # Runs third-party build scripts, therefore without write access. There is no
+  # cache on purpose: other workflow runs could have put something into it.
+  build:
+    runs-on: windows-latest
+    timeout-minutes: 60
+    permissions:
+      contents: read
+    env:
+      RUSTUP_TOOLCHAIN: stable
+      # Links the C runtime into the exe, so that it starts on a Windows without
+      # the Visual C++ redistributable. Set for the whole job so that the tests
+      # run on the runtime that ships. It costs no extra build: clippy, tests
+      # (dev profile) and the release build share no artifacts anyway.
+      RUSTFLAGS: -C target-feature=+crt-static
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+
+      - name: Install Rust
+        run: rustup toolchain install stable --profile minimal --component clippy
+
+      - name: Compare the tag with the workspace version
+        shell: pwsh
+        env:
+          TAG: ${{ github.ref_name }}
+        run: |
+          $metadata = cargo metadata --no-deps --format-version 1 | ConvertFrom-Json
+          $version = ($metadata.packages | Where-Object name -eq 'earrust-app').version
+          if (-not $version) { throw 'cargo metadata did not report a version for earrust-app' }
+          if ($env:TAG -cne "v$version") {
+            Write-Output "::error::The tag is $env:TAG but the version in Cargo.toml is $version, which needs the tag v$version."
+            exit 1
+          }
+          Write-Output "Releasing version $version."
+
+      - name: Clippy
+        run: cargo clippy --workspace --all-targets --locked -- -D warnings
+
+      - name: Tests
+        run: cargo test --workspace --locked
+
+      - name: Build
+        run: cargo build --release --locked -p earrust-app
+
+      - name: Check that no Visual C++ runtime is needed
+        shell: pwsh
+        env:
+          EXE: target\release\earrust.exe
+        run: |
+          $vswhere = "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.exe"
+          $dumpbin = & $vswhere -latest -products '*' -find 'VC\Tools\MSVC\*\bin\Hostx64\x64\dumpbin.exe' |
+            Select-Object -Last 1
+          if (-not $dumpbin) { throw 'dumpbin.exe was not found' }
+          $report = & $dumpbin /nologo /dependents $env:EXE
+          if ($LASTEXITCODE -ne 0) { throw "dumpbin failed: $report" }
+          $imports = @($report | ForEach-Object { $_.Trim() } | Where-Object { $_ -match '^\S+\.dll$' })
+          if ($imports.Count -eq 0) { throw 'dumpbin listed no imports at all' }
+          Write-Output "Imports: $($imports -join ', ')"
+          # Upper-cased first: ignoring case depends on the language of the system.
+          $runtime = @($imports | Where-Object { $_.ToUpperInvariant() -cmatch '^(VCRUNTIME|MSVCP|API-MS-WIN-CRT-)' })
+          if ($runtime.Count -gt 0) {
+            Write-Output "::error::earrust.exe needs the Visual C++ runtime: $($runtime -join ', ')"
+            exit 1
+          }
+
+      # Written by hand because sha256sum on Windows marks binary files with `*`.
+      - name: Write the checksum
+        shell: bash
+        run: |
+          mkdir dist
+          cp target/release/earrust.exe dist/
+          hash=$(sha256sum < dist/earrust.exe | cut -d ' ' -f 1)
+          printf '%s  earrust.exe\n' "$hash" > dist/earrust.exe.sha256
+          cat dist/earrust.exe.sha256
+
+      - uses: actions/upload-artifact@v7
+        with:
+          name: release
+          path: dist/
+          if-no-files-found: error
+          retention-days: 7
+
+  # Has write access, therefore no checkout and nothing from the repository runs.
+  publish:
+    needs: build
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: write
+    defaults:
+      run:
+        shell: bash
+    env:
+      TAG: ${{ github.ref_name }}
+      GH_REPO: ${{ github.repository }}
+    steps:
+      - uses: actions/download-artifact@v8
+        with:
+          name: release
+
+      - name: Check the files
+        run: sha256sum --check --strict earrust.exe.sha256
+
+      # The draft is invisible to the updater until its assets are complete and
+      # checked. `gh release create` alone would also upload to a draft first,
+      # but publish it without a chance to look at it. Immutable releases lock
+      # the assets at the moment of publishing, so this is the last chance.
+      - name: Create the release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -u
+          releases() {
+            gh api --paginate "repos/$GH_REPO/releases?per_page=100" --jq "$1"
+          }
+
+          existing=$(releases '.[] | select(.tag_name == env.TAG) | .html_url')
+          if [ -n "$existing" ]; then
+            echo "::error::There already is a release or draft for $TAG: $existing"
+            echo "A published release is never changed: release a higher version instead."
+            echo "If it is a draft left behind by an earlier run, delete it and run this job again."
+            exit 1
+          fi
+
+          # The licence obliges us to offer the source to whoever gets the exe.
+          # The generated notes follow below this line.
+          web="https://github.com/$GH_REPO"
+          notes="Licensed under [AGPL-3.0-or-later]($web/blob/$TAG/LICENSE). [Source code of this version]($web/tree/$TAG)."
+
+          flags=(--draft --verify-tag --generate-notes --notes "$notes")
+          case "${TAG%%+*}" in
+            *-*) flags+=(--prerelease) ;;
+          esac
+
+          discard_draft() {
+            for id in $(releases '.[] | select(.draft and .tag_name == env.TAG) | .id'); do
+              echo "Deleting the unpublished draft $id."
+              gh api --method DELETE "repos/$GH_REPO/releases/$id"
+            done
+          }
+          trap discard_draft EXIT
+          gh release create "$TAG" earrust.exe earrust.exe.sha256 "${flags[@]}"
+
+          expected=$(for file in earrust.exe earrust.exe.sha256; do
+            echo "$file uploaded sha256:$(sha256sum < "$file" | cut -d ' ' -f 1)"
+          done)
+          for attempt in 1 2 3 4 5; do
+            actual=$(releases '.[] | select(.draft and .tag_name == env.TAG) | .assets | sort_by(.name)[]
+              | "\(.name) \(.state) \(.digest)"')
+            if [ "$actual" = "$expected" ]; then break; fi
+            if [ "$attempt" = 5 ]; then
+              echo "::error::GitHub's record of the uploaded files differs from ours."
+              printf 'Expected:\n%s\nGitHub has:\n%s\n' "$expected" "$actual"
+              exit 1
+            fi
+            sleep 3
+          done
+
+          # From here on the release may be public, so nothing is deleted any more.
+          trap - EXIT
+          gh release edit "$TAG" --draft=false --verify-tag
+
+      # The same request, fields and download address the updater uses.
+      - name: Verify what the updater will find
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -u
+          case "${TAG%%+*}" in
+            *-*) release="tags/$TAG" ;;
+            *) release=latest ;;
+          esac
+          hash=$(cut -d ' ' -f 1 earrust.exe.sha256)
+          expected="$TAG earrust.exe uploaded sha256:$hash"
+          for attempt in 1 2 3 4 5; do
+            actual=$(gh api "repos/$GH_REPO/releases/$release" \
+              --jq '.tag_name as $tag | .assets[] | select(.name == "earrust.exe") | "\($tag) \(.name) \(.state) \(.digest)"') || true
+            if [ "$actual" = "$expected" ]; then break; fi
+            if [ "$attempt" = 5 ]; then
+              echo "::error::releases/$release is not what the updater needs."
+              printf 'Expected: %s\nFound:    %s\n' "$expected" "$actual"
+              exit 1
+            fi
+            sleep 5
+          done
+          # Without a token, like the updater: fails if the repository is private.
+          curl --fail --silent --show-error --location --retry 3 --output downloaded.exe \
+            "https://github.com/$GH_REPO/releases/download/$TAG/earrust.exe"
+          echo "$hash  downloaded.exe" | sha256sum --check --strict

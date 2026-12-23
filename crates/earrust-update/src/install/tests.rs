@@ -1,0 +1,618 @@
+//! Every state an update can end or be interrupted in, on real folders with
+//! dummy files.
+
+use std::fs;
+use std::io::Write;
+use std::os::windows::process::CommandExt;
+use std::path::{Path, PathBuf};
+use std::process::{Command, Stdio};
+use std::sync::Arc;
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::time::{Duration, Instant};
+
+use windows::Win32::System::Threading::CREATE_NO_WINDOW;
+
+use super::files::{Disk, Files};
+use super::lock::Lock;
+use super::names::Names;
+use super::startup::clean_up_within;
+use super::testing::{Faults, Faulty, Folder, NEW, OLD, digest_of};
+use super::{Installed, Staged, Workspace, can_install, clean_up, swap};
+use crate::{Error, Result};
+
+const EXE: &str = "sağ kulak.exe";
+
+fn name(suffix: &str) -> String {
+    format!("{EXE}{suffix}")
+}
+
+fn download(workspace: Workspace, contents: &[u8]) -> Result<Staged> {
+    let mut part = workspace.create_part()?;
+    part.write_all(contents)?;
+    workspace.stage(part, contents.len() as u64, &digest_of(contents))
+}
+
+fn stage(exe: &Path) -> Staged {
+    download(Workspace::open(exe).expect("workspace"), NEW).expect("staged")
+}
+
+fn read(path: &Path) -> Option<Vec<u8>> {
+    fs::read(path).ok()
+}
+
+/// One of the ways the exchange can go.
+#[derive(Clone, Copy, Debug)]
+enum Way {
+    Atomic,
+    NoLinks,
+    ReplacingRefused,
+}
+
+impl Way {
+    const ALL: [Self; 3] = [Self::Atomic, Self::NoLinks, Self::ReplacingRefused];
+
+    fn faults(self, exe: &Path) -> Faults {
+        Faults {
+            no_links: matches!(self, Self::NoLinks),
+            refuse_replacing: matches!(self, Self::ReplacingRefused).then(|| exe.to_path_buf()),
+            ..Faults::default()
+        }
+    }
+}
+
+/// A whole update with a stale download from before. Returns the number of
+/// steps it took, those of the drops included.
+fn update(exe: &Path, faults: Faults) -> (Result<()>, usize) {
+    let steps = Arc::new(AtomicUsize::new(0));
+    let files = Box::new(Faulty::new(faults, &steps));
+    let result = Workspace::open_with(exe, files)
+        .and_then(|workspace| download(workspace, NEW))
+        .and_then(Staged::install)
+        .map(drop::<Installed>);
+    (result, steps.load(Ordering::Relaxed))
+}
+
+fn fresh(test: &str) -> (Folder, PathBuf) {
+    let folder = Folder::new(test);
+    let exe = folder.file(EXE, OLD);
+    folder.file(&name(".part"), b"half a downl");
+    (folder, exe)
+}
+
+/// Asserts what must hold after an update that ran to its end.
+fn assert_outcome(folder: &Folder, exe: &Path, result: &Result<()>, context: &str) {
+    match result {
+        Ok(()) => {
+            assert_eq!(read(exe).as_deref(), Some(NEW), "{context}");
+            assert_eq!(
+                read(&folder.path(&name(".old"))).as_deref(),
+                Some(OLD),
+                "{context}"
+            );
+        }
+        Err(Error::RollbackFailed { backup }) => {
+            assert_eq!(read(exe), None, "{context}");
+            assert_eq!(read(backup).as_deref(), Some(OLD), "{context}");
+        }
+        Err(_) => assert_eq!(read(exe).as_deref(), Some(OLD), "{context}"),
+    }
+}
+
+#[test]
+fn a_failure_at_any_step_leaves_the_old_or_the_new_version() {
+    for way in Way::ALL {
+        let mut failures = 0;
+        for step in 0.. {
+            let context = format!("{way:?}, step {step}");
+            let (folder, exe) = fresh("fail");
+            let faults = Faults {
+                at: vec![step],
+                ..way.faults(&exe)
+            };
+            let (result, steps) = update(&exe, faults);
+            assert_outcome(&folder, &exe, &result, &context);
+            assert!(
+                !matches!(result, Err(Error::RollbackFailed { .. })),
+                "{context}"
+            );
+            // Without the stale file being removable the update never starts.
+            if step > 0 {
+                assert!(!folder.path(&name(".part")).exists(), "{context}");
+            }
+            assert!(!folder.path(&name(".new")).exists(), "{context}");
+            assert!(!folder.path(&name(".update-lock")).exists(), "{context}");
+            failures += usize::from(result.is_err());
+            if step >= steps {
+                assert!(result.is_ok(), "{context}: {result:?}");
+                assert_eq!(folder.list(), [EXE, &name(".old")], "{context}");
+                break;
+            }
+        }
+        assert!(failures >= 6, "{way:?}: {failures}");
+    }
+}
+
+#[test]
+fn two_failures_leave_a_version_that_the_error_names() {
+    let mut lost = 0;
+    for way in Way::ALL {
+        for first in 0.. {
+            let mut steps_after_first = 0;
+            for second in first + 1.. {
+                let context = format!("{way:?}, steps {first} and {second}");
+                let (folder, exe) = fresh("fail-twice");
+                let faults = Faults {
+                    at: vec![first, second],
+                    ..way.faults(&exe)
+                };
+                let (result, steps) = update(&exe, faults);
+                assert_outcome(&folder, &exe, &result, &context);
+                lost += usize::from(matches!(result, Err(Error::RollbackFailed { .. })));
+                steps_after_first = steps;
+                clean_up_within(
+                    &Disk,
+                    &Names::of(&exe).unwrap_or(names(&folder)),
+                    Duration::ZERO,
+                );
+                if exe.exists() {
+                    assert_eq!(folder.list(), [EXE], "{context}");
+                }
+                if second >= steps {
+                    break;
+                }
+            }
+            if first >= steps_after_first {
+                break;
+            }
+        }
+    }
+    assert!(lost > 0, "the double failure must have been reached");
+}
+
+/// The names for a program that may be missing.
+fn names(folder: &Folder) -> Names {
+    let other = Folder::new("names-only");
+    let mut names = Names::of(&other.file(EXE, OLD)).expect("names");
+    names.exe = folder.path(EXE);
+    names.part = folder.path(&name(".part"));
+    names.new = folder.path(&name(".new"));
+    names.lock = folder.path(&name(".update-lock"));
+    names
+}
+
+#[test]
+fn a_crash_at_any_step_leaves_a_complete_version() {
+    for way in Way::ALL {
+        let mut windows = 0;
+        for step in 0.. {
+            let context = format!("{way:?}, step {step}");
+            let (folder, exe) = fresh("crash");
+            let faults = Faults {
+                crash: Some(step),
+                ..way.faults(&exe)
+            };
+            let (_, steps) = update(&exe, faults);
+            // The lock file outlives a power loss.
+            folder.file(&name(".update-lock"), b"");
+
+            clean_up_within(&Disk, &names(&folder), Duration::ZERO);
+            if exe.exists() {
+                let contents = read(&exe).expect("readable");
+                assert!(contents == OLD || contents == NEW, "{context}");
+                assert_eq!(folder.list(), [EXE], "{context}");
+                // And nothing is in the way of the next attempt.
+                let (result, _) = update(&exe, way.faults(&exe));
+                assert!(result.is_ok(), "{context}: {result:?}");
+                assert_eq!(read(&exe).as_deref(), Some(NEW), "{context}");
+            } else {
+                windows += 1;
+                let backup = folder.path(&name(".old"));
+                assert_eq!(read(&backup).as_deref(), Some(OLD), "{context}");
+            }
+            if step >= steps {
+                break;
+            }
+        }
+        // Between the two renames, and only there, the path is empty.
+        let expected = usize::from(!matches!(way, Way::Atomic));
+        assert_eq!(windows, expected, "{way:?}");
+    }
+}
+
+/// Undoes an installed update with the given faults.
+fn undo(folder: &Folder, faults: Faults) -> (Result<()>, usize) {
+    let exe = folder.file(EXE, NEW);
+    let backup = folder.file(&name(".old"), OLD);
+    let steps = Arc::new(AtomicUsize::new(0));
+    let files = Faulty::new(faults, &steps);
+    let names = Names::of(&exe).expect("names");
+    let result = swap::undo(&files, &names, backup);
+    (result, steps.load(Ordering::Relaxed))
+}
+
+#[test]
+fn undoing_survives_any_two_failures_and_any_crash() {
+    for busy in [false, true] {
+        let mut combinations = vec![Faults::default()];
+        for first in 0..8 {
+            combinations.push(Faults {
+                crash: Some(first),
+                ..Faults::default()
+            });
+            for second in first..8 {
+                combinations.push(Faults {
+                    at: vec![first, second],
+                    ..Faults::default()
+                });
+            }
+        }
+        for mut faults in combinations {
+            let folder = Folder::new("undo");
+            let exe = folder.path(EXE);
+            faults.refuse_replacing = busy.then(|| exe.clone());
+            let context = format!("{faults:?}");
+            let crashed = faults.crash.is_some();
+            let clean = !crashed && faults.at.is_empty();
+            // Steps 0 to 2 are the replacement, the way out and the way back.
+            let only_way_back_failed = busy && faults.at == [2, 2];
+            let (result, _) = undo(&folder, faults);
+            let backup = folder.path(&name(".old"));
+            let present = read(&exe);
+            match result {
+                Ok(()) => assert_eq!(present.as_deref(), Some(OLD), "{context}"),
+                Err(Error::RollbackFailed { backup: named }) => {
+                    assert_eq!(named, backup, "{context}");
+                    assert_eq!(read(&backup).as_deref(), Some(OLD), "{context}");
+                    assert!(present.is_none_or(|contents| contents == NEW), "{context}");
+                }
+                Err(error) => panic!("{context}: {error}"),
+            }
+            if only_way_back_failed {
+                assert_eq!(read(&exe).as_deref(), Some(NEW), "{context}");
+            }
+            if clean {
+                assert_eq!(folder.list(), [EXE], "{context}");
+            }
+        }
+    }
+}
+
+#[test]
+fn an_update_keeps_the_old_version_until_the_clean_up() {
+    let folder = Folder::new("success");
+    let exe = folder.file(EXE, OLD);
+    let staged = stage(&exe);
+    assert_eq!(folder.list(), [EXE, &name(".new"), &name(".update-lock")]);
+    assert_eq!(read(&exe).as_deref(), Some(OLD));
+    let installed = staged.install().expect("installed");
+    assert_eq!(folder.list(), [EXE, &name(".old"), &name(".update-lock")]);
+    // Nobody may delete the backup while it can still be needed.
+    clean_up(&exe);
+    assert!(folder.path(&name(".old")).exists());
+    drop(installed);
+    assert_eq!(folder.list(), [EXE, &name(".old")]);
+    assert_eq!(read(&exe).as_deref(), Some(NEW));
+    clean_up(&exe);
+    assert_eq!(folder.list(), [EXE]);
+    assert_eq!(read(&exe).as_deref(), Some(NEW));
+}
+
+#[test]
+fn what_is_not_installed_is_deleted() {
+    let folder = Folder::new("drop");
+    let exe = folder.file(EXE, OLD);
+    drop(stage(&exe));
+    assert_eq!(folder.list(), [EXE]);
+
+    let workspace = Workspace::open(&exe).expect("workspace");
+    let mut part = workspace.create_part().expect("part");
+    part.write_all(b"half").expect("written");
+    // The writer may still have its file open.
+    drop(workspace);
+    drop(part);
+    assert_eq!(folder.list(), [EXE]);
+}
+
+#[test]
+fn a_wrong_download_is_refused_and_deleted() {
+    let folder = Folder::new("mismatch");
+    let exe = folder.file(EXE, OLD);
+    for (contents, size) in [
+        (&NEW[1..], NEW.len() - 1),
+        (&b""[..], 0),
+        (NEW, NEW.len() + 1),
+    ] {
+        let workspace = Workspace::open(&exe).expect("workspace");
+        let mut part = workspace.create_part().expect("part");
+        part.write_all(contents).expect("written");
+        let result = workspace.stage(part, size as u64, &digest_of(NEW));
+        assert!(matches!(result, Err(Error::DigestMismatch)));
+        assert_eq!(folder.list(), [EXE]);
+    }
+    assert_eq!(read(&exe).as_deref(), Some(OLD));
+}
+
+#[test]
+fn a_staged_file_that_changed_is_not_installed() {
+    let folder = Folder::new("tampered");
+    let exe = folder.file(EXE, OLD);
+    let staged = stage(&exe);
+    fs::write(folder.path(&name(".new")), b"something else").expect("writable");
+    assert!(matches!(staged.install(), Err(Error::DigestMismatch)));
+    assert_eq!(folder.list(), [EXE]);
+
+    let staged = stage(&exe);
+    fs::remove_file(folder.path(&name(".new"))).expect("deletable");
+    assert!(matches!(staged.install(), Err(Error::Io(_))));
+    assert_eq!(folder.list(), [EXE]);
+    assert_eq!(read(&exe).as_deref(), Some(OLD));
+}
+
+#[test]
+fn a_verified_file_cannot_change_while_it_is_open() {
+    let folder = Folder::new("guard");
+    let new = folder.file("new", NEW);
+    let exe = folder.file(EXE, OLD);
+    let guard = swap::open_verified(&Disk, &new, &digest_of(NEW)).expect("verified");
+    assert!(fs::OpenOptions::new().write(true).open(&new).is_err());
+    assert!(fs::remove_file(&new).is_err());
+    assert!(fs::rename(&new, folder.path("elsewhere")).is_err());
+    assert_eq!(read(&new).as_deref(), Some(NEW), "reading stays possible");
+    Disk.rename_open(&guard, &exe).expect("renamed");
+    assert!(fs::OpenOptions::new().write(true).open(&exe).is_err());
+    drop(guard);
+    assert_eq!(folder.list(), [EXE]);
+    assert_eq!(read(&exe).as_deref(), Some(NEW));
+}
+
+#[test]
+fn a_writer_keeps_a_file_from_being_verified() {
+    let folder = Folder::new("writer");
+    let new = folder.file("new", NEW);
+    let writer = fs::OpenOptions::new().write(true).open(&new).expect("open");
+    let result = swap::open_verified(&Disk, &new, &digest_of(NEW));
+    assert!(matches!(result, Err(Error::Io(_))));
+    drop(writer);
+    assert!(swap::open_verified(&Disk, &new, &digest_of(NEW)).is_ok());
+}
+
+#[test]
+fn one_update_at_a_time() {
+    let folder = Folder::new("busy");
+    let exe = folder.file(EXE, OLD);
+    let other = folder.file("other.exe", OLD);
+    let first = Workspace::open(&exe).expect("workspace");
+    assert!(matches!(Workspace::open(&exe), Err(Error::Busy)));
+    assert!(can_install(&exe), "busy, but possible");
+    drop(Workspace::open(&other).expect("another program is not in the way"));
+
+    // The lock goes with the workspace through all of its stages.
+    let staged = download(first, NEW).expect("staged");
+    assert!(matches!(Workspace::open(&exe), Err(Error::Busy)));
+    let installed = staged.install().expect("installed");
+    assert!(matches!(Workspace::open(&exe), Err(Error::Busy)));
+    drop(installed);
+    assert!(Workspace::open(&exe).is_ok());
+}
+
+#[test]
+fn a_lock_file_without_an_owner_blocks_nobody() {
+    let folder = Folder::new("stale-lock");
+    let exe = folder.file(EXE, OLD);
+    folder.file(&name(".update-lock"), b"");
+    clean_up(&exe);
+    assert_eq!(folder.list(), [EXE]);
+    folder.file(&name(".update-lock"), b"");
+    drop(stage(&exe).install().expect("installed"));
+    assert_eq!(folder.list(), [EXE, &name(".old")]);
+}
+
+#[test]
+fn a_read_only_program_is_replaced() {
+    for way in Way::ALL {
+        let folder = Folder::new("read-only");
+        let exe = folder.file(EXE, OLD);
+        let mut permissions = fs::metadata(&exe).expect("metadata").permissions();
+        permissions.set_readonly(true);
+        fs::set_permissions(&exe, permissions).expect("read-only");
+        assert!(can_install(&exe));
+        let (result, _) = update(&exe, way.faults(&exe));
+        assert!(result.is_ok(), "{way:?}: {result:?}");
+        assert_eq!(read(&exe).as_deref(), Some(NEW));
+        clean_up_within(&Disk, &Names::of(&exe).expect("names"), Duration::ZERO);
+        assert_eq!(folder.list(), [EXE], "{way:?}");
+    }
+}
+
+#[test]
+fn a_missing_program_changes_nothing() {
+    let folder = Folder::new("missing");
+    let exe = folder.path(EXE);
+    folder.file(&name(".old"), OLD);
+    folder.file(&name(".new"), NEW);
+    let before = folder.list();
+    assert!(!can_install(&exe));
+    assert!(matches!(Workspace::open(&exe), Err(Error::Io(_))));
+    clean_up(&exe);
+    // The program can also disappear after its names were made.
+    clean_up_within(&Disk, &names(&folder), Duration::ZERO);
+    assert_eq!(folder.list(), before);
+}
+
+#[test]
+fn folders_with_our_names_are_left_alone() {
+    let folder = Folder::new("squatters");
+    let exe = folder.file(EXE, OLD);
+    let squat = |suffix: &str| {
+        let path = folder.path(&name(suffix));
+        fs::create_dir(&path).expect("folder");
+        path
+    };
+
+    let old = squat(".old");
+    drop(stage(&exe).install().expect("the next backup name is used"));
+    assert_eq!(read(&folder.path(&name(".old2"))).as_deref(), Some(OLD));
+    let start = Instant::now();
+    clean_up(&exe);
+    assert!(
+        start.elapsed() < Duration::from_secs(1),
+        "not worth waiting for"
+    );
+    assert_eq!(folder.list(), [EXE, &name(".old")]);
+    fs::remove_dir(old).expect("still there");
+
+    let part = squat(".part");
+    let workspace = Workspace::open(&exe).expect("workspace");
+    assert!(matches!(workspace.create_part(), Err(Error::Io(_))));
+    drop(workspace);
+    fs::remove_dir(part).expect("still there");
+
+    let new = squat(".new");
+    let workspace = Workspace::open(&exe).expect("workspace");
+    assert!(matches!(download(workspace, NEW), Err(Error::Io(_))));
+    assert_eq!(folder.list(), [EXE, &name(".new")]);
+    fs::remove_dir(new).expect("still there");
+
+    let lock = squat(".update-lock");
+    assert!(!can_install(&exe));
+    assert!(matches!(Workspace::open(&exe), Err(Error::NotWritable)));
+    fs::remove_dir(lock).expect("still there");
+    assert_eq!(folder.list(), [EXE]);
+}
+
+#[test]
+fn without_a_free_backup_name_nothing_changes() {
+    let folder = Folder::new("no-backup");
+    let exe = folder.file(EXE, OLD);
+    let staged = stage(&exe);
+    for path in names(&folder).backups() {
+        fs::write(
+            folder.path(path.file_name().unwrap().to_str().unwrap()),
+            b"x",
+        )
+        .unwrap();
+    }
+    assert!(matches!(staged.install(), Err(Error::Io(_))));
+    assert_eq!(read(&exe).as_deref(), Some(OLD));
+    clean_up(&exe);
+    assert_eq!(folder.list(), [EXE]);
+}
+
+#[test]
+fn the_clean_up_deletes_exactly_our_names() {
+    let folder = Folder::new("clean-up");
+    let exe = folder.file(EXE, OLD);
+    let ours = [
+        ".part", ".new", ".old", ".old2", ".old3", ".old4", ".old5", ".old6", ".old7", ".old8",
+        ".old9",
+    ];
+    let foreign = [
+        ".old0",
+        ".old1",
+        ".old10",
+        ".old2.bak",
+        ".older",
+        ".new2",
+        ".partial",
+        ".bak",
+    ]
+    .map(name);
+    let mut expected = vec![
+        EXE.to_owned(),
+        "other.exe.old".to_owned(),
+        "sağ kulak.old".to_owned(),
+    ];
+    expected.extend(foreign);
+    expected.sort();
+    for path in &expected {
+        folder.file(path, OLD);
+    }
+    for suffix in ours {
+        folder.file(&name(suffix), OLD);
+    }
+    assert_eq!(folder.list().len(), expected.len() + ours.len());
+    clean_up(&exe);
+    assert_eq!(folder.list(), expected);
+}
+
+#[test]
+fn the_clean_up_waits_for_a_file_in_use_but_does_not_hold_the_lock() {
+    use std::os::windows::fs::OpenOptionsExt;
+
+    let folder = Folder::new("clean-up-waits");
+    let exe = folder.file(EXE, OLD);
+    let old = folder.file(&name(".old"), OLD);
+    let in_use = fs::OpenOptions::new()
+        .read(true)
+        .share_mode(1)
+        .open(&old)
+        .expect("open");
+    std::thread::scope(|scope| {
+        scope.spawn(|| clean_up(&exe));
+        std::thread::sleep(Duration::from_millis(100));
+        drop(Lock::acquire(&Names::of(&exe).expect("names")).expect("free in between"));
+        assert!(old.exists());
+        drop(in_use);
+    });
+    assert_eq!(folder.list(), [EXE]);
+}
+
+#[test]
+fn a_folder_that_is_not_writable_is_noticed() {
+    let folder = Folder::new("denied");
+    let exe = folder.file(EXE, OLD);
+    assert!(can_install(&exe));
+    assert_eq!(folder.list(), [EXE], "asking leaves nothing behind");
+    // Everyone (S-1-1-0) may no longer add files.
+    let status = Command::new(r"C:\Windows\System32\icacls.exe")
+        .arg(folder.root())
+        .args(["/deny", "*S-1-1-0:(WD)"])
+        .creation_flags(CREATE_NO_WINDOW.0)
+        .stdout(Stdio::null())
+        .status()
+        .expect("icacls");
+    assert!(status.success());
+    assert!(!can_install(&exe));
+    assert!(matches!(Workspace::open(&exe), Err(Error::NotWritable)));
+    clean_up(&exe);
+    assert_eq!(folder.list(), [EXE]);
+}
+
+#[test]
+fn a_linked_program_is_replaced_at_its_real_place() {
+    let folder = Folder::new("link");
+    let exe = folder.file(EXE, OLD);
+    let links = Folder::new("link-elsewhere");
+    let link = links.path("link.exe");
+    if let Err(error) = std::os::windows::fs::symlink_file(&exe, &link) {
+        eprintln!("skipped, this user may not create links: {error}");
+        return;
+    }
+    drop(stage(&link).install().expect("installed"));
+    assert!(link.is_symlink());
+    assert_eq!(read(&link).as_deref(), Some(NEW));
+    assert_eq!(folder.list(), [EXE, &name(".old")]);
+    clean_up(&link);
+    assert_eq!(folder.list(), [EXE]);
+    assert_eq!(links.list(), ["link.exe"]);
+}
+
+#[test]
+fn a_very_long_path_works() {
+    let folder = Folder::new("long");
+    let deep = folder.path(&"derin".repeat(30)).join("klasör".repeat(20));
+    fs::create_dir_all(&deep).expect("folders");
+    let exe = deep.join(EXE);
+    assert!(exe.as_os_str().len() > 300);
+    for way in Way::ALL {
+        fs::write(&exe, OLD).expect("writable");
+        assert!(can_install(&exe));
+        // The refusal is by path, so ask for the one that will be used.
+        let real = Names::of(&exe).expect("names").exe;
+        let (result, _) = update(&exe, way.faults(&real));
+        assert!(result.is_ok(), "{way:?}: {result:?}");
+        assert_eq!(read(&exe).as_deref(), Some(NEW));
+        clean_up(&exe);
+        assert_eq!(fs::read_dir(&deep).expect("folder").count(), 1);
+    }
+}
