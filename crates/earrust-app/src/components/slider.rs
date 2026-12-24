@@ -220,8 +220,9 @@ impl Slider {
         }
     }
 
-    /// To be told when the button or the key is released after a change, and
-    /// about every step of the wheel that changes something.
+    /// To be told of every change that is complete: when the button is up again,
+    /// and as a step, which others may follow, when a key is or after a notch of
+    /// the wheel.
     pub fn on_commit(mut self, on_commit: OnCommit) -> Self {
         self.on_commit = Some(on_commit);
         self
@@ -343,7 +344,7 @@ impl RenderOnce for Slider {
                 if state.update(cx, |state, _| state.release_key(&event.keystroke.key))
                     && let Some(on_commit) = &on_commit
                 {
-                    on_commit(Adjustment::Release, window, cx);
+                    on_commit(Adjustment::Step, window, cx);
                 }
             }
         };
@@ -682,21 +683,21 @@ mod tests {
     }
 
     #[test]
-    fn a_held_key_is_heard_once_when_it_comes_up() {
+    fn a_held_key_is_reported_once_when_it_comes_up() {
         // Windows waits before it repeats a key, by half a second or so.
         let repeats = (0..40).map(|index| 500 + index * 33);
         let mut state = slider();
-        let mut heard = Vec::new();
+        let mut reported = Vec::new();
         for ms in 0..2500 {
             if ms == 0 || repeats.clone().any(|at| at == ms) {
                 // At the end of the track there is nothing left to change.
                 state.press_key("right", ms > 0, ms < 1000);
             }
             if ms == 2000 && state.release_key("right") {
-                heard.push(ms);
+                reported.push(ms);
             }
         }
-        assert_eq!(heard, [2000]);
+        assert_eq!(reported, [2000]);
         assert!(!state.release_key("right"), "only once");
     }
 

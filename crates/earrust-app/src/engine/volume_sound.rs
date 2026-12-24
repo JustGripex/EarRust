@@ -10,16 +10,18 @@ use super::bridge::Source;
 use crate::platform;
 use crate::preferences::Preferences;
 
-/// Steps of a wheel follow each other faster than this, unless they are meant
-/// one by one.
+/// Notches of a wheel and taps on a key follow each other faster than this,
+/// unless they are meant one by one.
 const PAUSE: Duration = Duration::from_millis(200);
 
 /// How the user has changed a volume.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Adjustment {
-    /// By a notch of the wheel. More may follow, and nothing tells the last.
+    /// By a notch of the wheel, or with a key that is up again now. More may
+    /// follow, and nothing tells the last. Each sound would cut off the one
+    /// before.
     Step,
-    /// With a button of the mouse or a key that is up again now.
+    /// With the button of the mouse, which is up again now.
     Release,
 }
 
@@ -197,6 +199,15 @@ mod tests {
         assert_eq!(played(&long), [500 + 59 * 33 + 200]);
         // With a break in between.
         assert_eq!(played(&[(0, Step), (150, Step), (900, Step)]), [350, 1100]);
+    }
+
+    /// The slider reports a key when it comes up, however long it was held.
+    #[test]
+    fn keys_are_heard_once_after_the_last_came_up() {
+        assert_eq!(played(&[(80, Step)]), [280], "a single tap");
+        assert_eq!(played(&[(2000, Step)]), [2200], "held for two seconds");
+        let taps = [80, 180, 280, 380, 480].map(|up| (up, Step));
+        assert_eq!(played(&taps), [680]);
     }
 
     #[test]
