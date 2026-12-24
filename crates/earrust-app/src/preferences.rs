@@ -8,7 +8,7 @@ use gpui::{App, Context, Entity, Global, Task};
 use crate::autostart::Autostart;
 use crate::settings::store::Store;
 use crate::settings::{Change, Language, Settings, SettingsFile};
-use crate::strings::Strings;
+use crate::strings::Translation;
 
 pub struct Preferences {
     store: Store,
@@ -23,13 +23,13 @@ pub struct PreferencesHandle(pub Entity<Preferences>);
 
 impl Global for PreferencesHandle {}
 
-/// The text table in use.
-pub struct ActiveStrings(pub &'static Strings);
+/// The language in use, with its texts and its font.
+pub struct ActiveLanguage(pub &'static Translation);
 
-impl Global for ActiveStrings {}
+impl Global for ActiveLanguage {}
 
-impl ActiveStrings {
-    pub fn get(cx: &App) -> &'static Strings {
+impl ActiveLanguage {
+    pub fn get(cx: &App) -> &'static Translation {
         cx.global::<Self>().0
     }
 }

@@ -10,7 +10,9 @@ use gpui::{
 
 use super::picker_row::highlight;
 use super::settings_page::{hint, title};
-use super::{OnClick, OnKey, OnPointer, OnTrigger, SettingsScroll, chevron, glyph, icon};
+use super::{
+    OnClick, OnKey, OnPointer, OnTrigger, SettingsScroll, Typography, chevron, glyph, icon,
+};
 use crate::flyout::{Layout, SettingsRow};
 use crate::motion;
 use crate::theme::Theme;
@@ -119,6 +121,8 @@ impl RenderOnce for OptionTrigger {
 pub struct OptionRow {
     pub id: ElementId,
     pub name: SharedString,
+    /// Of the language that the name is written in.
+    pub language_font: Option<&'static str>,
     /// The value in use.
     pub is_current: bool,
     pub highlighted: bool,
@@ -147,6 +151,7 @@ impl RenderOnce for OptionRow {
                     .flex_1()
                     .min_w_0()
                     .truncate()
+                    .text_font(self.language_font)
                     .text_color(color.text)
                     .child(self.name.clone()),
             )

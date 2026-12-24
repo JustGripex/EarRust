@@ -63,6 +63,8 @@ pub const ICON_FONT: &str = "Segoe Fluent Icons";
 const ICON_FONT_FALLBACK: &str = "Segoe MDL2 Assets";
 const TEXT_FONT: &str = "Segoe UI Variable Text";
 const DISPLAY_FONT: &str = "Segoe UI Variable Display";
+/// Comes before the font of the language, so that Latin letters and digits look
+/// the same in all of them.
 const FONT_FALLBACK: &str = "Segoe UI";
 
 /// Glyphs of [`ICON_FONT`].
@@ -130,8 +132,13 @@ pub fn on_mute_key(on_mute: OnClick) -> impl Fn(&KeyDownEvent, &mut Window, &mut
 /// Handler for a volume change.
 pub type OnChange = Rc<dyn Fn(Change, &mut Window, &mut App)>;
 
-fn fallback(name: &str) -> FontFallbacks {
-    FontFallbacks::from_fonts(vec![name.to_owned()])
+/// For what the font itself does not have, in this order.
+fn fallbacks<'a>(names: impl IntoIterator<Item = &'a str>) -> FontFallbacks {
+    FontFallbacks::from_fonts(names.into_iter().map(str::to_owned).collect())
+}
+
+fn text_fallbacks(language_font: Option<&str>) -> FontFallbacks {
+    fallbacks(std::iter::once(FONT_FALLBACK).chain(language_font))
 }
 
 /// One icon, centered in a box of its own size.
@@ -145,7 +152,7 @@ pub fn icon(glyph: &'static str, size: Pixels, color: Rgba) -> impl IntoElement 
         .text_size(size)
         .line_height(size);
     element.text_style().font_family = Some(ICON_FONT.into());
-    element.text_style().font_fallbacks = Some(fallback(ICON_FONT_FALLBACK));
+    element.text_style().font_fallbacks = Some(fallbacks([ICON_FONT_FALLBACK]));
     element.text_color(color).child(SharedString::from(glyph))
 }
 
@@ -167,18 +174,19 @@ fn chevron(expanded: bool, size: Pixels, color: Rgba) -> impl IntoElement {
         })
 }
 
-/// Typography shared by whole views.
+/// Typography shared by whole views. `language_font` is that of the
+/// [`Translation`](crate::strings::Translation) that the text is written in.
 pub trait Typography: Styled + Sized {
-    fn text_font(mut self) -> Self {
+    fn text_font(mut self, language_font: Option<&str>) -> Self {
         self.text_style().font_family = Some(TEXT_FONT.into());
-        self.text_style().font_fallbacks = Some(fallback(FONT_FALLBACK));
+        self.text_style().font_fallbacks = Some(text_fallbacks(language_font));
         self
     }
 
     /// Large light numerals.
-    fn display_font(mut self) -> Self {
+    fn display_font(mut self, language_font: Option<&str>) -> Self {
         self.text_style().font_family = Some(DISPLAY_FONT.into());
-        self.text_style().font_fallbacks = Some(fallback(FONT_FALLBACK));
+        self.text_style().font_fallbacks = Some(text_fallbacks(language_font));
         self.font_weight(FontWeight::LIGHT).tabular()
     }
 
@@ -189,3 +197,17 @@ pub trait Typography: Styled + Sized {
 }
 
 impl<T: Styled> Typography for T {}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_font_of_the_language_comes_after_segoe_ui() {
+        assert_eq!(text_fallbacks(None).fallback_list(), ["Segoe UI"]);
+        assert_eq!(
+            text_fallbacks(Some("Malgun Gothic")).fallback_list(),
+            ["Segoe UI", "Malgun Gothic"]
+        );
+    }
+}

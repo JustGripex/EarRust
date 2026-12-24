@@ -10,6 +10,7 @@ use super::{MuteButton, OnChange, OnClick, Slider, SliderSize, Typography};
 use crate::engine::Target;
 use crate::flyout::Layout;
 use crate::motion;
+use crate::preferences::ActiveLanguage;
 use crate::strings::Strings;
 use crate::theme::Theme;
 use crate::theme::color::mix;
@@ -76,6 +77,7 @@ impl RenderOnce for Numeral {
         let layout = Layout::new(&theme);
         let (color, metric) = (theme.color, theme.metric);
         let muted = self.muted;
+        let font = ActiveLanguage::get(cx).font;
 
         // Puts the unit on the numeral's baseline: text is centered in its line,
         // with the baseline 0.414 em below the center in Segoe UI.
@@ -96,7 +98,7 @@ impl RenderOnce for Numeral {
                             .gap(px(4.0))
                             .child(
                                 div()
-                                    .display_font()
+                                    .display_font(font)
                                     .text_size(metric.text_numeral)
                                     .line_height(layout.numeral_height())
                                     .text_color(ink)

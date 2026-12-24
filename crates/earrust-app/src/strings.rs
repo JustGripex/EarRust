@@ -11,15 +11,21 @@
 use std::fmt;
 
 /// Declares the tables and [`LANGUAGES`], in the order of the picker. Of each
-/// language: its module, its tag, its name in the language itself, and the
-/// Windows language ids it stands for.
+/// language: its module, its tag, its name in the language itself, the Windows
+/// language ids it stands for and, only if it needs one, its font.
 ///
 /// - The **tag** goes into the settings file, so it never changes. It has a
 ///   region only where that tells two tables apart or says which one this is.
 /// - An **id** is either a primary language (up to 0x3ff), with all its regions,
 ///   or a full id, which wins over the primary language of another table.
+/// - The **font** is for the characters that Segoe UI does not have. Without it
+///   Windows picks one for each character, going by its own language and not by
+///   ours: Chinese then comes in several fonts within a word, or in Japanese
+///   shapes. It has to be a font that every Windows 11 has.
 macro_rules! translations {
-    ($($module:ident: $tag:literal, $name:literal, $langids:expr;)+) => {
+    (@font) => { None };
+    (@font $font:literal) => { Some($font) };
+    ($($module:ident: $tag:literal, $name:literal, $langids:expr $(, $font:literal)?;)+) => {
         $(mod $module;)+
 
         pub static LANGUAGES: &[Translation] = &[
@@ -27,6 +33,7 @@ macro_rules! translations {
                 tag: $tag,
                 name: $name,
                 langids: &$langids,
+                font: translations!(@font $($font)?),
                 strings: &$module::STRINGS,
             },)+
         ];
@@ -37,7 +44,19 @@ macro_rules! translations {
 // names: Latin script, Cyrillic, then Japanese, Korean and Chinese.
 translations! {
     en: "en", "English", [0x09];
+    de: "de", "Deutsch", [0x07];
+    es: "es", "Español", [0x0a];
+    fr: "fr", "Français", [0x0c];
+    pt_br: "pt-BR", "Português (Brasil)", [0x16];
     tr: "tr", "Türkçe", [0x1f];
+    ru: "ru", "Русский", [0x19];
+    uk: "uk", "Українська", [0x22];
+    ja: "ja", "日本語", [0x11], "Yu Gothic UI";
+    ko: "ko", "한국어", [0x12], "Malgun Gothic";
+    // All Chinese that is not one of the regions below.
+    zh_cn: "zh-CN", "简体中文", [0x04], "Microsoft YaHei UI";
+    // Taiwan, Hong Kong, Macao and "Chinese (Traditional)" as such.
+    zh_tw: "zh-TW", "繁體中文", [0x0404, 0x0c04, 0x1404, 0x7c04], "Microsoft JhengHei UI";
 }
 
 /// A language that EarRust speaks.
@@ -47,7 +66,21 @@ pub struct Translation {
     /// In the language itself.
     pub name: &'static str,
     langids: &'static [u16],
+    /// For the characters that Segoe UI does not have.
+    pub font: Option<&'static str>,
     pub strings: &'static Strings,
+}
+
+impl Translation {
+    /// For a Windows language id.
+    pub fn for_langid(langid: u16) -> &'static Self {
+        by_langid(LANGUAGES, langid)
+    }
+
+    /// For a language tag such as `tr` or `en-US`.
+    pub fn for_tag(tag: &str) -> Option<&'static Self> {
+        by_tag(LANGUAGES, tag)
+    }
 }
 
 /// There is one of each, so the tag says it all.
@@ -256,16 +289,6 @@ impl Strings {
         let tenths = (bytes / (MIB / 10)).max(10);
         let number = format!("{}{}{}", tenths / 10, self.decimal_mark, tenths % 10);
         fill(self.megabytes, &number)
-    }
-
-    /// Table for a Windows language id.
-    pub fn for_langid(langid: u16) -> &'static Self {
-        by_langid(LANGUAGES, langid).strings
-    }
-
-    /// Table for a language tag such as `tr` or `en-US`.
-    pub fn for_tag(tag: &str) -> Option<&'static Self> {
-        by_tag(LANGUAGES, tag).map(|language| language.strings)
     }
 }
 

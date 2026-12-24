@@ -16,6 +16,7 @@ use super::super::pointer_guard::Pointer;
 use super::devices::{on_screen, resize_duration};
 use super::{FlyoutView, scroll_indicator, scrollbar, tab_stop};
 use crate::components::{OnPointer, OptionRow, OptionTrigger, glyph};
+use crate::preferences::ActiveLanguage;
 use crate::settings::Language;
 use crate::theme::Theme;
 
@@ -234,6 +235,10 @@ impl FlyoutView {
         OptionRow {
             id: ElementId::from(SharedString::from(tag)),
             name: language.name(self.strings).into(),
+            language_font: match language {
+                Language::System => ActiveLanguage::get(cx).font,
+                Language::Fixed(language) => language.font,
+            },
             is_current,
             highlighted: self.languages.picker.highlighted() == Some(tag),
             on_hover: pointer(Picker::hover),

@@ -37,7 +37,7 @@ use crate::components::{
 };
 use crate::engine::{Level, MeterBank, Mixer, Status, Target, Visualizer};
 use crate::motion::{self, Easing, Tween};
-use crate::preferences::{ActiveStrings, Preferences, PreferencesHandle};
+use crate::preferences::{ActiveLanguage, Preferences, PreferencesHandle};
 use crate::strings::Strings;
 use crate::theme::Theme;
 use crate::updates::{Updates, UpdatesHandle};
@@ -121,13 +121,13 @@ impl FlyoutView {
         let now = Instant::now();
         let preferences = cx.global::<PreferencesHandle>().0.clone();
         let updates = cx.global::<UpdatesHandle>().0.clone();
-        let strings = ActiveStrings::get(cx);
+        let strings = ActiveLanguage::get(cx).strings;
         let info = settings::update_info(updates.read(cx));
         let subscriptions = vec![
             cx.observe_self(Self::redraw_everything),
             cx.observe(&preferences, |_, _, cx| cx.notify()),
-            cx.observe_global::<ActiveStrings>(|this, cx| {
-                this.strings = ActiveStrings::get(cx);
+            cx.observe_global::<ActiveLanguage>(|this, cx| {
+                this.strings = ActiveLanguage::get(cx).strings;
                 this.pill = pill_text(&this.update_info(cx), this.strings);
                 cx.notify();
             }),
@@ -639,7 +639,7 @@ impl Render for FlyoutView {
             .track_focus(&self.root_focus)
             .on_key_down(cx.listener(Self::on_key))
             .capture_any_mouse_down(cx.listener(Self::on_press))
-            .text_font()
+            .text_font(ActiveLanguage::get(cx).font)
             .text_size(theme.metric.text_body)
             .text_color(theme.color.text)
             .bg(theme.color.surface)

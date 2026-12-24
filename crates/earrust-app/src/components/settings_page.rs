@@ -11,6 +11,7 @@ use gpui::{
 use super::footer::version_chip;
 use super::{IconButton, OnClick, OptionTrigger, Switch, Typography, UpdateCard, glyph, icon};
 use crate::flyout::{Layout, SettingsRow};
+use crate::preferences::ActiveLanguage;
 use crate::settings::Settings;
 use crate::strings::Strings;
 use crate::theme::Theme;
@@ -88,7 +89,7 @@ impl RenderOnce for SettingsPage {
             )
             .child(
                 div()
-                    .display_font()
+                    .display_font(ActiveLanguage::get(cx).font)
                     .text_size(metric.text_unit)
                     .text_color(color.text)
                     .child(strings.settings),

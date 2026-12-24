@@ -19,9 +19,9 @@ use crate::platform::instance::Identity;
 use crate::platform::menu::{self, MenuChoice};
 use crate::platform::run_key::RunKey;
 use crate::platform::{self, locale, taskbar};
-use crate::preferences::{ActiveStrings, Preferences, PreferencesHandle};
+use crate::preferences::{ActiveLanguage, Preferences, PreferencesHandle};
 use crate::settings::{Settings, SettingsFile};
-use crate::strings::Strings;
+use crate::strings::Translation;
 use crate::theme::{Mode, ThemeSource};
 use crate::tray::{Speaker, Tray, TrayEvent, TrayFace};
 use crate::updates::{self, Ending, LastCheck, Relaunched, Updates, UpdatesHandle};
@@ -37,7 +37,7 @@ const QUIT_PATIENCE: Duration = Duration::from_secs(120);
 
 struct Shell {
     /// Language forced by the command line.
-    fixed_strings: Option<&'static Strings>,
+    fixed_language: Option<&'static Translation>,
     _watcher: Option<ThemeWatcher>,
     theme: ThemeSource,
     mixer: Entity<Mixer>,
@@ -87,8 +87,8 @@ pub fn start(
     });
     cx.set_global(UpdatesHandle(new_versions.clone()));
 
-    let strings = strings(options.strings, settings);
-    cx.set_global(ActiveStrings(strings));
+    let language = language(options.language, settings);
+    cx.set_global(ActiveLanguage(language));
     let system = SystemTheme::read();
     let theme = ThemeSource::new((&system).into(), settings.animations, options.theme);
     Icons::install(cx)?;
@@ -96,7 +96,7 @@ pub fn start(
 
     let (bridge, updates) = Bridge::start(options.source)?;
     let mixer = cx.new(|_| Mixer::new(bridge));
-    let (tray, events) = Tray::new(face(&mixer, cx), strings, identity)?;
+    let (tray, events) = Tray::new(face(&mixer, cx), language.strings, identity)?;
     let tray = Rc::new(tray);
     let flyout = cx.new(|cx| {
         let for_rect = tray.clone();
@@ -190,7 +190,7 @@ pub fn start(
             .detach();
         }
         Shell {
-            fixed_strings: options.strings,
+            fixed_language: options.language,
             theme,
             _watcher: watcher.ok(),
             mixer,
@@ -285,9 +285,9 @@ impl Shell {
     }
 
     fn adopt_settings(&mut self, settings: Settings, cx: &mut Context<Self>) {
-        let strings = strings(self.fixed_strings, settings);
-        cx.set_global(ActiveStrings(strings));
-        self.tray.set_strings(strings);
+        let language = language(self.fixed_language, settings);
+        cx.set_global(ActiveLanguage(language));
+        self.tray.set_strings(language.strings);
         self.theme.set_animations(settings.animations);
         self.adopt_theme(cx);
     }
@@ -309,8 +309,8 @@ impl Shell {
 }
 
 /// A language forced by the command line wins over the setting.
-fn strings(fixed: Option<&'static Strings>, settings: Settings) -> &'static Strings {
-    fixed.unwrap_or_else(|| settings.language.strings(locale::ui_language()))
+fn language(fixed: Option<&'static Translation>, settings: Settings) -> &'static Translation {
+    fixed.unwrap_or_else(|| settings.language.resolve(locale::ui_language()))
 }
 
 /// The real startup setting is reserved for real use.

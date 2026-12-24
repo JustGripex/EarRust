@@ -6,6 +6,7 @@ use gpui::{
 };
 
 use super::Typography;
+use crate::preferences::ActiveLanguage;
 use crate::theme::Theme;
 use crate::theme::color::over;
 
@@ -33,7 +34,7 @@ impl Render for Tooltip {
         div()
             // Longer texts wrap instead of being cut off by the window.
             .max_w(window.viewport_size().width - px(16.0))
-            .text_font()
+            .text_font(ActiveLanguage::get(cx).font)
             .text_size(theme.metric.text_small)
             .text_color(theme.color.text)
             .bg(over(theme.color.card, theme.color.surface_solid))

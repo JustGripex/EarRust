@@ -52,11 +52,11 @@ impl Language {
         }
     }
 
-    /// The text table to use; `system` is the Windows display language id.
-    pub fn strings(self, system: u16) -> &'static Strings {
+    /// The language to use; `system` is the Windows display language id.
+    pub fn resolve(self, system: u16) -> &'static Translation {
         match self {
-            Self::System => Strings::for_langid(system),
-            Self::Fixed(language) => language.strings,
+            Self::System => Translation::for_langid(system),
+            Self::Fixed(language) => language,
         }
     }
 }
@@ -326,10 +326,16 @@ mod tests {
     fn a_picked_language_wins_over_windows() {
         const UNKNOWN: u16 = 0;
         const TURKISH: u16 = 0x041f;
-        assert_eq!(Language::System.strings(TURKISH), Strings::turkish());
-        assert_eq!(Language::System.strings(UNKNOWN), Strings::english());
-        assert_eq!(language("en").strings(TURKISH), Strings::english());
-        assert_eq!(language("tr").strings(UNKNOWN), Strings::turkish());
+        const TAIWANESE: u16 = 0x0404;
+        for (picked, system, tag) in [
+            (Language::System, TURKISH, "tr"),
+            (Language::System, TAIWANESE, "zh-TW"),
+            (Language::System, UNKNOWN, "en"),
+            (language("en"), TURKISH, "en"),
+            (language("tr"), UNKNOWN, "tr"),
+        ] {
+            assert_eq!(picked.resolve(system).tag, tag, "{picked:?}");
+        }
     }
 
     #[test]
@@ -350,7 +356,10 @@ mod tests {
     fn values_from_the_first_version_mean_the_same() {
         assert_eq!(Language::from_tag("system"), Some(Language::System));
         for (tag, strings) in [("en", Strings::english()), ("tr", Strings::turkish())] {
-            assert!(std::ptr::eq(language(tag).strings(0), strings), "{tag}");
+            assert!(
+                std::ptr::eq(language(tag).resolve(0).strings, strings),
+                "{tag}"
+            );
         }
     }
 }

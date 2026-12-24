@@ -13,7 +13,7 @@ use std::path::PathBuf;
 use earrust_update::{Endpoint, HANDOVER_FLAG, Version};
 
 use crate::engine::Source;
-use crate::strings::{LANGUAGES, Strings};
+use crate::strings::{LANGUAGES, Translation};
 use crate::theme::color::parse_hex;
 use crate::theme::{Mode, ThemeOverrides};
 
@@ -62,7 +62,7 @@ pub struct Options {
     pub settings: bool,
     pub source: Source,
     pub theme: ThemeOverrides,
-    pub strings: Option<&'static Strings>,
+    pub language: Option<&'static Translation>,
     pub config: Option<PathBuf>,
     pub timings: bool,
     /// Process id of the version that started this one to take over from it.
@@ -105,7 +105,7 @@ impl Options {
             settings: false,
             source: Source::System,
             theme: ThemeOverrides::default(),
-            strings: None,
+            language: None,
             config: None,
             timings: false,
             after_update: None,
@@ -199,8 +199,9 @@ impl Options {
             }
             "--lang" => {
                 let tag = text()?;
-                let strings = Strings::for_tag(tag);
-                self.strings = Some(strings.ok_or_else(|| format!("unsupported language: {tag}"))?);
+                let language = Translation::for_tag(tag);
+                self.language =
+                    Some(language.ok_or_else(|| format!("unsupported language: {tag}"))?);
                 return Ok(next.cloned());
             }
             "--config" => {
@@ -273,11 +274,7 @@ mod tests {
     fn every_language_can_be_asked_for() {
         for language in LANGUAGES {
             let options = parse(&["--lang", language.tag]).expect("valid");
-            assert!(
-                options
-                    .strings
-                    .is_some_and(|it| std::ptr::eq(it, language.strings))
-            );
+            assert_eq!(options.language, Some(language));
             assert!(usage().contains(language.tag));
         }
         assert!(!usage().contains(['{', '}']));

@@ -27,6 +27,7 @@ fn many() -> Vec<Translation> {
         tag,
         name: tag,
         langids,
+        font: None,
         strings: Strings::english(),
     })
     .into()
@@ -151,6 +152,21 @@ fn tags_that_are_out_in_the_world_stay() {
     }
 }
 
+/// A name that no font has would go unnoticed: Windows then picks one itself.
+#[test]
+fn only_languages_that_segoe_ui_cannot_write_have_a_font() {
+    for language in LANGUAGES {
+        let font = match language.tag {
+            "ja" => Some("Yu Gothic UI"),
+            "ko" => Some("Malgun Gothic"),
+            "zh-CN" => Some("Microsoft YaHei UI"),
+            "zh-TW" => Some("Microsoft JhengHei UI"),
+            _ => None,
+        };
+        assert_eq!(language.font, font, "{language:?}");
+    }
+}
+
 #[test]
 fn every_id_leads_to_its_own_language() {
     let many = many();
@@ -173,7 +189,7 @@ fn picks_the_table_from_the_language_id() {
         (0x0000, Strings::english()), // nothing Windows would say
         (0x1000, Strings::english()), // a language without an id of its own
     ] {
-        assert!(std::ptr::eq(Strings::for_langid(langid), table));
+        assert!(std::ptr::eq(Translation::for_langid(langid).strings, table));
     }
 }
 
@@ -210,17 +226,18 @@ fn regions_count_where_there_are_several_tables() {
 
 #[test]
 fn picks_the_table_from_a_tag() {
+    let strings = |tag| Translation::for_tag(tag).map(|language| language.strings);
     for tag in ["tr", "TR", "tr-TR", "tr_TR"] {
-        assert_eq!(Strings::for_tag(tag), Some(Strings::turkish()), "{tag}");
+        assert_eq!(strings(tag), Some(Strings::turkish()), "{tag}");
     }
     for tag in ["EN", "en-US", "en_GB"] {
-        assert_eq!(Strings::for_tag(tag), Some(Strings::english()), "{tag}");
+        assert_eq!(strings(tag), Some(Strings::english()), "{tag}");
     }
     for tag in ["xx", "", "-", "english", "system"] {
-        assert_eq!(Strings::for_tag(tag), None, "{tag}");
+        assert_eq!(strings(tag), None, "{tag}");
     }
     for language in LANGUAGES {
-        assert_eq!(by_tag(LANGUAGES, language.tag), Some(language));
+        assert_eq!(Translation::for_tag(language.tag), Some(language));
     }
 }
 
