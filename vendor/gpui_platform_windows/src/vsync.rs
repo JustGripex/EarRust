@@ -26,7 +26,9 @@ const VSYNC_INTERVAL_THRESHOLD: Duration = Duration::from_millis(1);
 const DEFAULT_VSYNC_INTERVAL: Duration = Duration::from_micros(16_666); // ~60Hz
 
 pub(crate) struct VSyncProvider {
-    interval: Duration,
+    interval: Cell<Duration>,
+    /// Reads the interval again, `None` if there is no sensible one.
+    current_interval: fn() -> Option<Duration>,
     f: Box<dyn Fn() -> bool>,
     last_wait: Cell<Option<Instant>>,
 }
@@ -39,7 +41,8 @@ impl VSyncProvider {
             .unwrap_or(DEFAULT_VSYNC_INTERVAL);
         let f = Box::new(|| unsafe { DwmFlush().is_ok() });
         Self {
-            interval,
+            interval: Cell::new(interval),
+            current_interval,
             f,
             last_wait: Cell::new(None),
         }
@@ -52,11 +55,18 @@ impl VSyncProvider {
         // DwmFlush also returns at once if a vsync has passed since the last
         // call, as it has when the worker was parked. The next call does wait,
         // even if the vsync is less than the threshold away by then.
-        let missed_vsync = (self.last_wait.get())
-            .is_none_or(|last| vsync_start.saturating_duration_since(last) >= self.interval);
-        if missed_vsync && wait_succeeded && elapsed < VSYNC_INTERVAL_THRESHOLD {
-            wait_succeeded = (self.f)();
-            elapsed = VSYNC_INTERVAL_THRESHOLD;
+        if wait_succeeded && elapsed < VSYNC_INTERVAL_THRESHOLD {
+            // The display may have changed its refresh rate.
+            if let Some(interval) = (self.current_interval)() {
+                self.interval.set(interval);
+            }
+            let missed_vsync = self.last_wait.get().is_none_or(|last| {
+                vsync_start.saturating_duration_since(last) >= self.interval.get()
+            });
+            if missed_vsync {
+                wait_succeeded = (self.f)();
+                elapsed = VSYNC_INTERVAL_THRESHOLD;
+            }
         }
         // DwmFlush and DCompositionWaitForCompositorClock returns very early
         // instead of waiting until vblank when the monitor goes to sleep or is
@@ -67,7 +77,7 @@ impl VSyncProvider {
         // but it shouldn't happen often.
         let source = if !wait_succeeded || elapsed < VSYNC_INTERVAL_THRESHOLD {
             log::trace!("VSyncProvider::wait_for_vsync() took less time than expected");
-            std::thread::sleep(self.interval);
+            std::thread::sleep(self.interval.get());
             FrameRequestSource::LocalSchedule
         } else {
             FrameRequestSource::NativeCallback
@@ -75,6 +85,20 @@ impl VSyncProvider {
         self.last_wait.set(Some(Instant::now()));
         source
     }
+}
+
+/// Like `get_dwm_interval`, for a thread that has an interval already: values
+/// that make no sense are left out instead of replaced.
+fn current_interval() -> Option<Duration> {
+    let mut timing_info = DWM_TIMING_INFO {
+        cbSize: std::mem::size_of::<DWM_TIMING_INFO>() as u32,
+        ..Default::default()
+    };
+    unsafe { DwmGetCompositionTimingInfo(HWND::default(), &mut timing_info) }.ok()?;
+    let interval = retrieve_duration(timing_info.qpcRefreshPeriod, *QPC_TICKS_PER_SECOND);
+    (VSYNC_INTERVAL_THRESHOLD..=Duration::from_secs(1))
+        .contains(&interval)
+        .then_some(interval)
 }
 
 fn get_dwm_interval() -> Result<Duration> {
@@ -109,7 +133,8 @@ mod tests {
     #[test]
     fn successful_compositor_wait_reports_native_callback() {
         let provider = VSyncProvider {
-            interval: Duration::ZERO,
+            interval: Cell::new(Duration::ZERO),
+            current_interval: || None,
             f: Box::new(|| {
                 std::thread::sleep(VSYNC_INTERVAL_THRESHOLD * 2);
                 true
@@ -126,7 +151,8 @@ mod tests {
     #[test]
     fn failed_compositor_wait_reports_local_schedule_even_after_threshold() {
         let provider = VSyncProvider {
-            interval: Duration::ZERO,
+            interval: Cell::new(Duration::ZERO),
+            current_interval: || None,
             f: Box::new(|| {
                 std::thread::sleep(VSYNC_INTERVAL_THRESHOLD * 2);
                 false
@@ -141,7 +167,8 @@ mod tests {
     fn an_early_return_only_counts_right_after_the_last_wait() {
         let calls = std::rc::Rc::new(Cell::new(0));
         let provider = VSyncProvider {
-            interval: Duration::from_millis(100),
+            interval: Cell::new(Duration::from_millis(100)),
+            current_interval: || None,
             f: Box::new({
                 let calls = calls.clone();
                 move || {
@@ -161,5 +188,22 @@ mod tests {
         // If it still does not wait, the monitor sleeps.
         assert_eq!(provider.wait_for_vsync(), FrameRequestSource::LocalSchedule);
         assert_eq!(calls.get(), 3);
+    }
+
+    #[test]
+    fn a_faster_display_is_noticed_before_an_early_return_is_judged() {
+        let provider = VSyncProvider {
+            interval: Cell::new(Duration::from_secs(60)),
+            current_interval: || Some(Duration::from_millis(2)),
+            f: Box::new(|| true),
+            last_wait: Cell::new(Instant::now().checked_sub(Duration::from_millis(10))),
+        };
+
+        // Not a sleeping monitor: vsyncs have passed at the new rate.
+        assert_eq!(
+            provider.wait_for_vsync(),
+            FrameRequestSource::NativeCallback
+        );
+        assert_eq!(provider.interval.get(), Duration::from_millis(2));
     }
 }

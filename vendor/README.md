@@ -39,15 +39,19 @@ Changed files, each with a notice in its first line: `direct_manipulation.rs`, `
 - `vsync.rs`: `DwmFlush` returns at once if a refresh has passed since the last call, which is the
   rule after a pause. GPUI takes that for a sleeping monitor and waits for a whole refresh on top,
   out of step with the display. Here it is called once more instead, which does wait for the vsync.
+  To tell the two apart it has to know the refresh interval, so it reads that again on such a
+  return, and not only when the thread starts.
 - 0.3.0 has no window registry. What #711 and #757 do in `window/registry.rs` is the function
   `request_frames` in `platform.rs`, and the state that belongs to it is in `TrackedWindow`.
 - 0.3.0 starts the thread with `std::thread`, and `draw` returns nothing.
 - #757 also adds a line to `gpui` itself, which asks for another frame if one is requested while
   GPUI is drawing already. `gpui` is not vendored: GPUI asks for a frame at the end of every update
   while a window is dirty or has something to present, and that includes the update the interrupted
-  drawing belongs to.
-- The tests of #711 and #757 that open windows need helpers 0.3.0 does not have. The tests of
-  `vsync_worker.rs` are here.
+  drawing belongs to. It does not include a forced redraw of one window that is put off because
+  another one is being drawn, which takes a lost graphics device and two windows in one process.
+  Such a redraw waits for whatever asks for the next frame. EarRust opens one window per process.
+- The tests of #711 and #757 that open windows need helpers 0.3.0 does not have, so they are left
+  out, and with them `VsyncWorker::woken_by`. The tests of `vsync_worker.rs` are here.
 
 ### When GPUI is upgraded
 
@@ -66,9 +70,8 @@ Otherwise:
 
 `cargo` warns that the patch was not used if the versions no longer match.
 
-To run the tests of the crate, copy it out of the repository first, so that nothing is left behind:
+The tests of the two files with most of the change, which the workspace does not run:
 
 ```powershell
-Copy-Item -Recurse vendor\gpui_platform_windows $env:TEMP\gpui_platform_windows
-cargo test --manifest-path $env:TEMP\gpui_platform_windows\Cargo.toml --lib vsync
+cargo test --locked --manifest-path vendor/gpui_platform_windows/Cargo.toml --target-dir target/vendor --lib vsync
 ```
