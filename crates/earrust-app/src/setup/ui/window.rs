@@ -23,6 +23,7 @@ use super::super::{
     uninstall,
 };
 use super::Look;
+use super::face::window_title;
 use super::state::{Command, Found, Machine, Mode, Outcome, Screen};
 use super::view::{SetupView, window_size};
 use crate::flyout::{Anchor, Rect};
@@ -128,7 +129,7 @@ impl Workers {
 }
 
 /// What the first screen is about.
-pub(super) fn look(system: &dyn System, mode: Mode) -> Found {
+pub(in crate::setup) fn look(system: &dyn System, mode: Mode) -> Found {
     if let Err(reason) = check_user(system) {
         return Found::Nothing(reason);
     }
@@ -141,8 +142,7 @@ pub(super) fn look(system: &dyn System, mode: Mode) -> Found {
 /// Opens the window and serves it until it may close. Returns the exit code.
 async fn show(machine: Machine, look: Look, workers: &Workers, cx: &mut AsyncApp) -> Result<i32> {
     let system = SystemTheme::read();
-    let animations = |system: &SystemTheme| look.animations.are_on(system.animations_enabled);
-    let mut source = ThemeSource::new((&system).into(), animations(&system), look.theme);
+    let mut source = ThemeSource::new((&system).into(), look.animations, look.theme);
     let for_themes = workers.signals.clone();
     let watcher = ThemeWatcher::start_from(system, move |system| {
         let _ = for_themes.try_send(Signal::Theme(system));
@@ -158,7 +158,7 @@ async fn show(machine: Machine, look: Look, workers: &Workers, cx: &mut AsyncApp
     let window = cx.update(|cx| {
         cx.set_global(ActiveLanguage(look.language));
         install_theme(theme, cx);
-        let title = look.language.strings.setup_title;
+        let title = window_title(mode, look.language.strings);
         cx.open_window(options(&anchor, &theme, title), move |window, cx| {
             cx.new(|cx| SetupView::new(machine, signals, window, cx))
         })
@@ -182,7 +182,6 @@ async fn show(machine: Machine, look: Look, workers: &Workers, cx: &mut AsyncApp
                 Signal::Command(command) => workers.start(command, mode),
                 Signal::Engine(report) => tell(window, report, cx)?,
                 Signal::Theme(system) => {
-                    source.set_animations(animations(&system));
                     source.update((&system).into());
                     let new = source.theme();
                     if new == theme {

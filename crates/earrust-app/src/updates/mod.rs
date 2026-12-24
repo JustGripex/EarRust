@@ -27,7 +27,7 @@ use automatic::{Circumstances, Step};
 pub use ending::Ending;
 pub use last_check::LastCheck;
 pub use source::Source;
-pub use startup::settle_in;
+pub use startup::{may_refresh, settle_in};
 use state::{Fate, State};
 pub use state::{Problem, Status};
 use worker::{Report, Worker};

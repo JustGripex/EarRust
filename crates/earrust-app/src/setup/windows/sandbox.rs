@@ -34,8 +34,8 @@ impl Windows {
             // Windows has these already.
             fs::create_dir_all(folder)?;
         }
-        let settings = folders.settings_files().next().unwrap_or_default();
-        let arguments = ["--demo".into(), "--config".into(), settings.into()];
+        let settings = folders.settings_file().into();
+        let arguments = ["--demo".into(), "--config".into(), settings];
         Ok(Self {
             folders,
             registry: Registry::in_file(&folder.join(HIVE))?,

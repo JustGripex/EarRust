@@ -13,9 +13,7 @@
 //! What the installed program consists of, and what must not change about it,
 //! is in [`layout`].
 
-// The command line and the windows follow.
-#![allow(dead_code, unused_imports)]
-
+mod command;
 mod fake;
 mod install;
 mod layout;
@@ -31,16 +29,17 @@ use std::io;
 use std::path::Path;
 
 pub use self::windows::Windows;
+pub use command::{Computer, Setup};
 pub use earrust_update::Cancel;
-pub use fake::{Call, Fake, Machine, Trouble, When};
+pub use fake::Fake;
 pub use install::{
     InstallOptions, Installed, Plan, Situation, StartsWithWindows, inspect, install,
 };
-pub use layout::{Folders, Registration, Value};
+pub use layout::{QUIET, SANDBOX, UNINSTALL};
 pub use outcome::{Failure, Left, Reason, Recovery, UninstallOutcome, exit_code};
 pub use progress::{Progress, Step};
 pub use startup::{SavedStartup, StartupEntry};
-pub use system::{Placed, Program, Running, Swapped, System};
+pub use system::System;
 pub use uninstall::{Installation, UninstallOptions, find_installation, uninstall};
 
 /// Whether installing and uninstalling is possible at all for whoever is signed

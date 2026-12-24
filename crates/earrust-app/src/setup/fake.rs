@@ -1,5 +1,6 @@
 //! A computer that only exists in memory. For tests, and for looking at the
-//! windows of the setup without installing anything.
+//! windows of the setup without installing anything. What only tests ask of it is
+//! not in the program.
 
 use std::any::Any;
 use std::collections::{BTreeMap, BTreeSet};
@@ -83,6 +84,7 @@ pub enum Trouble {
     Busy,
     NotWritable,
     /// [`Error::RollbackFailed`].
+    #[cfg(test)]
     RollbackFailed,
 }
 
@@ -260,11 +262,13 @@ impl Fake {
     }
 
     /// Running copies take their time: they are waited for this often in vain.
+    #[cfg(test)]
     pub fn quitting_after(self, waits: u32) -> Self {
         self.state().waits = waits;
         self
     }
 
+    #[cfg(test)]
     pub fn starting_with_windows(self, entry: StartupEntry) -> Self {
         self.with(|machine, _| machine.startup = entry)
     }
@@ -277,6 +281,7 @@ impl Fake {
     }
 
     /// The installed program updates itself at the last possible moment.
+    #[cfg(test)]
     pub fn updating_meanwhile(self, version: Version) -> Self {
         self.state().update_meanwhile = Some(version);
         self
@@ -284,6 +289,7 @@ impl Fake {
 
     /// Somebody is using a file, which is created, or an empty folder: it can
     /// only be deleted after it was tried this often in vain.
+    #[cfg(test)]
     pub fn holding(self, path: impl Into<PathBuf>, tries: u32) -> Self {
         let path = path.into();
         self.state().held.insert(path.clone(), tries);
@@ -302,6 +308,7 @@ impl Fake {
     }
 
     /// Moves the temporary folder to where an installed program cannot go.
+    #[cfg(test)]
     pub fn with_temp_on_another_volume(mut self) -> Self {
         self.folders.temp = PathBuf::from(r"D:\Temp");
         self
@@ -316,6 +323,7 @@ impl Fake {
 
     /// The folder for programs is on another drive, unlike the temporary ones.
     /// Before anything is installed.
+    #[cfg(test)]
     pub fn with_programs_on_another_volume(mut self) -> Self {
         self.folders.programs = PathBuf::from(r"D:\Programs");
         self
@@ -328,18 +336,21 @@ impl Fake {
     }
 
     /// Nobody can tell where the running copies were started from.
+    #[cfg(test)]
     pub fn hiding_exes(self) -> Self {
         self.state().hides_exes = true;
         self
     }
 
     /// The setup file was replaced after it was started.
+    #[cfg(test)]
     pub fn replaced_by(mut self, version: Version) -> Self {
         self.copied_version = version;
         self
     }
 
     /// As if another setup were running.
+    #[cfg(test)]
     pub fn locked(self) -> Self {
         self.state().is_locked = true;
         self
@@ -368,11 +379,13 @@ impl Fake {
 
     /// All changes so far, in the order in which they were made. Looking at
     /// something is not one.
+    #[cfg(test)]
     pub fn log(&self) -> Vec<String> {
         self.state().log.clone()
     }
 
     /// Whether nothing is left open: no lock and no copy waiting to be used.
+    #[cfg(test)]
     pub fn is_at_rest(&self) -> bool {
         let state = self.state();
         !state.is_locked && state.placed == 0
@@ -398,6 +411,7 @@ impl Fake {
             Trouble::Os(code) => io::Error::from_raw_os_error(code).into(),
             Trouble::Busy => Error::Busy,
             Trouble::NotWritable => Error::NotWritable,
+            #[cfg(test)]
             Trouble::RollbackFailed => Error::RollbackFailed {
                 backup: self.exe().with_extension("exe.update-old"),
             },

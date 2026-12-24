@@ -12,13 +12,16 @@ use gpui::{
     WindowControlArea, WindowTextSystem, div, prelude::FluentBuilder, px, size,
 };
 
-use super::face::{Body, Button, Face, Foot, Head, Line, Setting, SwitchFace, Versions};
+use super::face::{
+    Body, Button, Face, Foot, Head, Line, Setting, SwitchFace, Versions, window_title,
+};
 use super::state::{Action, Command, HOLD, Machine, Screen};
 use super::window::Signal;
 use crate::components::{
     IconButton, LogoMark, LogoMotion, LogoPose, OnClick, Switch, TextButton, Tooltip, Typography,
     card, glyph, hint, icon, progress_bar, text_width, title, version_chip,
 };
+use crate::flyout::scroll_indicator;
 use crate::motion::{self, Easing};
 use crate::preferences::ActiveLanguage;
 use crate::strings::Translation;
@@ -323,7 +326,7 @@ impl SetupView {
                             .truncate()
                             .text_size(look.theme.metric.text_small)
                             .text_color(look.theme.color.text_muted)
-                            .child(strings.setup_title),
+                            .child(window_title(self.machine.mode(), strings)),
                     ),
             )
             .child(
@@ -338,6 +341,7 @@ impl SetupView {
         let is_live = shown.iter().any(|part| part.is_live);
         let spoken = is_live.then(|| face.spoken(look.language.strings));
         let Face { head, body, foot } = face;
+        let is_list = matches!(body, Body::List(_));
         let label = head.title.clone();
         let logo_space = look.logo + look.logo_top + px(16.0);
         div()
@@ -369,7 +373,7 @@ impl SetupView {
                     div()
                         .flex_none()
                         .w_full()
-                        .child(self.foot(foot, spoken, look, cx)),
+                        .child(self.foot(foot, is_list, spoken, look, cx)),
                 ),
             )
     }
@@ -409,9 +413,12 @@ impl SetupView {
         }
     }
 
+    /// `is_low` leaves out the row below the button if there is nothing in it.
+    /// Elsewhere it keeps the button in its place; a list needs the room.
     fn foot(
         &self,
         foot: Foot,
+        is_low: bool,
         spoken: Option<SharedString>,
         look: &Look,
         cx: &Context<Self>,
@@ -449,6 +456,7 @@ impl SetupView {
             look.line("small-print", line, metric.text_small)
                 .text_color(look.theme.color.text_muted)
         });
+        let has_second_row = !is_low || secondary.is_some() || line.is_some();
         div()
             .w_full()
             .pb(px(18.0))
@@ -463,16 +471,18 @@ impl SetupView {
                     .items_center()
                     .children(primary),
             )
-            .child(
-                div()
-                    .h(metric.text_small * 2.0)
-                    .w_full()
-                    .flex()
-                    .items_center()
-                    .justify_center()
-                    .children(secondary)
-                    .children(line),
-            )
+            .when(has_second_row, |foot| {
+                foot.child(
+                    div()
+                        .h(metric.text_small * 2.0)
+                        .w_full()
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .children(secondary)
+                        .children(line),
+                )
+            })
     }
 }
 
@@ -514,6 +524,26 @@ impl Look {
         }
         // Words do not end where it would be ideal.
         (whole / lines * 1.15).min(self.width)
+    }
+
+    /// A text in the middle, on as many lines as it needs. For the parent to set
+    /// its size.
+    fn centered(&self, text: SharedString, size: Pixels) -> Div {
+        let place = div().max_w(self.balanced(&text, size));
+        if !self.language.breaks_only_between_words() {
+            return place.text_center().child(text);
+        }
+        // GPUI would begin a new line in the middle of a word.
+        let words: Vec<_> = text
+            .split_whitespace()
+            .map(|word| div().flex_none().child(SharedString::from(word.to_owned())))
+            .collect();
+        place
+            .flex()
+            .flex_wrap()
+            .justify_center()
+            .gap_x(size * 0.28)
+            .children(words)
     }
 
     /// One line in the whole width. What is left out of a path is in its
@@ -571,19 +601,18 @@ impl Shown {
 /// The title, what there is to say about it, and versions.
 fn draw_head(head: Head, look: &Look, spoken: Option<SharedString>) -> impl IntoElement + use<> {
     let (color, metric) = (look.theme.color, look.theme.metric);
-    let title = div().text_center();
     let title = if head.is_name {
         let size = metric.text_body * 2.0;
-        title
+        div()
+            .child(head.title)
             .display_font(look.language.font)
             .text_size(size)
             .line_height(size * 1.25)
     } else {
         let size = metric.text_body * 1.5;
-        title
+        look.centered(head.title, size)
             .display_font(look.language.font)
             .font_weight(FontWeight::NORMAL)
-            .max_w(look.balanced(&head.title, size))
             .text_size(size)
             .line_height(size * 1.3)
     };
@@ -593,12 +622,8 @@ fn draw_head(head: Head, look: &Look, spoken: Option<SharedString>) -> impl Into
                 .line(("line", index), line, metric.text_small)
                 .into_any_element();
         }
-        let text = line.full();
-        div()
-            .text_center()
-            .max_w(look.balanced(&text, metric.text_body))
+        look.centered(line.full(), metric.text_body)
             .line_height(metric.text_body * 1.45)
-            .child(text)
             .into_any_element()
     });
     let chip = |version: SharedString| version_chip(&look.theme, &version);
@@ -630,7 +655,7 @@ fn draw_head(head: Head, look: &Look, spoken: Option<SharedString>) -> impl Into
         .gap(px(4.0))
         .text_size(metric.text_body)
         .text_color(color.text_secondary)
-        .child(title.text_color(color.text).child(head.title))
+        .child(title.text_color(color.text))
         .children(lines)
         .children(versions)
 }
@@ -667,12 +692,26 @@ fn switch_card(face: SwitchFace, look: &Look, on_toggle: OnClick) -> impl IntoEl
     )
 }
 
-/// What is left after an uninstallation.
+/// What is left after an uninstallation. Usually all of it fits; below a long
+/// title or on a low screen it scrolls.
 fn list(items: Vec<Line>, look: &Look, scroll: &ScrollHandle) -> AnyElement {
     let (color, metric) = (look.theme.color, look.theme.metric);
     let padding = px(14.0);
     let bullet = px(16.0);
     let width = look.width - padding * 2.0 - bullet - px(2.0);
+    // As it was laid out in the last frame.
+    let visible = scroll.bounds().size.height;
+    let content = visible + scroll.max_offset().y;
+    let bar = scroll_indicator(visible, content, -scroll.offset().y).map(|(top, length)| {
+        div()
+            .absolute()
+            .right(px(3.0))
+            .top(top)
+            .h(length)
+            .w(px(3.0))
+            .rounded_full()
+            .bg(color.scrollbar)
+    });
     let rows = items.into_iter().enumerate().map(|(index, line)| {
         div()
             .flex_none()
@@ -688,11 +727,11 @@ fn list(items: Vec<Line>, look: &Look, scroll: &ScrollHandle) -> AnyElement {
     });
     div()
         .size_full()
-        .pt(px(12.0))
-        .pb(px(12.0))
+        .pt(px(6.0))
+        .pb(px(10.0))
         .flex()
         .flex_col()
-        .gap(px(6.0))
+        .gap(px(4.0))
         .child(hint(&look.theme, look.language.strings.uninstall_left).flex_none())
         .child(
             card(&look.theme)
@@ -700,6 +739,7 @@ fn list(items: Vec<Line>, look: &Look, scroll: &ScrollHandle) -> AnyElement {
                 .flex_initial()
                 .min_h_0()
                 .overflow_hidden()
+                .relative()
                 .child(
                     div()
                         .id("left")
@@ -707,13 +747,14 @@ fn list(items: Vec<Line>, look: &Look, scroll: &ScrollHandle) -> AnyElement {
                         .overflow_y_scroll()
                         .track_scroll(scroll)
                         .px(padding)
-                        .py(px(8.0))
+                        .py(px(6.0))
                         .flex()
                         .flex_col()
-                        .gap(px(4.0))
+                        .gap(px(3.0))
                         .text_color(color.text_secondary)
                         .children(rows),
-                ),
+                )
+                .children(bar),
         )
         .into_any_element()
 }
@@ -723,7 +764,10 @@ impl Render for SetupView {
         let now = Instant::now();
         let look = Look::new(window, cx);
         let theme = look.theme;
-        let mut is_moving = false;
+        // Whether there is more of a list than can be seen is only known after
+        // it was laid out once.
+        let is_list = matches!(self.machine.screen(), Screen::Incomplete(_));
+        let mut is_moving = is_list && self.list_scroll.bounds().size.height <= px(0.0);
 
         let heights = if theme.reduce_motion {
             LogoMark::STILL

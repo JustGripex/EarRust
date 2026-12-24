@@ -21,12 +21,13 @@ const SETTINGS_FILES: [&str; 4] = [
     "settings.ini.last-check.tmp",
 ];
 
-/// The command line switch that Windows starts the installed program with.
-const UNINSTALL: &str = "--uninstall";
-const QUIET: &str = "--quiet";
+/// The command line switches that Windows starts the installed program with. They
+/// are in the registry of every computer that EarRust was installed on.
+pub const UNINSTALL: &str = "--uninstall";
+pub const QUIET: &str = "--quiet";
 /// Followed by a folder: everything is done in there instead, see
 /// [`Windows::sandbox`](super::Windows::sandbox).
-const SANDBOX: &str = "--sandbox";
+pub const SANDBOX: &str = "--sandbox";
 
 /// The folders of the current user, as Windows names them.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -51,6 +52,11 @@ impl Folders {
 
     pub fn shortcut(&self) -> PathBuf {
         self.start_menu.join(SHORTCUT)
+    }
+
+    /// Of what is in [`Self::settings`], the file that the user's choices are in.
+    pub fn settings_file(&self) -> PathBuf {
+        self.settings.join(SETTINGS_FILES[0])
     }
 
     pub fn settings_files(&self) -> impl Iterator<Item = PathBuf> {
@@ -117,14 +123,10 @@ pub enum Value {
 }
 
 impl Registration {
-    /// Everything that is in the registry key.
-    pub fn values(&self) -> Vec<(&'static str, Value)> {
-        self.values_in(None)
-    }
-
-    /// The same for a copy that was installed in a sandbox, which its
-    /// uninstallation has to find again.
-    pub fn values_in(&self, sandbox: Option<&Path>) -> Vec<(&'static str, Value)> {
+    /// Everything that is in the registry key. For a copy that was installed in a
+    /// sandbox that includes the folder, which its uninstallation has to find
+    /// again.
+    pub fn values(&self, sandbox: Option<&Path>) -> Vec<(&'static str, Value)> {
         let sandbox = sandbox.map(|folder| format!(" {SANDBOX} {}", quoted(folder)));
         let sandbox = sandbox.unwrap_or_default();
         let text = |text: &str| Value::Text(text.to_owned());
@@ -249,7 +251,7 @@ mod tests {
             size_kb: 14_000,
         };
         let values: Vec<_> = registration
-            .values()
+            .values(None)
             .into_iter()
             .map(|(name, value)| match value {
                 Value::Text(text) => format!("{name}={text}"),
@@ -285,9 +287,9 @@ mod tests {
         };
         let sandbox = Path::new(r"C:\Try it");
         let changed: Vec<_> = registration
-            .values_in(Some(sandbox))
+            .values(Some(sandbox))
             .into_iter()
-            .filter(|value| !registration.values().contains(value))
+            .filter(|value| !registration.values(None).contains(value))
             .collect();
         let command = |rest: &str| {
             let exe = r#""C:\Try it\Programs\EarRust\earrust.exe""#;

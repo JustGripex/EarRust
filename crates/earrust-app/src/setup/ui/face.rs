@@ -151,6 +151,15 @@ impl Button {
     }
 }
 
+/// Of the window, for its title bar and the taskbar. An uninstallation is no
+/// "Installation of EarRust", as the title says in some languages.
+pub fn window_title(mode: Mode, strings: &'static Strings) -> &'static str {
+    match mode {
+        Mode::Install => strings.setup_title,
+        Mode::Uninstall => "EarRust",
+    }
+}
+
 impl Face {
     pub fn of(machine: &Machine, strings: &'static Strings, now: Instant) -> Self {
         let button = |action, label| Some(Button::new(action, label));

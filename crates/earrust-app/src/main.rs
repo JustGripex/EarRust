@@ -25,6 +25,7 @@ use std::rc::Rc;
 use earrust_update::Predecessor;
 use gpui::{QuitMode, WindowingRequest};
 
+use crate::cli::Task;
 use crate::platform::instance::{Identity, InstanceGuard};
 use crate::settings::{SettingsFile, store::Store};
 use crate::setup::ui::Look;
@@ -32,21 +33,30 @@ use crate::updates::Ending;
 
 fn main() -> ExitCode {
     platform::dll_search::system_only();
-    let options = match cli::Options::parse(std::env::args_os().skip(1)) {
+    // Asked for once: an update moves this file while the program runs.
+    let exe = std::env::current_exe()
+        .inspect_err(|error| eprintln!("earrust: where is this program? {error}"))
+        .ok();
+    let is_setup = exe.as_deref().is_some_and(cli::is_setup);
+    let options = match cli::Options::parse_as(is_setup, std::env::args_os().skip(1)) {
         Ok(options) => options,
         Err(problem) => {
             eprintln!("earrust: {problem}\n\n{}", cli::usage());
             return ExitCode::FAILURE;
         }
     };
-    // Development only: a window with a pretended computer behind it. It comes
-    // before everything that makes this process EarRust, and never becomes it.
-    if let (Some(page), None) = (options.setup_page, options.after_update) {
-        // Without a file of its own it goes by the defaults, not by what the
-        // user has set.
-        let settings = Store::open(options.config.map(SettingsFile::at)).settings();
-        let look = Look::new(settings, options.language, options.theme);
-        process::exit(page.run(look));
+    // These come before everything that makes this process EarRust, such as the
+    // instance and the tray icon, and never become it.
+    match options.task {
+        Task::App => {}
+        Task::Preview(page) => {
+            // Without a file of its own it goes by the defaults, not by what the
+            // user has set.
+            let settings = Store::open(options.config.map(SettingsFile::at)).settings();
+            let look = Look::new(settings, options.language, options.theme);
+            process::exit(page.run(look));
+        }
+        Task::Setup(setup) => process::exit(setup.run(options.language, options.theme)),
     }
     // The old version is waiting for this one. If this process ends without
     // having reported in, it goes on instead.
@@ -65,10 +75,7 @@ fn main() -> ExitCode {
         return ExitCode::SUCCESS;
     };
 
-    // Asked for once: an update moves this file while the program runs.
-    let exe = std::env::current_exe()
-        .inspect_err(|error| eprintln!("earrust: where is this program? {error}"))
-        .ok();
+    let refreshes = updates::may_refresh(&options);
     let ending = Rc::new(Ending::new(predecessor.is_some()));
     let its_ending = ending.clone();
 
@@ -81,7 +88,7 @@ fn main() -> ExitCode {
             move |cx| match app::start(options, identity, exe.clone(), ending.clone(), cx) {
                 Ok(()) => {
                     ending.started();
-                    updates::settle_in(predecessor, ending, exe, cx);
+                    updates::settle_in(predecessor, ending, exe, refreshes, cx);
                 }
                 Err(error) => {
                     eprintln!("earrust: could not start: {error:#}");

@@ -83,6 +83,12 @@ impl Translation {
     pub fn for_tag(tag: &str) -> Option<&'static Self> {
         by_tag(LANGUAGES, tag)
     }
+
+    /// Korean has spaces, unlike Chinese and Japanese, and a new line belongs
+    /// after one of them.
+    pub fn breaks_only_between_words(&self) -> bool {
+        self.tag == "ko"
+    }
 }
 
 /// There is one of each, so the tag says it all.
@@ -231,8 +237,8 @@ table! {
         pub starting: &'static str,
         pub unavailable: &'static str,
         pub unavailable_hint: &'static str,
-        /// The windows that install EarRust and take it away again. This is the
-        /// title of both.
+        /// The window that installs EarRust, and this is its title. The one that
+        /// takes it away again is just called "EarRust".
         pub setup_title: &'static str,
         pub setup_install: &'static str,
         pub setup_update: &'static str,

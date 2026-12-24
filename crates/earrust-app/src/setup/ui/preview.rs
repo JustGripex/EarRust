@@ -10,7 +10,7 @@ use super::super::{
     uninstall,
 };
 use super::state::{Action, Command, Found, Machine, Mode, Outcome, Screen};
-use super::{Animations, Look, own_version, window};
+use super::{Look, own_version, window};
 
 /// How long each step takes, slow enough to be seen.
 const PACE: Duration = Duration::from_millis(300);
@@ -113,11 +113,7 @@ impl Page {
     }
 
     /// Shows it. Returns the exit code that the real window would have.
-    pub fn run(self, mut look: Look) -> i32 {
-        // They are what is being designed, also where Windows has them off.
-        if look.animations == Animations::LikeWindows {
-            look.animations = Animations::On;
-        }
+    pub fn run(self, look: Look) -> i32 {
         let system = self.system();
         let machine = self.machine(&system);
         let system: Arc<dyn System> = Arc::new(system.with_pace(PACE));

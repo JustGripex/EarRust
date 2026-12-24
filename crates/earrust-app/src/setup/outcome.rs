@@ -156,7 +156,7 @@ impl Failure {
 }
 
 impl Reason {
-    fn exit_code(&self) -> i32 {
+    pub fn exit_code(&self) -> i32 {
         match self {
             Self::Cancelled => exit_code::CANCELLED,
             Self::Busy => exit_code::BUSY,
@@ -220,6 +220,7 @@ pub enum Left {
 
 impl UninstallOutcome {
     /// Whether there is no installed copy any more.
+    #[cfg(test)]
     pub fn is_gone(&self) -> bool {
         match self {
             Self::Done | Self::NotInstalled => true,

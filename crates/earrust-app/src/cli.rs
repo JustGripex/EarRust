@@ -1,19 +1,22 @@
-//! Command-line flags. They exist for development: verifying themes, layouts
+//! Command-line flags. Most exist for development: verifying themes, layouts
 //! and updates without touching any Windows setting or the instance the user
 //! has running. None of them is needed for daily use.
 //!
-//! The exception is [`HANDOVER_FLAG`]. An old version starts the new one with
-//! it, and the real program passes on nothing else; development runs add their
-//! own flags, so that the new version runs in the same mode.
+//! There are two exceptions. An old version starts the new one with
+//! [`HANDOVER_FLAG`], and the real program passes on nothing else; development
+//! runs add their own flags, so that the new version runs in the same mode.
+//! And `--install`, `--uninstall` and `--quiet` make the program its own setup:
+//! Windows and package managers start it with them, so they never change.
 
 use std::collections::VecDeque;
 use std::ffi::{OsStr, OsString};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 use earrust_update::{Endpoint, HANDOVER_FLAG, Version};
 
 use crate::engine::Source;
-use crate::setup::ui::preview::Page;
+use crate::setup::ui::{self, preview::Page};
+use crate::setup::{Computer, QUIET, SANDBOX, Setup, UNINSTALL};
 use crate::strings::{LANGUAGES, Translation};
 use crate::theme::color::parse_hex;
 use crate::theme::{Mode, ThemeOverrides};
@@ -42,6 +45,21 @@ EarRust - per-app volume mixer
                           uninstall:<preset>, and :<state> to jump ahead, as in
                           install:fresh or uninstall:same:removed
 
+    --install             Install EarRust for the current user, or update the
+                          copy that is installed. A program whose file name
+                          begins with EarRustSetup does this by itself
+    --uninstall           Remove the installed copy. The settings stay, unless
+                          the user decides otherwise
+
+The flags for the language, the text size, animations and colors go with these
+two as well. The following ones need one of them, or a program with that name:
+
+    --quiet               Without a window. The exit code is 0 if it is done, 1
+                          if it failed, 1618 if another setup or an update is
+                          running, and 1638 if a newer version is installed
+    --sandbox <folder>    Do everything in this folder instead of on the real
+                          computer, to try it out
+
 Only together with --demo, --demo-empty, --read-only or --config:
 
     --update-source <url> Get updates from a test server, http://127.0.0.1:<port>.
@@ -55,13 +73,76 @@ pub fn usage() -> String {
 
 /// Not passed on to the version that takes over: it starts out of sight, as
 /// itself, and with a hand-over of its own.
-const NOT_INHERITED: [&str; 5] = [
+const NOT_INHERITED: [&str; 9] = [
     "--show",
     "--settings",
     "--setup-page",
     "--pretend-version",
+    INSTALL,
+    UNINSTALL,
+    QUIET,
+    SANDBOX,
     HANDOVER_FLAG,
 ];
+
+const INSTALL: &str = "--install";
+
+const SETUP_FLAGS: [&str; 4] = [INSTALL, UNINSTALL, QUIET, SANDBOX];
+
+/// What a setup can look like, too. All other flags are about the app.
+const LOOKS: [&str; 7] = [
+    "--theme",
+    "--accent",
+    "--high-contrast",
+    "--no-transparency",
+    "--reduce-motion",
+    "--text-scale",
+    "--lang",
+];
+
+/// Whether this program is a setup, going by the name of its file: it is
+/// published a second time as `EarRustSetup.exe`, and a browser makes
+/// `EarRustSetup (1).exe` of that.
+pub fn is_setup(exe: &Path) -> bool {
+    const NAME: &str = "earrustsetup";
+    let name = exe.file_stem().unwrap_or_default().to_string_lossy();
+    // Not in the middle of a letter, or it is another name.
+    let start = name.get(..NAME.len());
+    start.is_some_and(|start| start.eq_ignore_ascii_case(NAME))
+}
+
+/// What this process is there for.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Task {
+    /// The mixer in the notification area.
+    App,
+    /// Development only: a window of the setup with a pretended computer.
+    Preview(Page),
+    /// Installs or uninstalls, and never becomes the app.
+    Setup(Setup),
+}
+
+/// The flags for a setup, as they were given.
+#[derive(Clone, Debug, Default)]
+struct SetupFlags {
+    install: bool,
+    uninstall: bool,
+    quiet: bool,
+    sandbox: Option<PathBuf>,
+}
+
+impl SetupFlags {
+    fn first(&self) -> Option<&'static str> {
+        [
+            (INSTALL, self.install),
+            (UNINSTALL, self.uninstall),
+            (QUIET, self.quiet),
+            (SANDBOX, self.sandbox.is_some()),
+        ]
+        .into_iter()
+        .find_map(|(flag, is_given)| is_given.then_some(flag))
+    }
+}
 
 #[derive(Clone, Debug)]
 pub struct Options {
@@ -80,13 +161,14 @@ pub struct Options {
     pub after_update: Option<u32>,
     pub update_source: Option<Endpoint>,
     pub pretend_version: Option<Version>,
-    /// Development mode: a window of the setup instead of the app.
-    pub setup_page: Option<Page>,
+    pub task: Task,
     /// What a new version is started with, so that it runs in the same mode.
     pub relaunch_args: Vec<OsString>,
     read_only: bool,
     /// `--config` was given, even if it could not be used.
     own_config: bool,
+    setup_page: Option<Page>,
+    setup: SetupFlags,
 }
 
 impl Options {
@@ -100,7 +182,12 @@ impl Options {
     /// flags that no longer exist: then mistakes are reported and left out.
     ///
     /// Every future version has to do the same. See [`HANDOVER_FLAG`].
-    pub fn parse<A: Into<OsString>>(args: impl IntoIterator<Item = A>) -> Result<Self, String> {
+    ///
+    /// `is_setup` is what the [name of the program](is_setup) says.
+    pub fn parse_as<A: Into<OsString>>(
+        is_setup: bool,
+        args: impl IntoIterator<Item = A>,
+    ) -> Result<Self, String> {
         let mut args: VecDeque<OsString> = args.into_iter().map(Into::into).collect();
         // Wherever it is: the old version puts it last.
         let is_hand_over = args.iter().any(|arg| arg == HANDOVER_FLAG);
@@ -124,16 +211,24 @@ impl Options {
             after_update: None,
             update_source: None,
             pretend_version: None,
-            setup_page: None,
+            task: Task::App,
             relaunch_args: Vec::new(),
             read_only: false,
             own_config: false,
+            setup_page: None,
+            setup: SetupFlags::default(),
         };
+        // The first flag that only means something to the app.
+        let mut for_app = None;
         while let Some(arg) = args.pop_front() {
             // What is not used as a value is looked at as a flag of its own.
             check(options.take(&arg, args.front()).map(|value| {
                 let is_inherited = !NOT_INHERITED.iter().any(|flag| arg == *flag);
                 let has_value = value.is_some();
+                let mut for_setup = LOOKS.iter().chain(&SETUP_FLAGS);
+                if for_app.is_none() && !for_setup.any(|flag| arg == *flag) {
+                    for_app = Some(arg.clone());
+                }
                 if is_inherited {
                     options.relaunch_args.push(arg);
                     options.relaunch_args.extend(value);
@@ -163,7 +258,71 @@ impl Options {
             // What is not said cannot be misunderstood by a later version.
             options.relaunch_args.clear();
         }
+        options.task = match options.decide(is_setup, is_hand_over, for_app.as_deref()) {
+            Ok(task) => task,
+            Err(mistake) => {
+                check(Err(mistake))?;
+                Task::App
+            }
+        };
         Ok(options)
+    }
+
+    /// For a program with a name like any other.
+    #[cfg(test)]
+    pub fn parse<A: Into<OsString>>(args: impl IntoIterator<Item = A>) -> Result<Self, String> {
+        Self::parse_as(false, args)
+    }
+
+    /// `for_app` is a flag that makes no sense for a setup. Whoever gives one
+    /// wants something else than a setup, so there is none.
+    fn decide(
+        &self,
+        is_setup: bool,
+        is_hand_over: bool,
+        for_app: Option<&OsStr>,
+    ) -> Result<Task, String> {
+        let flags = &self.setup;
+        let given = flags.first();
+        let page = self.setup_page.filter(|_| self.after_update.is_none());
+        let without_setup = page.map_or(Task::App, Task::Preview);
+        if is_hand_over {
+            // The old version waits for the app, whatever the file is called:
+            // somebody can have renamed it. A setup would never report in.
+            return match given {
+                Some(flag) => Err(format!("{flag} cannot follow an update")),
+                None => Ok(without_setup),
+            };
+        }
+        if page.is_some() {
+            return match given {
+                Some(flag) => Err(format!("{flag} does not go with --setup-page")),
+                // Touches nothing, so it may have any name.
+                None => Ok(without_setup),
+            };
+        }
+        let mode = match (flags.install, flags.uninstall) {
+            (true, true) => return Err(format!("either {INSTALL} or {UNINSTALL}")),
+            (_, true) => ui::Mode::Uninstall,
+            (true, _) => ui::Mode::Install,
+            _ if is_setup => ui::Mode::Install,
+            _ => {
+                return match given {
+                    Some(flag) => Err(format!("{flag} needs {INSTALL} or {UNINSTALL}")),
+                    None => Ok(Task::App),
+                };
+            }
+        };
+        if let Some(flag) = for_app {
+            let flag = flag.to_string_lossy();
+            return Err(format!("{flag} is not for installing or uninstalling"));
+        }
+        let sandbox = flags.sandbox.clone();
+        Ok(Task::Setup(Setup {
+            mode,
+            is_quiet: flags.quiet,
+            computer: sandbox.map_or(Computer::Real, Computer::Sandbox),
+        }))
     }
 
     /// Takes in one flag. Returns `next`, in the form to pass on, if that was
@@ -247,6 +406,20 @@ impl Options {
                 let text = text()?;
                 let version = Version::parse(text).map_err(|_| format!("not a version: {text}"))?;
                 self.pretend_version = Some(version);
+                return Ok(next.cloned());
+            }
+            INSTALL => self.setup.install = true,
+            UNINSTALL => self.setup.uninstall = true,
+            QUIET => self.setup.quiet = true,
+            SANDBOX => {
+                // A forgotten folder must not swallow the next flag.
+                let folder = value()?;
+                if folder.to_string_lossy().starts_with("--") {
+                    return Err(format!("{name} needs a value"));
+                }
+                let folder = std::path::absolute(folder)
+                    .map_err(|error| format!("not a usable path: {error}"))?;
+                self.setup.sandbox = Some(folder);
                 return Ok(next.cloned());
             }
             "--setup-page" => {
@@ -338,8 +511,9 @@ mod tests {
     #[test]
     fn a_page_of_the_setup_can_be_asked_for() {
         let options = parse(&["--setup-page", "install:fresh", "--lang", "tr"]).expect("valid");
-        assert_eq!(options.setup_page, Page::parse("install:fresh").ok());
-        assert!(parse(&[]).expect("valid").setup_page.is_none());
+        let page = Page::parse("install:fresh").expect("valid");
+        assert_eq!(options.task, Task::Preview(page));
+        assert_eq!(parse(&[]).expect("valid").task, Task::App);
     }
 
     const SOURCE: [&str; 2] = ["--update-source", "http://127.0.0.1:8080"];
@@ -470,6 +644,212 @@ mod tests {
         assert!(!parse(&["--show"]).expect("valid").settings);
     }
 
+    const REAL: Computer = Computer::Real;
+
+    fn setup(mode: ui::Mode, is_quiet: bool, computer: Computer) -> Task {
+        Task::Setup(Setup {
+            mode,
+            is_quiet,
+            computer,
+        })
+    }
+
+    #[test]
+    fn a_setup_goes_by_the_beginning_of_its_name() {
+        let is = |name: &str| is_setup(&Path::new(r"C:\Users\Test\Downloads").join(name));
+        for name in [
+            "EarRustSetup.exe",
+            "earrustsetup.exe",
+            "earrustsetup (2).exe",
+            "EarRustSetup (1).exe",
+            "EarRustSetup-0.2.0.exe",
+            "EARRUSTSETUP.EXE",
+            "EarRustSetup",
+            "EarRustSetupß.exe",
+        ] {
+            assert!(is(name), "{name}");
+        }
+        for name in [
+            "earrust.exe",
+            "EarRust (1).exe",
+            "MyEarRustSetup.exe",
+            "EarRust Setup.exe",
+            "EarRustSetu.exe",
+            "EarRustSetuß.exe",
+            "EarRust-uninstall-1.exe",
+            "setup.exe",
+            "",
+        ] {
+            assert!(!is(name), "{name}");
+        }
+        // The folder has nothing to do with it.
+        assert!(!is_setup(Path::new(r"C:\EarRustSetup\earrust.exe")));
+    }
+
+    #[test]
+    fn the_name_of_a_setup_need_not_be_valid_text() {
+        use std::os::windows::ffi::OsStringExt;
+        let odd = |start: &str| {
+            let name: Vec<_> = start.encode_utf16().chain([0xd800]).collect();
+            is_setup(Path::new(&OsString::from_wide(&name)))
+        };
+        assert!(odd("EarRustSetup"));
+        assert!(!odd("EarRustSetu"));
+        assert!(!odd(""));
+    }
+
+    #[test]
+    fn flags_and_name_decide_what_the_program_is() {
+        use ui::Mode::{Install, Uninstall};
+        let folder = r"C:\Try it";
+        let sandbox = || Computer::Sandbox(folder.into());
+        let page = || Task::Preview(Page::parse("install:fresh").expect("valid"));
+        for (args, plain, named_setup) in [
+            // A normal start is what it always was.
+            (&[][..], Task::App, setup(Install, false, REAL)),
+            (
+                &["--lang", "tr", "--reduce-motion"],
+                Task::App,
+                setup(Install, false, REAL),
+            ),
+            (
+                &["--install"],
+                setup(Install, false, REAL),
+                setup(Install, false, REAL),
+            ),
+            (
+                &["--uninstall"],
+                setup(Uninstall, false, REAL),
+                setup(Uninstall, false, REAL),
+            ),
+            (
+                &["--quiet", "--install"],
+                setup(Install, true, REAL),
+                setup(Install, true, REAL),
+            ),
+            // As in the Windows list of installed programs.
+            (
+                &["--uninstall", "--quiet"],
+                setup(Uninstall, true, REAL),
+                setup(Uninstall, true, REAL),
+            ),
+            (
+                &["--uninstall", "--quiet", "--sandbox", folder],
+                setup(Uninstall, true, sandbox()),
+                setup(Uninstall, true, sandbox()),
+            ),
+            (
+                &["--sandbox", folder, "--install", "--theme", "dark"],
+                setup(Install, false, sandbox()),
+                setup(Install, false, sandbox()),
+            ),
+            (&["--setup-page", "install:fresh"], page(), page()),
+        ] {
+            let task = |is_setup| Options::parse_as(is_setup, args).expect("valid").task;
+            assert_eq!(task(false), plain, "{args:?}");
+            assert_eq!(task(true), named_setup, "{args:?} as a setup");
+        }
+    }
+
+    #[test]
+    fn quiet_and_a_sandbox_need_a_setup() {
+        use ui::Mode::Install;
+        for args in [&["--quiet"][..], &["--sandbox", r"C:\Try"]] {
+            assert!(parse(args).is_err(), "{args:?}");
+            let task = Options::parse_as(true, args).expect("valid").task;
+            assert!(
+                matches!(task, Task::Setup(Setup { mode: Install, .. })),
+                "{args:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_relative_sandbox_does_not_depend_on_where_the_setup_goes() {
+        let task = parse(&["--install", "--sandbox", "here"])
+            .expect("valid")
+            .task;
+        let here = std::path::absolute("here").expect("valid");
+        assert_eq!(
+            task,
+            setup(ui::Mode::Install, false, Computer::Sandbox(here))
+        );
+    }
+
+    /// Whoever asks for something else must not end up with an installation.
+    #[test]
+    fn a_setup_is_nothing_but_a_setup() {
+        for args in [
+            &["--install", "--uninstall"][..],
+            &["--install", "--sandbox"],
+            &["--install", "--sandbox", ""],
+            // Not a folder of this name on the real computer's drive.
+            &["--sandbox", "--uninstall"],
+            &["--install", "--sandbox", "--quiet"],
+            &["--install", "--nope"],
+            &["--uninstall", "stray"],
+        ] {
+            for is_setup in [false, true] {
+                assert!(Options::parse_as(is_setup, args).is_err(), "{args:?}");
+            }
+        }
+        for other in [
+            &["--show"][..],
+            &["--settings"],
+            &["--demo"],
+            &["--demo-empty"],
+            &["--read-only"],
+            &["--config", "x.ini"],
+            &["--timings"],
+            &["--cycle-theme"],
+        ] {
+            assert!(Options::parse_as(true, other).is_err(), "{other:?}");
+            for flag in ["--install", "--uninstall"] {
+                for args in [[&[flag][..], other], [other, &[flag]]] {
+                    assert!(parse(&args.concat()).is_err(), "{args:?}");
+                }
+            }
+        }
+        for flag in ["--install", "--uninstall", "--quiet"] {
+            let args = [flag, "--setup-page", "install:fresh"];
+            assert!(parse(&args).is_err(), "{args:?}");
+        }
+    }
+
+    /// The old version waits for the app. It can have any name, and a setup would
+    /// be a failed start.
+    #[test]
+    fn a_hand_over_never_leads_to_a_setup() {
+        for args in [
+            &[][..],
+            &["--install"],
+            &["--uninstall", "--quiet"],
+            &["--install", "--uninstall"],
+            &["--quiet"],
+            &["--sandbox", r"C:\Try"],
+            &["--sandbox"],
+        ] {
+            for is_setup in [false, true] {
+                for args in [
+                    [args, &[HANDOVER_FLAG, "7"]].concat(),
+                    [&[HANDOVER_FLAG, "7"], args].concat(),
+                ] {
+                    let options = Options::parse_as(is_setup, &args).expect("never fails");
+                    assert_eq!(options.task, Task::App, "{args:?}");
+                    assert_eq!(options.after_update, Some(7), "{args:?}");
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn the_help_explains_a_setup() {
+        for flag in SETUP_FLAGS {
+            assert!(usage().contains(&format!("\n    {flag} ")), "{flag}");
+        }
+        assert!(LOOKS.iter().all(|flag| usage().contains(flag)));
+    }
+
     fn relaunch(args: &[&str]) -> Vec<String> {
         let args = parse(args).expect("valid").relaunch_args;
         args.into_iter()
@@ -511,6 +891,10 @@ mod tests {
                 "--reduce-motion"
             ]
         );
+        // A new version is never a setup.
+        let args = ["--demo", "--quiet", "--install", "--sandbox", "x"];
+        let hand_over = [&args[..], &[HANDOVER_FLAG, "7"]].concat();
+        assert_eq!(relaunch(&hand_over), ["--demo"]);
         // The same again for the version after that.
         let once = relaunch(&["--demo", "--timings", "--show"]);
         let args: Vec<_> = once.iter().map(String::as_str).collect();

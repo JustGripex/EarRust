@@ -89,7 +89,7 @@ fn registered(site: &Site) -> Vec<(&'static str, Value)> {
         };
         Some((name, value?))
     };
-    let all = Registration::default().values();
+    let all = Registration::default().values(None);
     all.into_iter().filter_map(read).collect()
 }
 
@@ -186,7 +186,7 @@ fn a_first_installation() {
         site.registration().expect("readable"),
         Some(expected.clone())
     );
-    assert_eq!(registered(&site), expected.values_in(Some(site.root())));
+    assert_eq!(registered(&site), expected.values(Some(site.root())));
     let command = site.registry.text(UNINSTALL, w!("UninstallString"));
     let command = command.expect("readable").expect("there");
     let sandbox = quoted(site.root());
@@ -428,7 +428,7 @@ fn after_an_update_windows_is_told() {
         date: "20260102".into(),
         size_kb: kilobytes_of(&exe),
     };
-    assert_eq!(registered(&site), expected.values_in(Some(site.root())));
+    assert_eq!(registered(&site), expected.values(Some(site.root())));
 
     site.unregister().expect("there");
     refresh(&*site, &exe).expect("nothing to do");

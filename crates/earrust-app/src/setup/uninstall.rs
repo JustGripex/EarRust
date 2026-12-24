@@ -12,7 +12,7 @@ use super::check_user;
 use super::layout::{
     aside_next_to, foreign_location, installed_exe, is_inside, is_next_to, is_same_path,
 };
-use super::outcome::{Left, Reason, UninstallOutcome};
+use super::outcome::{Left, UninstallOutcome};
 use super::progress::{Progress, Reporter, Step};
 use super::startup::StartupEntry;
 use super::system::{Program, Running, System};

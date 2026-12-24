@@ -6,9 +6,9 @@
 
 mod face;
 pub mod preview;
-mod state;
+pub(super) mod state;
 mod view;
-mod window;
+pub(super) mod window;
 
 use std::sync::Arc;
 use std::time::Instant;
@@ -28,30 +28,10 @@ pub use self::state::Mode;
 #[derive(Clone, Copy, Debug)]
 pub struct Look {
     pub language: &'static Translation,
-    pub animations: Animations,
+    /// Whether anything moves. Like the app itself, this does not look at
+    /// "Animation effects" in Windows: EarRust has a switch of its own.
+    pub animations: bool,
     pub theme: ThemeOverrides,
-}
-
-/// Whether anything moves.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Animations {
-    Off,
-    /// Unless they are off in Windows. The app itself does not look at that,
-    /// because it has a setting of its own. Nobody has seen that one yet when
-    /// they install the program.
-    LikeWindows,
-    /// Whatever Windows says, for development.
-    On,
-}
-
-impl Animations {
-    fn are_on(self, in_windows: bool) -> bool {
-        match self {
-            Self::Off => false,
-            Self::LikeWindows => in_windows,
-            Self::On => true,
-        }
-    }
 }
 
 impl Look {
@@ -64,11 +44,7 @@ impl Look {
     ) -> Self {
         Self {
             language: language.unwrap_or_else(|| settings.language.resolve(locale::ui_language())),
-            animations: if settings.animations {
-                Animations::LikeWindows
-            } else {
-                Animations::Off
-            },
+            animations: settings.animations,
             theme,
         }
     }
@@ -88,4 +64,46 @@ pub fn run(system: Arc<dyn System>, mode: Mode, look: Look) -> i32 {
 
 fn own_version() -> Version {
     Version::parse(env!("CARGO_PKG_VERSION")).unwrap_or(Version::new(0, 0, 0))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::theme::ThemeSource;
+    use earrust_theme::SystemTheme;
+
+    /// The same rule as for the app, whatever Windows says.
+    #[test]
+    fn it_moves_unless_that_is_off_in_earrust_or_on_the_command_line() {
+        for (animations, reduce_motion, moves) in [
+            (true, false, true),
+            (false, false, false),
+            (true, true, false),
+        ] {
+            let settings = Settings {
+                animations,
+                ..Settings::default()
+            };
+            let theme = ThemeOverrides {
+                reduce_motion,
+                ..ThemeOverrides::default()
+            };
+            let look = Look::new(settings, None, theme);
+            let system = SystemTheme::read();
+            let source = ThemeSource::new((&system).into(), look.animations, look.theme);
+            assert_eq!(source.theme().reduce_motion, !moves);
+        }
+    }
+
+    #[test]
+    fn the_command_line_decides_about_the_language_before_the_settings() {
+        use crate::settings::testing::language;
+        let settings = Settings {
+            language: language("tr"),
+            ..Settings::default()
+        };
+        let look = |fixed| Look::new(settings, fixed, ThemeOverrides::default());
+        assert_eq!(look(None).language.tag, "tr");
+        assert_eq!(look(Translation::for_tag("ko")).language.tag, "ko");
+    }
 }

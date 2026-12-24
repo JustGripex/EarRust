@@ -329,7 +329,7 @@ impl System for Windows {
     }
 
     fn register(&self, registration: &Registration) -> io::Result<()> {
-        for (name, value) in registration.values_in(self.sandbox.as_deref()) {
+        for (name, value) in registration.values(self.sandbox.as_deref()) {
             let name = HSTRING::from(name);
             let name = PCWSTR(name.as_ptr());
             match value {

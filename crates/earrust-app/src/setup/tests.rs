@@ -1,3 +1,4 @@
+use super::layout::Registration;
 use super::*;
 
 #[test]

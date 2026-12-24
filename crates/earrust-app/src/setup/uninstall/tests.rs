@@ -1,5 +1,6 @@
-use super::super::fake::{Call, Fake, Machine, Trouble, When};
+use super::super::fake::{Call, Fake, Trouble, When};
 use super::super::layout::Folders;
+use super::super::outcome::Reason;
 use super::super::outcome::exit_code;
 use super::*;
 
