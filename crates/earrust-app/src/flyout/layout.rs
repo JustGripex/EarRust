@@ -12,6 +12,7 @@ use crate::theme::Theme;
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum SettingsRow {
     Animations,
+    VolumeSound,
     Autostart,
     Language,
     Update,
@@ -21,8 +22,9 @@ pub enum SettingsRow {
 }
 
 impl SettingsRow {
-    pub const ALL: [Self; 7] = [
+    pub const ALL: [Self; 8] = [
         Self::Animations,
+        Self::VolumeSound,
         Self::Autostart,
         Self::Language,
         Self::Update,
@@ -50,6 +52,8 @@ impl Layout {
     /// Rows with a slider and a mute button.
     pub const MASTER_CONTROLS: Pixels = px(36.0);
     pub const ROW_CONTROLS: Pixels = px(32.0);
+    /// Settings in the first card, the language included.
+    const OPTIONS: usize = 4;
     /// Tallest the flyout gets, however large the screen.
     const MAX_HEIGHT: f32 = 760.0;
 
@@ -238,11 +242,11 @@ impl Layout {
         self.languages_height(languages).min(room.max(least))
     }
 
-    /// Everything below the header of the settings page: three options in one
+    /// Everything below the header of the settings page: the options in one
     /// card, the updates in another and two links in the last one. `languages`
     /// is how high the list of them is right now.
     pub fn settings_content_height(self, languages: Pixels) -> Pixels {
-        self.settings_card_height(3)
+        self.settings_card_height(Self::OPTIONS)
             + languages
             + Self::CARD_GAP
             + self.settings_card_height(2)
@@ -267,15 +271,17 @@ impl Layout {
     /// language includes the list that unfolds below it.
     pub fn settings_row(self, row: SettingsRow, languages: Pixels) -> Range<Pixels> {
         let options = px(0.0);
-        let updates = options + self.settings_card_height(3) + languages + Self::CARD_GAP;
+        let updates =
+            options + self.settings_card_height(Self::OPTIONS) + languages + Self::CARD_GAP;
         let links = updates + self.settings_card_height(2) + Self::CARD_GAP;
         let setting = self.setting_height() + Self::CARD_BORDER;
         let link = self.link_height() + Self::CARD_BORDER;
         // The card, and what is above the row in it.
         let (card, above) = match row {
             SettingsRow::Animations => (options, px(0.0)),
-            SettingsRow::Autostart => (options, setting),
-            SettingsRow::Language => (options, setting * 2.0),
+            SettingsRow::VolumeSound => (options, setting),
+            SettingsRow::Autostart => (options, setting * 2.0),
+            SettingsRow::Language => (options, setting * 3.0),
             SettingsRow::Update => (updates, px(0.0)),
             SettingsRow::CheckUpdates => (updates, setting),
             SettingsRow::SoundSettings => (links, px(0.0)),
@@ -322,7 +328,9 @@ mod tests {
                 assert_eq!(rows[0].start, Layout::CARD_BORDER);
                 // Below the last row there is its card's border and the version.
                 assert_eq!(
-                    rows[6].end + Layout::CARD_BORDER + layout.about_height(),
+                    rows[SettingsRow::ALL.len() - 1].end
+                        + Layout::CARD_BORDER
+                        + layout.about_height(),
                     layout.settings_content_height(list)
                 );
             }

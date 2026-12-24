@@ -12,7 +12,9 @@ use gpui::{App, AppContext, Context, Entity, FutureExt, Global};
 use crate::autostart::{Autostart, PretendAutostart};
 use crate::cli::Options;
 use crate::components::AppRow;
-use crate::engine::{Bridge, Change, Mixer, Source, Target};
+use crate::engine::{
+    Adjustment, Bridge, Change, Mixer, Source, Target, VolumeSound, VolumeSoundHandle,
+};
 use crate::flyout::Flyout;
 use crate::icons::Icons;
 use crate::platform::instance::Identity;
@@ -96,6 +98,8 @@ pub fn start(
 
     let (bridge, updates) = Bridge::start(options.source)?;
     let mixer = cx.new(|_| Mixer::new(bridge));
+    let sound = cx.new(|_| VolumeSound::new(options.source, preferences.clone()));
+    cx.set_global(VolumeSoundHandle(sound));
     let (tray, events) = Tray::new(face(&mixer, cx), language.strings, identity)?;
     let tray = Rc::new(tray);
     let flyout = cx.new(|cx| {
@@ -264,18 +268,17 @@ impl Shell {
     }
 
     fn nudge_default_device(&self, delta: f32, cx: &mut Context<Self>) {
-        let mut feedback = false;
-        self.mixer.update(cx, |mixer, cx| {
-            if let Some(device) = mixer.default_device(Flow::Output) {
-                let target = Target::Device {
-                    device: device.id.clone(),
-                };
-                mixer.change_volume(&target, Change::By(delta), cx);
-                feedback = mixer.source() == Source::System;
-            }
+        let changed = self.mixer.update(cx, |mixer, cx| {
+            let Some(device) = mixer.default_device(Flow::Output) else {
+                return false;
+            };
+            let target = Target::Device {
+                device: device.id.clone(),
+            };
+            mixer.change_volume(&target, Change::By(delta), cx)
         });
-        if feedback {
-            platform::play_volume_feedback();
+        if changed {
+            VolumeSound::follow(Adjustment::Step, cx);
         }
     }
 

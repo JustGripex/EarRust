@@ -14,7 +14,7 @@ use gpui::{
 
 use super::OnChange;
 use super::live::{Lit, LiveSpot, Thumb};
-use crate::engine::{Change, Target};
+use crate::engine::{Adjustment, Change, Target};
 use crate::motion;
 use crate::platform;
 use crate::theme::Theme;
@@ -26,8 +26,8 @@ const STEP: f32 = 0.02;
 /// Change per Page Up/Down press.
 const LARGE_STEP: f32 = 0.10;
 
-/// Callback invoked when a volume adjustment finishes.
-type OnCommit = Rc<dyn Fn(&mut Window, &mut App)>;
+/// Handler for a volume that the user has changed, and not merely touched.
+pub type OnCommit = Rc<dyn Fn(Adjustment, &mut Window, &mut App)>;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum SliderSize {
@@ -62,6 +62,8 @@ struct SliderState {
     bounds: Rc<Cell<Bounds<Pixels>>>,
     hovered: bool,
     drag: Option<Drag>,
+    /// Whether the drag has changed the value so far.
+    changed: bool,
     wheel: WheelSteps,
 }
 
@@ -72,8 +74,20 @@ impl SliderState {
             bounds: Rc::default(),
             hovered: false,
             drag: None,
+            changed: false,
             wheel: WheelSteps::default(),
         }
+    }
+
+    fn grab(&mut self, drag: Drag) {
+        self.drag = Some(drag);
+        self.changed = false;
+    }
+
+    /// Lets go of the thumb. Returns whether the value was changed by the drag,
+    /// or `None` if there was none.
+    fn release(&mut self) -> Option<bool> {
+        self.drag.take().map(|_| self.changed)
     }
 
     /// Ends whatever was going on if the slider now controls something else.
@@ -171,9 +185,10 @@ impl Slider {
         }
     }
 
-    /// Called when a volume adjustment finishes (mouse release, wheel notch, or key press).
-    pub fn on_commit(mut self, callback: impl Fn(&mut Window, &mut App) + 'static) -> Self {
-        self.on_commit = Some(Rc::new(callback));
+    /// To be told when the button is released after a change, and about every
+    /// step of the wheel and the keys that changes something.
+    pub fn on_commit(mut self, on_commit: OnCommit) -> Self {
+        self.on_commit = Some(on_commit);
         self
     }
 
@@ -233,11 +248,13 @@ impl RenderOnce for Slider {
             move |event: &gpui::MouseDownEvent, window: &mut Window, cx: &mut App| {
                 let (drag, jump) = Drag::begin(bounds.get(), size, value, event.position);
                 state.update(cx, |state, cx| {
-                    state.drag = Some(drag);
+                    state.grab(drag);
                     cx.notify();
                 });
-                if let Some(value) = jump {
-                    on_change(Change::To(value), window, cx);
+                if let Some(value) = jump
+                    && on_change(Change::To(value), window, cx)
+                {
+                    state.update(cx, |state, _| state.changed = true);
                 }
             }
         };
@@ -258,11 +275,11 @@ impl RenderOnce for Slider {
                     // The hand on the thumb decides.
                     state.drag.is_none().then(|| state.wheel.push(notches))?
                 });
-                if let Some(delta) = step {
-                    on_change(Change::By(delta), window, cx);
-                    if let Some(on_commit) = &on_commit {
-                        on_commit(window, cx);
-                    }
+                if let Some(delta) = step
+                    && on_change(Change::By(delta), window, cx)
+                    && let Some(on_commit) = &on_commit
+                {
+                    on_commit(Adjustment::Step, window, cx);
                 }
             }
         };
@@ -274,9 +291,10 @@ impl RenderOnce for Slider {
                 }
                 if let Some(change) = change_for_key(&event.keystroke.key) {
                     cx.stop_propagation();
-                    on_change(change, window, cx);
-                    if let Some(on_commit) = &on_commit {
-                        on_commit(window, cx);
+                    if on_change(change, window, cx)
+                        && let Some(on_commit) = &on_commit
+                    {
+                        on_commit(Adjustment::Step, window, cx);
                     }
                 }
             }
@@ -397,40 +415,33 @@ fn follow_pointer(
         on_change,
         on_commit,
     } = callbacks;
-    let release = state.clone();
-    let stop = |state: &gpui::Entity<SliderState>, cx: &mut App| -> bool {
-        state.update(cx, |state, cx| {
-            let was_dragging = state.drag.take().is_some();
-            if was_dragging {
-                cx.notify();
-            }
-            was_dragging
-        })
-    };
-    let commit_move = on_commit.clone();
+    let released = state.clone();
+    let release = Rc::new(move |window: &mut Window, cx: &mut App| {
+        let changed = released.update(cx, |state, cx| state.release().inspect(|_| cx.notify()));
+        if changed == Some(true)
+            && let Some(on_commit) = &on_commit
+        {
+            on_commit(Adjustment::Release, window, cx);
+        }
+    });
+    let lost = release.clone();
     window.on_mouse_event(move |event: &MouseMoveEvent, phase, window, cx| {
         if phase != DispatchPhase::Capture {
             return;
         }
         if event.pressed_button == Some(MouseButton::Left) {
             let value = drag.value(area, size, event.position);
-            on_change(Change::To(value), window, cx);
+            if on_change(Change::To(value), window, cx) {
+                state.update(cx, |state, _| state.changed = true);
+            }
         } else {
             // The button was released where we could not see it.
-            if stop(&state, cx)
-                && let Some(on_commit) = &commit_move
-            {
-                on_commit(window, cx);
-            }
+            lost(window, cx);
         }
     });
     window.on_mouse_event(move |event: &MouseUpEvent, phase, window, cx| {
-        if phase == DispatchPhase::Capture
-            && event.button == MouseButton::Left
-            && stop(&release, cx)
-            && let Some(on_commit) = &on_commit
-        {
-            on_commit(window, cx);
+        if phase == DispatchPhase::Capture && event.button == MouseButton::Left {
+            release(window, cx);
         }
     });
 }
@@ -589,6 +600,22 @@ mod tests {
         let (drag, jump) = Drag::begin(area(), SliderSize::Row, 0.5, press);
         assert_eq!(jump, Some(0.7));
         assert_eq!(drag.value(area(), SliderSize::Row, press), 0.7);
+    }
+
+    #[test]
+    fn a_release_says_whether_the_drag_has_changed_anything() {
+        let target = Target::Device { device: "a".into() };
+        let mut state = SliderState::new(target);
+        assert_eq!(state.release(), None, "nothing was held");
+        let drag = Drag::begin(area(), SliderSize::Master, 0.5, point(px(117.0), px(10.0))).0;
+        state.grab(drag);
+        assert_eq!(state.release(), Some(false), "a click on the thumb");
+        state.grab(drag);
+        state.changed = true;
+        assert_eq!(state.release(), Some(true));
+        assert_eq!(state.release(), None, "only once");
+        state.grab(drag);
+        assert_eq!(state.release(), Some(false), "each drag starts over");
     }
 
     #[test]

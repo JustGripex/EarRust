@@ -157,6 +157,8 @@ table! {
         pub back: &'static str,
         pub animations: &'static str,
         pub animations_hint: &'static str,
+        pub volume_sound: &'static str,
+        pub volume_sound_hint: &'static str,
         pub language: &'static str,
         pub language_system: &'static str,
         pub autostart: &'static str,

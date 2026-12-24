@@ -26,6 +26,8 @@ pub static STRINGS: Strings = Strings {
     back: "Indietro",
     animations: "Animazioni",
     animations_hint: "Transizioni e movimenti in EarRust",
+    volume_sound: "Suono al cambio di volume",
+    volume_sound_hint: "Fa sentire il nuovo volume",
     language: "Lingua",
     language_system: "Lingua di sistema",
     autostart: "Avvia con Windows",

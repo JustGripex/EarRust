@@ -26,6 +26,8 @@ pub static STRINGS: Strings = Strings {
     back: "뒤로",
     animations: "애니메이션",
     animations_hint: "EarRust의 화면 전환 및 움직임",
+    volume_sound: "볼륨 변경 시 소리",
+    volume_sound_hint: "바뀐 볼륨을 소리로 확인합니다",
     language: "언어",
     language_system: "Windows와 동일",
     autostart: "로그인할 때 자동으로 시작",

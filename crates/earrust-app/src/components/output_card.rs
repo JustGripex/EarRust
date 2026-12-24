@@ -6,7 +6,7 @@ use gpui::{
     SharedString, StyleRefinement, Styled, Window, div, px, relative,
 };
 
-use super::{MuteButton, OnChange, OnClick, Slider, SliderSize, Typography};
+use super::{MuteButton, OnChange, OnClick, OnCommit, Slider, SliderSize, Typography};
 use crate::engine::Target;
 use crate::flyout::Layout;
 use crate::motion;
@@ -129,8 +129,9 @@ pub struct OutputControls {
     /// What the slider controls.
     pub target: Target,
     pub on_volume: OnChange,
+    /// Told once the user has changed the volume.
+    pub on_commit: OnCommit,
     pub on_mute: OnClick,
-    pub sound_feedback: bool,
     pub strings: &'static Strings,
 }
 
@@ -157,22 +158,20 @@ impl RenderOnce for OutputControls {
                 mute_label,
                 self.on_mute,
             ))
-            .child(div().flex_1().min_w_0().child({
-                let slider = Slider::new(
-                    "device-volume",
-                    SliderSize::Master,
-                    self.volume,
-                    self.focus,
-                    label,
-                    self.target,
-                    self.on_volume,
-                )
-                .muted(muted);
-                if self.sound_feedback {
-                    slider.on_commit(|_, _| crate::platform::play_volume_feedback())
-                } else {
-                    slider
-                }
-            }))
+            .child(
+                div().flex_1().min_w_0().child(
+                    Slider::new(
+                        "device-volume",
+                        SliderSize::Master,
+                        self.volume,
+                        self.focus,
+                        label,
+                        self.target,
+                        self.on_volume,
+                    )
+                    .on_commit(self.on_commit)
+                    .muted(muted),
+                ),
+            )
     }
 }

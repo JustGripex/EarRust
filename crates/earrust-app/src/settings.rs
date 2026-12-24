@@ -65,6 +65,8 @@ impl Language {
 pub struct Settings {
     /// Deliberately independent of the Windows "Animation effects" setting.
     pub animations: bool,
+    /// Let the user hear the new volume of the output.
+    pub volume_sound: bool,
     pub language: Language,
     /// Look for a new version once a day.
     pub check_updates: bool,
@@ -74,6 +76,7 @@ pub struct Settings {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Change {
     Animations(bool),
+    VolumeSound(bool),
     Language(Language),
     CheckUpdates(bool),
 }
@@ -82,6 +85,7 @@ impl Default for Settings {
     fn default() -> Self {
         Self {
             animations: true,
+            volume_sound: true,
             language: Language::System,
             check_updates: true,
         }
@@ -92,6 +96,7 @@ impl Settings {
     pub fn with(mut self, change: Change) -> Self {
         match change {
             Change::Animations(on) => self.animations = on,
+            Change::VolumeSound(on) => self.volume_sound = on,
             Change::Language(language) => self.language = language,
             Change::CheckUpdates(on) => self.check_updates = on,
         }
@@ -243,9 +248,12 @@ mod tests {
         let file = folder.file();
         for animations in [true, false] {
             for language in Language::all() {
-                for check_updates in [true, false] {
+                for (volume_sound, check_updates) in
+                    [(true, true), (true, false), (false, true), (false, false)]
+                {
                     let settings = Settings {
                         animations,
+                        volume_sound,
                         language,
                         check_updates,
                     };
@@ -263,6 +271,7 @@ mod tests {
         let file = SettingsFile::at(r"C:\no\such\folder\settings.ini");
         assert_eq!(load(&file).expect("no error"), Settings::default());
         assert!(Settings::default().animations);
+        assert!(Settings::default().volume_sound);
     }
 
     #[test]

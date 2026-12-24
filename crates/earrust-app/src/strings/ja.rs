@@ -26,6 +26,8 @@ pub static STRINGS: Strings = Strings {
     back: "戻る",
     animations: "アニメーション",
     animations_hint: "EarRust の画面の切り替えと動き",
+    volume_sound: "音量変更時のサウンド",
+    volume_sound_hint: "変更後の音量を音で確認できます",
     language: "言語",
     language_system: "Windows と同じ",
     autostart: "サインイン時に自動的に起動",

@@ -173,6 +173,7 @@ impl FlyoutView {
         let starts_with_windows = preferences.starts_with_windows();
         let view = cx.weak_entity();
         let (animations, autostart) = (self.preferences.clone(), self.preferences.clone());
+        let volume_sound = self.preferences.clone();
         SettingsPage {
             settings,
             starts_with_windows,
@@ -189,6 +190,11 @@ impl FlyoutView {
             on_animations: Rc::new(move |_, cx| {
                 animations.update(cx, |preferences, cx| {
                     preferences.set_animations(!settings.animations, cx);
+                });
+            }),
+            on_volume_sound: Rc::new(move |_, cx| {
+                volume_sound.update(cx, |preferences, cx| {
+                    preferences.set_volume_sound(!settings.volume_sound, cx);
                 });
             }),
             on_autostart: Rc::new(move |_, cx| {

@@ -155,6 +155,7 @@ mod tests {
             animations: false,
             language: language("en"),
             check_updates: false,
+            ..Settings::default()
         };
         assert_eq!(store.settings(), expected);
         assert_eq!(saved(&folder), expected);
@@ -175,6 +176,7 @@ mod tests {
             animations: true,
             language: language("en"),
             check_updates: false,
+            ..Settings::default()
         };
         assert!(store.is_read());
         assert_eq!(saved(&folder), expected);

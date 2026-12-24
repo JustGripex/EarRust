@@ -50,7 +50,7 @@ pub use percent::Percent;
 pub use picker_row::{OnPointer, PickerDetails, PickerRow};
 pub use route_button::RouteButton;
 pub use settings_page::{SettingsPage, SettingsScroll};
-pub use slider::{Slider, SliderSize};
+pub use slider::{OnCommit, Slider, SliderSize};
 pub use spectrum::SpectrumBars;
 pub use state_dot::StateDot;
 pub use switch::Switch;
@@ -88,6 +88,7 @@ pub mod glyph {
     pub const MUSIC: &str = "\u{E8D6}";
     pub const BACK: &str = "\u{E72B}";
     pub const MOTION: &str = "\u{E945}";
+    pub const RINGER: &str = "\u{EA8F}";
     pub const STARTUP: &str = "\u{E7E8}";
     pub const LANGUAGE: &str = "\u{E774}";
     pub const OPEN: &str = "\u{E8A7}";
@@ -132,8 +133,8 @@ pub fn on_mute_key(on_mute: OnClick) -> impl Fn(&KeyDownEvent, &mut Window, &mut
     }
 }
 
-/// Handler for a volume change.
-pub type OnChange = Rc<dyn Fn(Change, &mut Window, &mut App)>;
+/// Handler for a volume change. Returns whether the volume is another one now.
+pub type OnChange = Rc<dyn Fn(Change, &mut Window, &mut App) -> bool>;
 
 /// For what the font itself does not have, in this order.
 fn fallbacks<'a>(names: impl IntoIterator<Item = &'a str>) -> FontFallbacks {

@@ -26,6 +26,8 @@ pub static STRINGS: Strings = Strings {
     back: "返回",
     animations: "動畫效果",
     animations_hint: "EarRust 中的轉場與動態效果",
+    volume_sound: "音量變更提示音",
+    volume_sound_hint: "以新音量播放 Windows 提示音",
     language: "語言",
     language_system: "跟隨系統",
     autostart: "登入 Windows 時啟動",

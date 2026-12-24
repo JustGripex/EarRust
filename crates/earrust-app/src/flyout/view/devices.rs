@@ -21,7 +21,7 @@ use crate::components::{
     OutputCard, OutputControls, PickerDetails, PickerRow, Recorders, SpectrumBars, glyph,
     on_mute_key,
 };
-use crate::engine::Target;
+use crate::engine::{Target, VolumeSound};
 use crate::motion::{self, Easing};
 use crate::platform::window_fx::NativeWindow;
 use crate::theme::Theme;
@@ -352,9 +352,7 @@ impl FlyoutView {
     }
 
     pub(super) fn output_controls(&self, cx: &App) -> Option<AnyElement> {
-        let mixer = self.mixer.read(cx);
-        let device = mixer.default_device(Flow::Output)?;
-        let sound_feedback = mixer.source() == crate::engine::Source::System;
+        let device = self.mixer.read(cx).default_device(Flow::Output)?;
         let target = target(device);
         let controls = OutputControls {
             name: SharedString::from(device_name::split(&device.name).0.to_owned()),
@@ -363,8 +361,8 @@ impl FlyoutView {
             focus: self.output.volume_focus.clone(),
             target: target.clone(),
             on_volume: self.change_volume(target.clone()),
+            on_commit: Rc::new(|adjustment, _, cx| VolumeSound::follow(adjustment, cx)),
             on_mute: self.toggle_mute(target),
-            sound_feedback,
             strings: self.strings,
         };
         Some(controls.into_any_element())
