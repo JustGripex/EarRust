@@ -31,6 +31,8 @@ pub static STRINGS: Strings = Strings {
     autostart: "Windows ile başlat",
     autostart_hint: "Bildirim alanında bekler",
     sound_settings: "Windows ses ayarları",
+    star: "GitHub'da bize yıldız ver",
+    star_hint: "Sevdiysen yıldızla, başkaları da bulsun",
     updates: "Güncellemeler",
     check_now: "Şimdi denetle",
     checking: "Denetleniyor…",

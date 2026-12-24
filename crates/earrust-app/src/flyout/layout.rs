@@ -17,16 +17,18 @@ pub enum SettingsRow {
     Update,
     CheckUpdates,
     SoundSettings,
+    Star,
 }
 
 impl SettingsRow {
-    pub const ALL: [Self; 6] = [
+    pub const ALL: [Self; 7] = [
         Self::Animations,
         Self::Autostart,
         Self::Language,
         Self::Update,
         Self::CheckUpdates,
         Self::SoundSettings,
+        Self::Star,
     ];
 }
 
@@ -217,6 +219,11 @@ impl Layout {
         self.setting_height() * rows as f32 + Self::CARD_BORDER * (rows + 1) as f32
     }
 
+    /// The links: one that is nothing but a name, and one with a line below it.
+    fn links_card_height(self) -> Pixels {
+        self.link_height() + self.setting_height() + Self::CARD_BORDER * 3.0
+    }
+
     /// The list of languages with its margins if nothing had to scroll.
     pub fn languages_height(self, languages: usize) -> Pixels {
         self.option_height() * languages as f32 + Self::PICKER_MARGIN * 2.0
@@ -232,16 +239,15 @@ impl Layout {
     }
 
     /// Everything below the header of the settings page: three options in one
-    /// card, the updates in another and a link in the last one. `languages` is
-    /// how high the list of them is right now.
+    /// card, the updates in another and two links in the last one. `languages`
+    /// is how high the list of them is right now.
     pub fn settings_content_height(self, languages: Pixels) -> Pixels {
-        let link = self.link_height() + Self::CARD_BORDER * 2.0;
         self.settings_card_height(3)
             + languages
             + Self::CARD_GAP
             + self.settings_card_height(2)
             + Self::CARD_GAP
-            + link
+            + self.links_card_height()
             + self.about_height()
     }
 
@@ -263,16 +269,20 @@ impl Layout {
         let options = px(0.0);
         let updates = options + self.settings_card_height(3) + languages + Self::CARD_GAP;
         let links = updates + self.settings_card_height(2) + Self::CARD_GAP;
-        let (card, index) = match row {
-            SettingsRow::Animations => (options, 0),
-            SettingsRow::Autostart => (options, 1),
-            SettingsRow::Language => (options, 2),
-            SettingsRow::Update => (updates, 0),
-            SettingsRow::CheckUpdates => (updates, 1),
-            SettingsRow::SoundSettings => (links, 0),
+        let setting = self.setting_height() + Self::CARD_BORDER;
+        let link = self.link_height() + Self::CARD_BORDER;
+        // The card, and what is above the row in it.
+        let (card, above) = match row {
+            SettingsRow::Animations => (options, px(0.0)),
+            SettingsRow::Autostart => (options, setting),
+            SettingsRow::Language => (options, setting * 2.0),
+            SettingsRow::Update => (updates, px(0.0)),
+            SettingsRow::CheckUpdates => (updates, setting),
+            SettingsRow::SoundSettings => (links, px(0.0)),
+            SettingsRow::Star => (links, link),
         };
         let height = self.settings_row_height(row);
-        let top = card + Self::CARD_BORDER + (height + Self::CARD_BORDER) * index as f32;
+        let top = card + Self::CARD_BORDER + above;
         let unfolded = if row == SettingsRow::Language {
             languages
         } else {
@@ -312,7 +322,7 @@ mod tests {
                 assert_eq!(rows[0].start, Layout::CARD_BORDER);
                 // Below the last row there is its card's border and the version.
                 assert_eq!(
-                    rows[5].end + Layout::CARD_BORDER + layout.about_height(),
+                    rows[6].end + Layout::CARD_BORDER + layout.about_height(),
                     layout.settings_content_height(list)
                 );
             }

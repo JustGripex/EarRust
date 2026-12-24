@@ -162,6 +162,9 @@ table! {
         pub autostart: &'static str,
         pub autostart_hint: &'static str,
         pub sound_settings: &'static str,
+        /// Invites to star the project on GitHub, and is what a click does.
+        pub star: &'static str,
+        pub star_hint: &'static str,
         pub updates: &'static str,
         pub check_now: &'static str,
         pub checking: &'static str,

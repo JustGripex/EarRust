@@ -197,6 +197,7 @@ impl FlyoutView {
                 });
             }),
             on_sound_settings: Rc::new(|_, cx| platform::open_sound_settings(cx)),
+            on_star: Rc::new(|_, cx| platform::open_project_page(cx)),
             strings: self.strings,
         }
     }

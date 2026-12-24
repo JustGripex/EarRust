@@ -31,6 +31,8 @@ pub static STRINGS: Strings = Strings {
     autostart: "登入 Windows 時啟動",
     autostart_hint: "啟動後常駐於通知區域",
     sound_settings: "Windows 音效設定",
+    star: "在 GitHub 上給我們一顆星",
+    star_hint: "喜歡 EarRust？一顆星能讓更多人發現它",
     updates: "更新",
     check_now: "立即檢查",
     checking: "正在檢查…",

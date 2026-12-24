@@ -66,6 +66,7 @@ pub struct SettingsPage {
     pub on_animations: OnClick,
     pub on_autostart: OnClick,
     pub on_sound_settings: OnClick,
+    pub on_star: OnClick,
     pub strings: &'static Strings,
 }
 
@@ -138,21 +139,33 @@ impl RenderOnce for SettingsPage {
             .child(self.language)
             .children(self.languages);
 
-        let links = card(&theme).child(
-            row(
-                glyph::VOLUME,
-                strings.sound_settings,
-                None,
-                IconButton::new(
-                    "sound-settings",
-                    glyph::OPEN,
-                    strings.open_sound_settings,
-                    self.on_sound_settings,
+        let links = card(&theme)
+            .child(
+                row(
+                    glyph::VOLUME,
+                    strings.sound_settings,
+                    None,
+                    IconButton::new(
+                        "sound-settings",
+                        glyph::OPEN,
+                        strings.open_sound_settings,
+                        self.on_sound_settings,
+                    )
+                    .into_any_element(),
                 )
-                .into_any_element(),
+                .render(SettingsRow::SoundSettings, &scroll, &theme),
             )
-            .render(SettingsRow::SoundSettings, &scroll, &theme),
-        );
+            .child(divider(&theme))
+            .child(
+                row(
+                    glyph::STAR,
+                    strings.star,
+                    Some(strings.star_hint),
+                    IconButton::new("star", glyph::OPEN, strings.star, self.on_star)
+                        .into_any_element(),
+                )
+                .render(SettingsRow::Star, &scroll, &theme),
+            );
 
         let about = div()
             .flex_none()

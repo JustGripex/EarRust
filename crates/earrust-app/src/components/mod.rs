@@ -95,6 +95,7 @@ pub mod glyph {
     pub const UPDATE: &str = "\u{E895}";
     pub const CLOCK: &str = "\u{E823}";
     pub const INFO: &str = "\u{E946}";
+    pub const STAR: &str = "\u{E734}";
 
     const HEADPHONES: &str = "\u{E7F6}";
     const HEADSET: &str = "\u{E95B}";

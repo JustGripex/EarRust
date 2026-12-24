@@ -31,6 +31,8 @@ pub static STRINGS: Strings = Strings {
     autostart: "Avvia con Windows",
     autostart_hint: "Resta nell'area di notifica",
     sound_settings: "Impostazioni audio di Windows",
+    star: "Lasciaci una stella su GitHub",
+    star_hint: "Ti piace? Aiuta altri a scoprirlo",
     updates: "Aggiornamenti",
     check_now: "Verifica ora",
     checking: "Verifica in corso…",

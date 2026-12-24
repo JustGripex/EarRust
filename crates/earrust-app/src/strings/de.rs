@@ -31,6 +31,8 @@ pub static STRINGS: Strings = Strings {
     autostart: "Mit Windows starten",
     autostart_hint: "Wartet im Infobereich",
     sound_settings: "Windows-Soundeinstellungen",
+    star: "Uns auf GitHub einen Stern geben",
+    star_hint: "So finden auch andere EarRust",
     updates: "Updates",
     check_now: "Jetzt suchen",
     checking: "Suche läuft…",

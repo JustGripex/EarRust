@@ -8,6 +8,7 @@ pub mod run_key;
 pub mod taskbar;
 pub mod window_fx;
 
+use earrust_update::REPOSITORY;
 use gpui::App;
 use windows::Win32::Foundation::RECT;
 use windows::Win32::UI::WindowsAndMessaging::{
@@ -39,6 +40,15 @@ pub fn open_sound_settings(cx: &App) {
     cx.open_url("ms-settings:sound");
 }
 
+/// Opens the project on GitHub in the browser.
+pub fn open_project_page(cx: &App) {
+    cx.open_url(&project_page());
+}
+
+fn project_page() -> String {
+    format!("https://github.com/{REPOSITORY}")
+}
+
 /// The Windows setting for how many lines one wheel notch scrolls.
 pub fn wheel_lines() -> u32 {
     let mut lines: u32 = 0;
@@ -51,4 +61,14 @@ pub fn wheel_lines() -> u32 {
         )
     };
     if read.is_ok() { lines } else { 0 }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_project_page_is_the_repository_on_github() {
+        assert_eq!(project_page(), "https://github.com/JustGripex/EarRust");
+    }
 }

@@ -31,6 +31,8 @@ pub static STRINGS: Strings = Strings {
     autostart: "サインイン時に自動的に起動",
     autostart_hint: "通知領域で待機します",
     sound_settings: "Windows のサウンド設定",
+    star: "GitHub でスターを付ける",
+    star_hint: "スターが EarRust を広める助けになります",
     updates: "更新プログラム",
     check_now: "今すぐ確認",
     checking: "確認しています…",
