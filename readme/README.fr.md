@@ -175,9 +175,9 @@ images où il n’y a rien à faire sont ignorées.
 La plage de travail se compose surtout de fichiers de Windows et du pilote graphique partagés avec
 d’autres programmes ; la mémoire propre à EarRust figure dans la dernière colonne. La ligne `--demo` a
 été mesurée avec des périphériques fictifs, et EarRust génère aussi la musique dans ce mode ; elle ne
-comprend pas le coût de la lecture des niveaux de périphériques réels. Tant que le panneau est ouvert,
-le gestionnaire de fenêtres de Windows (`dwm.exe`) travaille lui aussi un peu plus, environ 2 % d’un
-cœur ; cela cesse également à la fermeture du panneau.
+comprend pas le coût de la lecture des niveaux de périphériques réels. Tant que quelque chose bouge
+dans le panneau ouvert, le gestionnaire de fenêtres de Windows (`dwm.exe`) travaille lui aussi un peu
+plus, environ 2 % d’un cœur ; cela cesse également à la fermeture du panneau.
 
 ## 🔨 Compiler depuis les sources
 

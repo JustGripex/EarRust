@@ -175,9 +175,9 @@ fotogramas de pantalla en los que no hay nada que hacer se omiten.
 La mayor parte del espacio de trabajo son archivos de Windows y del controlador gráfico compartidos con
 otros programas; la memoria que es solo de EarRust está en la última columna. La fila de `--demo` se
 midió con dispositivos ficticios y, en ese modo, EarRust también genera la música; no incluye el coste
-de leer los niveles de dispositivos reales. Mientras el panel está abierto, el administrador de ventanas
-de Windows (`dwm.exe`) también trabaja algo más, alrededor del 2 % de un núcleo; al cerrar el panel, eso
-también termina.
+de leer los niveles de dispositivos reales. Mientras algo se mueve en el panel abierto, el administrador
+de ventanas de Windows (`dwm.exe`) también trabaja algo más, alrededor del 2 % de un núcleo; al cerrar
+el panel, eso también termina.
 
 ## 🔨 Compilar desde el código fuente
 

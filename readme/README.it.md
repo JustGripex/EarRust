@@ -174,9 +174,9 @@ fotogrammi dello schermo in cui non c'è nulla da fare vengono saltati.
 Il working set è formato per la maggior parte da file di Windows e del driver grafico condivisi con
 altri programmi; la memoria che appartiene solo a EarRust è nell'ultima colonna. La riga `--demo` è
 stata misurata con dispositivi fittizi e in questa modalità EarRust genera da sé anche la musica; non
-comprende il costo della lettura dei livelli di dispositivi reali. Mentre il pannello è aperto, anche il
-gestore delle finestre di Windows (`dwm.exe`) lavora un po' di più, circa il 2% di un core; quando il
-pannello si chiude, finisce anche questo.
+comprende il costo della lettura dei livelli di dispositivi reali. Mentre qualcosa si muove nel pannello
+aperto, anche il gestore delle finestre di Windows (`dwm.exe`) lavora un po' di più, circa il 2% di un
+core; quando il pannello si chiude, finisce anche questo.
 
 ## 🔨 Compilare dal codice sorgente
 

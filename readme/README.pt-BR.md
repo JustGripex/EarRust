@@ -174,9 +174,9 @@ em que não há nada a fazer são ignorados.
 A maior parte do conjunto de trabalho são arquivos do Windows e do driver de vídeo compartilhados com
 outros programas; a memória que é só do EarRust está na última coluna. A linha `--demo` foi medida com
 dispositivos fictícios e, nesse modo, o EarRust também gera a própria música; ela não inclui o custo de
-ler os níveis de dispositivos reais. Enquanto o painel está aberto, o gerenciador de janelas do Windows
-(`dwm.exe`) também trabalha um pouco mais, cerca de 2% de um núcleo; quando o painel é fechado, isso
-também termina.
+ler os níveis de dispositivos reais. Enquanto algo se move no painel aberto, o gerenciador de janelas
+do Windows (`dwm.exe`) também trabalha um pouco mais, cerca de 2% de um núcleo; quando o painel é
+fechado, isso também termina.
 
 ## 🔨 Compilar a partir do código-fonte
 

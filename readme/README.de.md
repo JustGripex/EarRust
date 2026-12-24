@@ -175,9 +175,9 @@ in denen nichts zu tun ist, werden übersprungen.
 Der Arbeitssatz besteht größtenteils aus Dateien von Windows und dem Grafiktreiber, die mit anderen
 Programmen geteilt werden; den Speicher, der allein EarRust gehört, zeigt die letzte Spalte. Die Zeile
 mit `--demo` wurde mit erfundenen Geräten gemessen, und auch die Musik erzeugt EarRust dabei selbst; der
-Aufwand für das Auslesen der Pegel echter Geräte ist nicht enthalten. Solange das Panel offen ist,
-arbeitet auch der Fenstermanager von Windows (`dwm.exe`) etwas mehr, etwa 2 % eines Kerns; mit dem
-Schließen des Panels endet auch das.
+Aufwand für das Auslesen der Pegel echter Geräte ist nicht enthalten. Solange sich im offenen Panel
+etwas bewegt, arbeitet auch der Fenstermanager von Windows (`dwm.exe`) etwas mehr, etwa 2 % eines Kerns;
+mit dem Schließen des Panels endet auch das.
 
 ## 🔨 Aus dem Quellcode bauen
 

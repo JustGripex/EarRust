@@ -170,8 +170,8 @@ nothing to do are skipped.
 Most of the working set is Windows and graphics driver files that are shared with other programs; the
 memory that belongs to EarRust alone is in the last column. The `--demo` row was measured with made-up
 devices, and EarRust generates the music itself in that mode; it does not include the cost of reading
-the levels of real devices. While the panel is open, the Windows window manager (`dwm.exe`) also does
-extra work, about 2% of one core; that ends too when the panel closes.
+the levels of real devices. While something moves in the open panel, the Windows window manager
+(`dwm.exe`) also does extra work, about 2% of one core; that ends too when the panel closes.
 
 ## 🔨 Building from source
 

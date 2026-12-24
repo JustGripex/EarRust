@@ -174,9 +174,9 @@ nie ma nic do zrobienia, są pomijane.
 Zestaw roboczy to w większości pliki systemu Windows i sterownika karty graficznej współdzielone z
 innymi programami; pamięć należącą wyłącznie do EarRust pokazuje ostatnia kolumna. Wiersz `--demo`
 zmierzono z fikcyjnymi urządzeniami, a muzykę w tym trybie generuje sam program; wynik nie obejmuje
-kosztu odczytu poziomów prawdziwych urządzeń. Gdy panel jest otwarty, menedżer okien systemu Windows
-(`dwm.exe`) też pracuje nieco więcej, o około 2% jednego rdzenia; po zamknięciu panelu to również
-ustaje.
+kosztu odczytu poziomów prawdziwych urządzeń. Gdy w otwartym panelu coś się porusza, menedżer okien
+systemu Windows (`dwm.exe`) też pracuje nieco więcej, o około 2% jednego rdzenia; po zamknięciu
+panelu to również ustaje.
 
 ## 🔨 Budowanie ze źródeł
 

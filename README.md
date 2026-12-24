@@ -172,9 +172,9 @@ olmayan ekran kareleri atlanır.
 
 Çalışma kümesinin çoğu Windows'un ve ekran kartı sürücüsünün başka programlarla paylaşılan dosyalarıdır;
 uygulamanın yalnızca kendine ait belleği son sütundadır. `--demo` satırı uydurma cihazlarla ölçüldü ve
-müziğini de kendi üretir; gerçek cihazların seviyesini okumanın maliyetini içermez. Panel açıkken
-Windows'un pencere yöneticisi (`dwm.exe`) de bir çekirdeğin yaklaşık %2'si kadar ek çalışır; panel
-kapanınca bu da biter.
+müziğini de kendi üretir; gerçek cihazların seviyesini okumanın maliyetini içermez. Açık panelde bir şey
+hareket ederken Windows'un pencere yöneticisi (`dwm.exe`) de bir çekirdeğin yaklaşık %2'si kadar ek
+çalışır; panel kapanınca bu da biter.
 
 ## 🔨 Kaynaktan derleme
 
