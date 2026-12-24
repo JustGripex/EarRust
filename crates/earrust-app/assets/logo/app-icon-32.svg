@@ -1,0 +1,47 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="32" height="32" viewBox="0 0 32 32">
+  <defs>
+    <linearGradient id="erA32-tile" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#48515F"/>
+      <stop offset="0.5" stop-color="#303844"/>
+      <stop offset="1" stop-color="#181E28"/>
+    </linearGradient>
+    <linearGradient id="erA32-tileRim" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#555E6C"/>
+      <stop offset="1" stop-color="#0F131A"/>
+    </linearGradient>
+    <radialGradient id="erA32-tileLight" cx="0.26" cy="0.02" r="0.83">
+      <stop offset="0" stop-color="#66758C" stop-opacity="0.33"/>
+      <stop offset="1" stop-color="#66758C" stop-opacity="0"/>
+    </radialGradient>
+    <linearGradient id="erA32-tileEdge" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#FFFFFF" stop-opacity="0.56"/>
+      <stop offset="0.46" stop-color="#FFFFFF" stop-opacity="0.2"/>
+      <stop offset="0.84" stop-color="#FFFFFF" stop-opacity="0.17"/>
+      <stop offset="1" stop-color="#FFFFFF" stop-opacity="0.32"/>
+    </linearGradient>
+    <linearGradient id="erA32-pearl" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#FFFFFF"/>
+      <stop offset="0.5" stop-color="#EEF3FA"/>
+      <stop offset="1" stop-color="#C3CDDB"/>
+    </linearGradient>
+    <linearGradient id="erA32-copper" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#FFBD72"/>
+      <stop offset="0.5" stop-color="#FF863C"/>
+      <stop offset="1" stop-color="#EE511F"/>
+    </linearGradient>
+  </defs>
+  <rect x="1" y="1" width="30" height="30" rx="6.75" fill="url(#erA32-tileRim)"/>
+  <rect x="1.5" y="1.5" width="29" height="29" rx="6.25" fill="url(#erA32-tile)"/>
+  <rect x="1.5" y="1.5" width="29" height="29" rx="6.25" fill="url(#erA32-tileLight)"/>
+  <rect x="1.83" y="1.83" width="28.35" height="28.35" rx="5.93" fill="none" stroke="url(#erA32-tileEdge)" stroke-width="0.65"/>
+  <rect x="4.25" y="12.5" width="3.5" height="8" rx="1.75" fill="#071124" fill-opacity="0.28"/>
+  <rect x="4.25" y="12" width="3.5" height="8" rx="1.75" fill="url(#erA32-pearl)"/>
+  <rect x="9.25" y="9" width="3.5" height="15" rx="1.75" fill="#071124" fill-opacity="0.28"/>
+  <rect x="9.25" y="8.5" width="3.5" height="15" rx="1.75" fill="url(#erA32-pearl)"/>
+  <rect x="14.25" y="5.5" width="3.5" height="22" rx="1.75" fill="#071124" fill-opacity="0.28"/>
+  <rect x="14.25" y="5" width="3.5" height="22" rx="1.75" fill="url(#erA32-copper)"/>
+  <rect x="19.25" y="10.5" width="3.5" height="12" rx="1.75" fill="#071124" fill-opacity="0.28"/>
+  <rect x="19.25" y="10" width="3.5" height="12" rx="1.75" fill="url(#erA32-pearl)"/>
+  <rect x="24.25" y="13.5" width="3.5" height="6" rx="1.75" fill="#071124" fill-opacity="0.28"/>
+  <rect x="24.25" y="13" width="3.5" height="6" rx="1.75" fill="url(#erA32-pearl)"/>
+</svg>

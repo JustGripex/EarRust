@@ -1,4 +1,4 @@
-//! Gives the exe its version information and keeps foreign DLLs out.
+//! Gives the exe its icon and version information and keeps foreign DLLs out.
 
 use std::error::Error;
 use std::path::Path;
@@ -12,6 +12,10 @@ const DEPENDENT_LOAD_FLAG: &str = "/DEPENDENTLOADFLAG:0x800";
 /// `Microsoft.Internal.WarpPal.dll` would come from the program's folder. So
 /// they are loaded at their first use, when `platform::dll_search` is in effect.
 const DELAYED: [&str; 4] = ["dcomp", "icuuc", "propsys", "uiautomationcore"];
+
+/// What Explorer, the taskbar and Alt+Tab show: 16, 20, 24, 32, 48 and 256 px.
+/// Made by `assets/logo/make_icon.py` from the drawings next to it.
+const ICON: &str = "assets/earrust.ico";
 
 fn main() -> Result<(), Box<dyn Error>> {
     println!("cargo:rerun-if-changed=build.rs");
@@ -27,10 +31,19 @@ fn main() -> Result<(), Box<dyn Error>> {
         println!("cargo:rustc-link-arg-bins=delayimp.lib");
     }
 
-    let file = Path::new(&env::var("OUT_DIR")?).join("version.rc");
-    fs::write(&file, version_resource())?;
+    println!("cargo:rerun-if-changed={ICON}");
+    let icon = Path::new(&env::var("CARGO_MANIFEST_DIR")?).join(ICON);
+    let file = Path::new(&env::var("OUT_DIR")?).join("resources.rc");
+    fs::write(&file, icon_resource(&icon) + &version_resource())?;
     embed_resource::compile(&file, embed_resource::NONE).manifest_required()?;
     Ok(())
+}
+
+/// Windows takes the icon with the lowest id for the program, and GPUI gives
+/// its windows the one with the id 1.
+fn icon_resource(icon: &Path) -> String {
+    // The resource compiler reads a backslash as the start of an escape.
+    format!("1 ICON \"{}\"\n", icon.display().to_string().replace('\\', "/"))
 }
 
 /// The updater compares `ProductVersion` with the version of a release, so it
