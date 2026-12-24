@@ -77,8 +77,8 @@ impl RenderOnce for RouteButton {
                         phase.0.clamp(0.0, 1.0)
                     };
                     if is_idle && opacity == 0.0 {
-                        // Rows are drawn again with every step of their meter,
-                        // and most of them just for that.
+                        // Most rows do not show the button when they are drawn,
+                        // so it is not even built for them.
                         element.child(self.tab_stop())
                     } else {
                         element.opacity(opacity).child(Face(self))
