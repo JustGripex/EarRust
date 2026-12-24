@@ -1,6 +1,6 @@
-//! Takes the installed copy away again. Always the one that Windows lists,
-//! never the program that happens to be running: a portable copy cannot delete
-//! itself like this.
+//! Takes the installed copy away again. Always the one that Windows lists, or
+//! that is where a setup puts it, never the program that happens to be running:
+//! a portable copy cannot delete itself like this.
 
 use std::io;
 use std::path::{Path, PathBuf};
@@ -8,14 +8,12 @@ use std::time::Duration;
 
 use earrust_update::{Error, FolderOutcome, Removed, Version};
 
-use super::check_user;
-use super::layout::{
-    aside_next_to, foreign_location, installed_exe, is_inside, is_next_to, is_same_path,
-};
-use super::outcome::{Left, UninstallOutcome};
+use super::layout::{aside_next_to, foreign_location, installed_exe, is_inside, is_next_to};
+use super::outcome::{Left, Reason, UninstallOutcome};
 use super::progress::{Progress, Reporter, Step};
 use super::startup::StartupEntry;
 use super::system::{Program, Running, System};
+use super::{check_user, open};
 
 /// How long the running program has for quitting, and in what pieces that is
 /// waited for.
@@ -38,9 +36,9 @@ pub struct Installation {
     pub version: Option<Version>,
 }
 
-/// The copy that [`uninstall`] would remove. `None` if Windows does not list
-/// EarRust. An error if it cannot be found out what there is, for example because
-/// the drive is missing. Reads the program: not for the UI thread.
+/// The copy that [`uninstall`] would remove. `None` if there is none. An error
+/// if it cannot be found out what there is, for example because the drive is
+/// missing. Reads the program: not for the UI thread.
 pub fn find_installation(system: &dyn System) -> io::Result<Option<Installation>> {
     Ok(find(system)?.map(|(installation, _)| installation))
 }
@@ -51,9 +49,24 @@ pub fn find_installation(system: &dyn System) -> io::Result<Option<Installation>
 /// one, since that folder is deleted with it. An entry that names any other, or
 /// none because the setup was ended while writing it, still means that there was
 /// a setup, and then the program is in the usual place.
+///
+/// Without any entry, a program in that place is the installed one as well: the
+/// setup was ended before writing it, or somebody has deleted it. A later setup
+/// would replace that program, so it has to be possible to remove it.
 fn find(system: &dyn System) -> io::Result<Option<(Installation, Option<PathBuf>)>> {
     let Some(registration) = system.registration()? else {
-        return Ok(None);
+        let exe = system.folders().exe();
+        return match system.program(&exe) {
+            Ok(Program::Version(version)) => {
+                let version = Some(version);
+                Ok(Some((Installation { exe, version }, None)))
+            }
+            // Nobody can tell whether a damaged one is ours. A setup repairs it.
+            Ok(Program::Missing | Program::Damaged) => Ok(None),
+            // The drive is gone, and nothing says that there was one.
+            Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(None),
+            Err(error) => Err(error),
+        };
     };
     let exe = installed_exe(&registration).unwrap_or_else(|| system.folders().exe());
     let version = match system.program(&exe)? {
@@ -66,7 +79,8 @@ fn find(system: &dyn System) -> io::Result<Option<(Installation, Option<PathBuf>
 
 /// Removes the installed copy: first the program, and only if that works
 /// everything that belongs to it. Goes on after any later step that fails, and
-/// never puts anything back.
+/// never puts anything back. A program that cannot be removed is started again
+/// if it had to quit for this.
 ///
 /// If the program is missing already, the rest is removed.
 ///
@@ -92,10 +106,14 @@ pub fn uninstall(
         Ok(None) => return UninstallOutcome::NotInstalled,
         Err(error) => return nothing_done(error.into()),
     };
+    if system.is_linked(&exe) {
+        return nothing_done(Reason::Linked);
+    }
     let mut left = Vec::new();
 
     reporter.at(Step::CloseApp, 0.05);
-    if !close(system, &exe, &mut reporter) {
+    let closed = close(system, &exe, &mut reporter);
+    if closed == Closed::NotAll {
         left.push(Left::Running);
     }
     reporter.at(Step::RemoveProgram, 0.4);
@@ -103,6 +121,11 @@ pub fn uninstall(
         Ok(removed) => left.extend(clean_up(system, &exe, removed)),
         Err(error) => {
             left.push(Left::Program(error.into()));
+            if closed == Closed::Some
+                && let Err(reason) = open(system, &exe)
+            {
+                left.push(Left::NotRestarted(reason));
+            }
             reporter.finished();
             return UninstallOutcome::Incomplete(left);
         }
@@ -136,13 +159,24 @@ pub fn uninstall(
     }
 }
 
+/// What has become of the copies that were running.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Closed {
+    /// There were none.
+    Nothing,
+    /// All of them have quit.
+    Some,
+    /// Something is still running, or may be: there is a copy that nobody can
+    /// tell the place of.
+    NotAll,
+}
+
 /// Only what runs from the folder of the installed copy: a portable one is none
-/// of our business. `false` if something is still running there or may be,
-/// because there is a copy that nobody can tell the place of. That one is not
-/// asked: it can be a portable one just as well.
-fn close(system: &dyn System, exe: &Path, reporter: &mut Reporter) -> bool {
+/// of our business. A copy that says nothing about its place is not asked: it
+/// can be a portable one just as well.
+fn close(system: &dyn System, exe: &Path, reporter: &mut Reporter) -> Closed {
     let Ok(mut copies) = system.running() else {
-        return false;
+        return Closed::NotAll;
     };
     copies.retain(|copy| copy.exe().is_none_or(|it| is_next_to(it, exe)));
     let is_unknown = |copy: &dyn Running| copy.exe().is_none();
@@ -160,17 +194,24 @@ fn close(system: &dyn System, exe: &Path, reporter: &mut Reporter) -> bool {
         while !copy.wait(LOOK).unwrap_or(false) {
             look += 1;
             if look >= looks {
-                return false;
+                return Closed::NotAll;
             }
             let waited = look as f32 / looks as f32;
             reporter.at(Step::CloseApp, 0.05 + waited * 0.35);
         }
     }
-    !has_unknown
+    if has_unknown {
+        Closed::NotAll
+    } else if copies.is_empty() {
+        Closed::Nothing
+    } else {
+        Closed::Some
+    }
 }
 
 fn remove_startup_entry(system: &dyn System, exe: &Path) -> io::Result<()> {
-    if system.startup_entry()?.is_for(exe) {
+    let program = system.startup_entry()?.program();
+    if program.is_some_and(|it| system.is_same_place(&it, exe)) {
         system.set_startup_entry(&StartupEntry::default())?;
     }
     Ok(())
@@ -178,7 +219,7 @@ fn remove_startup_entry(system: &dyn System, exe: &Path) -> io::Result<()> {
 
 fn remove_shortcut(system: &dyn System, exe: &Path) -> io::Result<()> {
     let target = system.shortcut_target()?;
-    if target.is_some_and(|target| is_same_path(&target, exe)) {
+    if target.is_some_and(|target| system.is_same_place(&target, exe)) {
         system.restore_shortcut(None)?;
     }
     Ok(())
@@ -229,12 +270,19 @@ fn remove_program(system: &dyn System, exe: &Path) -> Result<Removed, Error> {
 
 /// Tries once more to delete what is ours, and says what is left. Nothing but
 /// empty folders and files that are known to be ours is ever deleted.
-fn clean_up(system: &dyn System, exe: &Path, removed: Removed) -> Option<Left> {
-    let mut in_use = removed.in_use;
-    in_use.retain(|file| system.delete_file(file).is_err());
-    if !in_use.is_empty() {
+fn clean_up(system: &dyn System, exe: &Path, mut removed: Removed) -> Option<Left> {
+    // In the same way as before, because only who holds the lock of the updater
+    // may delete its files. There is no program any more that would be moved.
+    if !removed.in_use.is_empty()
+        && let Some(aside) = aside_next_to(exe)
+        && matches!(system.program(exe), Ok(Program::Missing))
+        && let Ok(again) = system.remove_program(exe, &aside)
+    {
+        removed = again;
+    }
+    if !removed.in_use.is_empty() {
         // Which keep the folder as well.
-        return Some(Left::FilesInUse(in_use));
+        return Some(Left::FilesInUse(removed.in_use));
     }
     let folder = exe.parent()?;
     match removed.folder {

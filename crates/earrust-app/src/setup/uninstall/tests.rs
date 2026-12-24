@@ -89,13 +89,15 @@ fn only_known_files_are_deleted() {
 
 #[test]
 fn without_an_installed_copy_nothing_is_touched() {
+    let unlisted = || installed().with(|machine, _| machine.registration = None);
     for fake in [
         // A portable copy that was started with `--uninstall`.
         Fake::new()
             .running_from(Fake::portable())
             .starting_with_windows(StartupEntry::starting(Fake::portable())),
-        // In the right place, but not listed.
-        installed().with(|machine, _| machine.registration = None),
+        // In the right place, but nobody can tell whether it is ours.
+        unlisted().damaged(),
+        unlisted().with(|machine, _| machine.programs.clear()),
     ] {
         let before = fake.machine();
         assert_eq!(find_installation(&fake).expect("readable"), None);
@@ -106,6 +108,69 @@ fn without_an_installed_copy_nothing_is_touched() {
         assert!(fake.log().is_empty());
         assert!(fake.is_at_rest());
     }
+}
+
+/// The setup was ended before writing the entry, or somebody has deleted it.
+/// An older setup refuses to replace it, so there must be a way to remove it.
+#[test]
+fn a_program_in_the_usual_place_needs_no_entry() {
+    let start = || {
+        let fake = installed().with(|machine, _| machine.registration = None);
+        fake.with(|machine, folders| {
+            machine
+                .programs
+                .insert(folders.exe(), Some(Version::new(99, 0, 0)));
+        })
+    };
+    let fake = start();
+    let found = find_installation(&fake).expect("readable").expect("found");
+    assert_eq!(found.exe, fake.exe());
+    assert_eq!(found.version, Some(Version::new(99, 0, 0)));
+    let outcome = run(&fake, DELETE);
+    assert_eq!(outcome, UninstallOutcome::Done);
+    assert_eq!(fake.machine(), Fake::new().machine(), "nothing is left");
+
+    // What leads to another copy stays as always.
+    let portable = Fake::portable();
+    let fake = start()
+        .starting_with_windows(StartupEntry::starting(portable))
+        .with(|machine, _| machine.shortcut = Some(portable.into()));
+    assert_eq!(run(&fake, KEEP), UninstallOutcome::Done);
+    let machine = fake.machine();
+    assert!(machine.startup.is_for(portable));
+    assert_eq!(machine.shortcut.as_deref(), Some(portable));
+
+    // Without its drive there is none, and with any other error nobody knows.
+    let without_drive = start().failing(Call::Program, When::Always, Trouble::Os(3));
+    assert_eq!(run(&without_drive, KEEP), UninstallOutcome::NotInstalled);
+    let unreadable = start().failing(Call::Program, When::Always, Trouble::Os(5));
+    let left = vec![Left::Program(Reason::NotWritable)];
+    assert_eq!(run(&unreadable, KEEP), UninstallOutcome::Incomplete(left));
+}
+
+#[test]
+fn a_folder_that_is_a_link_is_named_before_anything_is_closed() {
+    let fake = installed().linked();
+    let before = fake.machine();
+    let outcome = run(&fake, DELETE);
+    let left = vec![Left::Program(Reason::Linked)];
+    assert_eq!(outcome, UninstallOutcome::Incomplete(left));
+    assert_eq!(outcome.exit_code(), exit_code::FAILED);
+    assert_eq!(fake.machine(), before);
+    assert!(fake.log().is_empty());
+}
+
+/// A folder further up is a link, and the program was started through it.
+#[test]
+fn what_is_written_in_another_way_goes_too() {
+    let other = Path::new(r"C:\Link\EarRust\earrust.exe");
+    let fake = Fake::new()
+        .installed("0.1.0")
+        .starting_with_windows(StartupEntry::starting(other))
+        .with(|machine, _| machine.shortcut = Some(other.into()));
+    let fake = fake.with_alias(other, Fake::new().exe());
+    assert_eq!(run(&fake, DELETE), UninstallOutcome::Done);
+    assert_eq!(fake.machine(), Fake::new().machine(), "nothing is left");
 }
 
 /// The same with another folder in the entry.
@@ -310,17 +375,51 @@ fn a_program_that_cannot_be_removed_keeps_everything() {
         (Trouble::Busy, Reason::Busy),
     ] {
         let fake = installed().failing(Call::RemoveProgram, When::Always, trouble);
-        let mut before = fake.machine();
-        // It was asked to, and that is what the user wanted.
-        before.running.clear();
+        let before = fake.machine();
         let outcome = run(&fake, DELETE);
         let left = vec![Left::Program(reason)];
         assert_eq!(outcome, UninstallOutcome::Incomplete(left));
         assert_ne!(outcome.exit_code(), exit_code::DONE);
         assert!(!outcome.is_gone());
-        assert_eq!(fake.machine(), before);
+        assert_eq!(fake.machine(), before, "it runs again");
         assert!(fake.is_at_rest());
     }
+}
+
+#[test]
+fn a_program_that_stays_is_only_started_if_it_had_quit() {
+    let stays = |fake: Fake| fake.failing(Call::RemoveProgram, When::Always, Trouble::Os(5));
+    let started = |fake: &Fake| fake.log().iter().any(|it| it.starts_with("start "));
+    let program = || Left::Program(Reason::NotWritable);
+
+    let fake = stays(
+        Fake::new()
+            .installed("0.1.0")
+            .running_from(Fake::portable()),
+    );
+    assert_eq!(
+        run(&fake, KEEP),
+        UninstallOutcome::Incomplete(vec![program()])
+    );
+    assert!(!started(&fake), "nobody was asked to quit");
+
+    let fake = stays(installed().refusing_to_quit());
+    let left = vec![Left::Running, program()];
+    assert_eq!(run(&fake, KEEP), UninstallOutcome::Incomplete(left));
+    assert!(!started(&fake), "it is running already");
+
+    let fake = stays(installed()).failing(Call::Start, When::Always, Trouble::Os(5));
+    let outcome = run(&fake, KEEP);
+    let UninstallOutcome::Incomplete(left) = &outcome else {
+        panic!("{outcome:?}");
+    };
+    // Not that something could not be written.
+    let denied = |it: &Reason| matches!(it, Reason::Other { code: Some(5), .. });
+    assert!(
+        matches!(&left[..], [it, Left::NotRestarted(why)] if *it == program() && denied(why)),
+        "{left:?}"
+    );
+    assert_eq!(outcome.exit_code(), exit_code::FAILED);
 }
 
 #[test]

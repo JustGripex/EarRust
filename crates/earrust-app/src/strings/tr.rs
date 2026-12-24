@@ -112,6 +112,7 @@ pub static STRINGS: Strings = Strings {
     setup_still_running: "EarRust hâlâ çalışıyor. EarRust'tan çıkıp yeniden deneyin.",
     setup_no_space: "Sürücüde yeterli yer yok",
     setup_other_user: "Kurulumu “Yönetici olarak çalıştır” olmadan, EarRust'ı kullanacak kişinin oturumunda çalıştırın.",
+    setup_linked: "EarRust klasörü başka bir yere giden bir bağlantı. Klasörü eski yerine taşıyıp yeniden deneyin.",
     setup_error: "Windows bir hata bildirdi ({})",
     setup_unexpected: "Beklenmeyen bir hata oluştu",
     setup_not_undone: "Her şey eski hâline getirilemedi",

@@ -278,6 +278,8 @@ table! {
         /// Somebody else's password was entered for it, which would install it
         /// for them. The quoted words are those of Windows.
         pub setup_other_user: &'static str,
+        /// The user has moved the folder elsewhere and left a link in its place.
+        pub setup_linked: &'static str,
         /// {} is a number.
         pub setup_error: &'static str,
         pub setup_unexpected: &'static str,

@@ -195,12 +195,14 @@ pub fn is_next_to(program: &Path, exe: &Path) -> bool {
 }
 
 /// What to start for a program that ran from `path`. A copy that has replaced
-/// itself goes on running from its backup, which is an old version by now.
+/// itself goes on running from its backup, which is an old version by now, and
+/// one that was taken back from where it came.
 pub fn without_update_suffix(path: &Path) -> PathBuf {
     let is_backup = path
         .extension()
         .and_then(|extension| extension.to_str())
-        .is_some_and(|extension| extension.to_ascii_lowercase().starts_with("update-old"));
+        .map(str::to_ascii_lowercase)
+        .is_some_and(|it| it.starts_with("update-old") || it == "update-new");
     if is_backup {
         path.with_extension("")
     } else {

@@ -13,7 +13,7 @@ use std::time::Duration;
 use earrust_update::{ASSET_NAME, Error, FolderOutcome, Removed, Result, Version};
 use windows::Win32::Foundation::ERROR_SHARING_VIOLATION;
 
-use super::layout::{Folders, Registration, kilobytes};
+use super::layout::{Folders, Registration, is_same_path, kilobytes};
 use super::startup::{SavedStartup, StartupEntry};
 use super::system::{Placed, Program, Running, Swapped, System};
 use crate::platform::registry::RawValue;
@@ -51,6 +51,7 @@ pub enum Call {
     Place,
     Swap,
     UndoSwap,
+    PutBack,
     RemoveProgram,
     Running,
     AskToQuit,
@@ -122,7 +123,14 @@ struct State {
     is_locked: bool,
     /// Copies waiting to be swapped in.
     placed: u32,
+    /// The program that the last swap found, if any: its backup.
+    before_swap: Option<Option<Option<Version>>>,
     is_other_user: bool,
+    /// The folder of the program is a link.
+    is_linked: bool,
+    /// Pairs of paths that lead to the same place.
+    #[cfg(test)]
+    aliases: Vec<(PathBuf, PathBuf)>,
     /// This user may not know where running copies were started from.
     hides_exes: bool,
     refuses_to_quit: bool,
@@ -143,7 +151,7 @@ struct State {
 
 impl Fake {
     /// What [`Self::named`] knows, for a list of choices.
-    pub const NAMES: [&str; 15] = [
+    pub const NAMES: [&str; 16] = [
         "fresh",
         "older",
         "same",
@@ -159,6 +167,7 @@ impl Fake {
         "broken",
         "not-removable",
         "other-user",
+        "linked",
     ];
 
     /// One of the [`NAMES`](Self::NAMES), for the command line of a preview.
@@ -188,6 +197,7 @@ impl Fake {
                 older().failing(Call::RemoveProgram, When::Always, Trouble::NotWritable)
             }
             "other-user" => older().for_another_user(),
+            "linked" => older().linked(),
             _ => return None,
         })
     }
@@ -332,6 +342,19 @@ impl Fake {
     /// Somebody else's password was entered for the setup.
     pub fn for_another_user(self) -> Self {
         self.state().is_other_user = true;
+        self
+    }
+
+    /// The user has moved the folder of the program and left a link to it.
+    pub fn linked(self) -> Self {
+        self.state().is_linked = true;
+        self
+    }
+
+    /// Two paths lead to the same place, because of a link further up.
+    #[cfg(test)]
+    pub fn with_alias(self, one: impl Into<PathBuf>, other: impl Into<PathBuf>) -> Self {
+        self.state().aliases.push((one.into(), other.into()));
         self
     }
 
@@ -518,6 +541,24 @@ impl System for Fake {
         self.look(Call::IsUsersDesktop, |state| !state.is_other_user)
     }
 
+    fn is_same_place(&self, a: &Path, b: &Path) -> bool {
+        #[cfg(test)]
+        {
+            let is_pair = |(one, other): &(PathBuf, PathBuf)| {
+                (is_same_path(one, a) && is_same_path(other, b))
+                    || (is_same_path(one, b) && is_same_path(other, a))
+            };
+            if self.state().aliases.iter().any(is_pair) {
+                return true;
+            }
+        }
+        is_same_path(a, b)
+    }
+
+    fn is_linked(&self, _exe: &Path) -> bool {
+        self.state().is_linked
+    }
+
     fn program(&self, exe: &Path) -> io::Result<Program> {
         self.look(Call::Program, |state| {
             match state.machine.programs.get(exe) {
@@ -560,6 +601,19 @@ impl System for Fake {
             fake: self.clone(),
             target: target.to_path_buf(),
         }))
+    }
+
+    fn put_back(&self, target: &Path, backup: &Path) -> Result<()> {
+        let what = format!("put back {}", backup.display());
+        self.exchange(Call::PutBack, what, |_| ())?;
+        let mut state = self.state();
+        let before = state.before_swap.take().flatten();
+        let programs = &mut state.machine.programs;
+        match before {
+            Some(program) => programs.insert(target.to_path_buf(), program),
+            None => programs.remove(target),
+        };
+        Ok(())
     }
 
     fn remove_program(&self, target: &Path, aside: &Path) -> Result<Removed> {
@@ -834,6 +888,11 @@ struct FakePlaced {
 impl Placed for FakePlaced {
     fn swap(self: Box<Self>) -> Result<Box<dyn Swapped>> {
         let version = self.fake.copied_version.clone();
+        {
+            let mut state = self.fake.state();
+            let before = state.machine.programs.get(&self.target).cloned();
+            state.before_swap = Some(before);
+        }
         let what = format!("swap in {version}");
         let before = self.fake.exchange(Call::Swap, what, |machine| {
             machine.programs.insert(self.target.clone(), Some(version))

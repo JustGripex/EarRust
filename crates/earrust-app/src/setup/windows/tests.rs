@@ -586,13 +586,107 @@ fn a_sandbox_with_a_way_out_is_refused() {
 }
 
 #[test]
-fn a_copy_that_is_not_listed_is_not_uninstalled() {
+fn a_copy_that_is_not_listed_can_be_uninstalled_if_it_is_whole() {
     let site = Site::new("not-listed");
     set_up(&*site, ON).expect("installed");
     site.unregister().expect("there");
+    assert_eq!(take_away(&site, true), UninstallOutcome::Done);
+    assert!(!site.folders().exe().parent().expect("folder").exists());
+    assert_eq!(site.shortcut_target().expect("readable"), None);
+    let startup = site.startup_entry().expect("readable");
+    assert_eq!(startup, StartupEntry::default());
+
+    // Whatever this is, no setup has written it.
+    let exe = site.folders().exe();
+    fs::create_dir_all(exe.parent().expect("folder")).expect("folder");
+    fs::write(&exe, "of the user").expect("writable");
     let before = everything(&site);
     assert_eq!(take_away(&site, true), UninstallOutcome::NotInstalled);
     assert!(everything(&site) == before);
+}
+
+/// The user has moved the folder of the program and left a way to it.
+#[test]
+fn a_moved_folder_is_named_and_not_touched() {
+    let site = Site::new("moved");
+    set_up(&*site, ON).expect("installed");
+    let exe = site.folders().exe();
+    let folder = exe.parent().expect("folder");
+    let moved = site.root().join("Moved");
+    fs::rename(folder, &moved).expect("movable");
+    let link = folder.strip_prefix(site.root()).expect("in the sandbox");
+    site.junction(link.to_str().expect("text"), &moved);
+    let before = everything(&site);
+    let failure = set_up(&*site, ON).expect_err("a link");
+    assert_eq!(failure.reason, Reason::Linked);
+    let left = vec![Left::Program(Reason::Linked)];
+    assert_eq!(
+        take_away(&site, true),
+        UninstallOutcome::Incomplete(left.clone())
+    );
+    assert!(everything(&site) == before);
+
+    // As the sentence for it says.
+    fs::remove_dir(folder).expect("the link");
+    fs::rename(&moved, folder).expect("movable");
+    set_up(&*site, ON).expect("installed");
+    assert_eq!(take_away(&site, true), UninstallOutcome::Done);
+}
+
+/// Everything about the program is written with the way through a link.
+#[test]
+fn a_link_further_up_hides_nothing() {
+    let site = Site::new("further-up");
+    set_up(&*site, OFF).expect("installed");
+    let link = site.junction("Link", &site.folders().programs);
+    let exe = site.folders().exe();
+    let name = exe.file_name().expect("name");
+    let through = link.join("EarRust").join(name);
+    let entry = StartupEntry::starting(&through);
+    site.set_startup_entry(&entry).expect("writable");
+    site.create_shortcut(&through).expect("writable");
+    assert_eq!(take_away(&site, false), UninstallOutcome::Done);
+    let startup = site.startup_entry().expect("readable");
+    assert_eq!(startup, StartupEntry::default());
+    assert_eq!(site.shortcut_target().expect("readable"), None);
+}
+
+/// In a sandbox, opening the shortcut must not start the real program.
+#[test]
+fn the_shortcut_starts_what_the_setup_would() {
+    let site = Site::new("shortcut");
+    set_up(&*site, OFF).expect("installed");
+    let shortcut = fs::read(site.folders().shortcut()).expect("readable");
+    let contains = |text: &str| {
+        let wide: Vec<_> = text.encode_utf16().flat_map(u16::to_le_bytes).collect();
+        shortcut.windows(wide.len()).any(|part| part == wide)
+    };
+    assert!(contains(&processes::command_line(&site.arguments)));
+    let sandbox = Windows::sandbox(site.root()).expect("the same");
+    let settings = sandbox.folders.settings_file();
+    let arguments = processes::command_line(&sandbox.arguments);
+    assert_eq!(
+        arguments,
+        format!("\"--demo\" \"--config\" {}", quoted(&settings))
+    );
+}
+
+/// An update was undone while the new version ran, and it still does.
+#[test]
+fn a_version_that_was_taken_back_and_still_runs_is_closed() {
+    let site = Site::new("taken-back");
+    older(&site);
+    let exe = site.folders().exe();
+    let mut new = exe.clone().into_os_string();
+    new.push(".update-new");
+    let new = PathBuf::from(new);
+    fs::copy(&site.source, &new).expect("writable");
+    site.start_and_wait(&new);
+    let installed = set_up(&*site, OFF).expect("installed");
+    assert!(installed.was_running);
+    assert!(site.running().expect("known").is_empty());
+    assert!(!new.exists());
+    assert_eq!(take_away(&site, false), UninstallOutcome::Done);
 }
 
 #[test]

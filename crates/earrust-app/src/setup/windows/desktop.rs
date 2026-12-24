@@ -7,6 +7,7 @@ use std::ffi::OsString;
 use std::io;
 use std::os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle};
 use std::path::Path;
+use std::time::Duration;
 
 use windows::Win32::Foundation::{E_ACCESSDENIED, HANDLE};
 use windows::Win32::Security::{
@@ -24,22 +25,33 @@ use windows::Win32::UI::Shell::{
     IShellBrowser, IShellDispatch2, IShellFolderViewDual, IShellWindows, SID_STopLevelBrowser,
     SVGIO_BACKGROUND, SWC_DESKTOP, SWFO_NEEDDISPATCH, ShellWindows,
 };
-use windows::Win32::UI::WindowsAndMessaging::{GetShellWindow, SW_SHOWNORMAL};
+use windows::Win32::UI::WindowsAndMessaging::{
+    GetShellWindow, GetSystemMetrics, SM_SHUTTINGDOWN, SW_SHOWNORMAL,
+};
 use windows::core::{BSTR, Interface, Result};
 
 use super::processes::{self, command_line, process_of};
-use crate::platform::shortcut::with_com;
+use crate::platform::shortcut::with_com_within;
+
+/// How long the desktop has for starting a program. It can hang, and then the
+/// setup must not.
+const PATIENCE: Duration = Duration::from_secs(10);
 
 /// Whether this process belongs to the user of the desktop, with whatever
-/// rights. `true` if there is no desktop, whose programs we could disturb.
+/// rights. `true` if there is no desktop, whose programs we could disturb, but
+/// never for an account of Windows itself: tools that distribute programs use
+/// those, where there is no desktop, and no user would get to see EarRust.
 pub fn is_own() -> io::Result<bool> {
+    // SAFETY: only returns a value, which stands for this process.
+    let own = user_of(unsafe { GetCurrentProcess() })?;
+    if is_of_windows(&own) {
+        return Ok(false);
+    }
     // SAFETY: only asks for a window.
     let id = process_of(unsafe { GetShellWindow() });
     if id == 0 {
         return Ok(true);
     }
-    // SAFETY: only returns a value, which stands for this process.
-    let own = user_of(unsafe { GetCurrentProcess() })?;
     match user_of_process(id) {
         Ok(user) => Ok(user == own),
         // Nobody is kept away from their own processes, and an administrator is
@@ -48,6 +60,15 @@ pub fn is_own() -> io::Result<bool> {
         // It has just ended, and will be started again.
         Err(_) => Ok(true),
     }
+}
+
+/// Whether a security identifier is that of `LocalSystem` (S-1-5-18),
+/// `LocalService` (S-1-5-19) or `NetworkService` (S-1-5-20).
+fn is_of_windows(user: &[u8]) -> bool {
+    // The revision, how many numbers follow, the authority, and one number.
+    const HEAD: [u8; 8] = [1, 1, 0, 0, 0, 0, 0, 5];
+    let number = user.strip_prefix(&HEAD);
+    matches!(number, Some([18..=20, 0, 0, 0]))
 }
 
 fn user_of_process(id: u32) -> Result<Vec<u8>> {
@@ -96,6 +117,12 @@ pub fn start(exe: &Path, arguments: &[OsString]) -> io::Result<()> {
     if cfg!(test) {
         panic!("tests must not use the real desktop");
     }
+    // SAFETY: only returns a value.
+    if unsafe { GetSystemMetrics(SM_SHUTTINGDOWN) } != 0 {
+        // The session is about to end, and the program would end with it, or be
+        // shown to the user as one that stands in the way.
+        return Ok(());
+    }
     if is_elevated()? {
         start_from_desktop(exe, arguments)
     } else {
@@ -133,7 +160,7 @@ fn start_from_desktop(exe: &Path, arguments: &[OsString]) -> io::Result<()> {
     let text = |path: &Path| path.to_string_lossy().into_owned();
     let folder = text(exe.parent().unwrap_or(exe));
     let (exe, arguments) = (text(exe), command_line(arguments));
-    with_com(move || {
+    with_com_within(PATIENCE, move || {
         // SAFETY: calls with strings that outlive them, on objects of this
         // thread.
         unsafe {
@@ -188,6 +215,24 @@ mod tests {
         assert_eq!(own.len(), 8 + own[1] as usize * 4);
         // The process that has always the id 4 is nobody's.
         assert_ne!(user_of_process(4).ok(), Some(own));
+    }
+
+    #[test]
+    fn the_accounts_of_windows_itself_are_nobodys() {
+        let identifier = |numbers: &[u32]| {
+            let mut bytes = vec![1, numbers.len() as u8, 0, 0, 0, 0, 0, 5];
+            bytes.extend(numbers.iter().flat_map(|number| number.to_le_bytes()));
+            bytes
+        };
+        for number in [18, 19, 20] {
+            assert!(is_of_windows(&identifier(&[number])), "{number}");
+        }
+        // A user, a group, and what is not one at all.
+        assert!(!is_of_windows(&identifier(&[21, 1, 2, 3, 1001])));
+        assert!(!is_of_windows(&identifier(&[18, 1])));
+        assert!(!is_of_windows(&identifier(&[11])));
+        assert!(!is_of_windows(&identifier(&[18 + 256])));
+        assert!(!is_of_windows(&[]));
     }
 
     #[test]

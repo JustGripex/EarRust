@@ -201,6 +201,14 @@ impl System for Windows {
         }
     }
 
+    fn is_same_place(&self, a: &Path, b: &Path) -> bool {
+        sandbox::is_same_place(a, b)
+    }
+
+    fn is_linked(&self, exe: &Path) -> bool {
+        earrust_update::is_linked(exe)
+    }
+
     fn program(&self, exe: &Path) -> io::Result<Program> {
         if is_surely_missing(exe) {
             return Ok(Program::Missing);
@@ -244,6 +252,12 @@ impl System for Windows {
         let placed = placed.unwrap_or_else(|panic| std::panic::resume_unwind(panic))?;
         copied(1.0);
         Ok(Box::new(placed))
+    }
+
+    fn put_back(&self, target: &Path, backup: &Path) -> Result<()> {
+        self.guard(target)?;
+        self.guard(backup)?;
+        earrust_update::put_back(target, backup)
     }
 
     fn remove_program(&self, target: &Path, aside: &Path) -> Result<Removed> {
@@ -300,7 +314,9 @@ impl System for Windows {
         self.guard(exe)?;
         let shortcut = self.guarded_shortcut()?;
         fs::create_dir_all(&self.folders.start_menu)?;
-        shortcut::create(&shortcut, exe)
+        // As it would be started from here: in a sandbox not as the real one.
+        let arguments = processes::command_line(&self.arguments);
+        shortcut::create(&shortcut, exe, &arguments)
     }
 
     fn restore_shortcut(&self, file: Option<&[u8]>) -> io::Result<()> {

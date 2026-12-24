@@ -42,8 +42,20 @@ pub trait System: Send + Sync {
 
     /// Whether the user whose folders and registry these are is the one whose
     /// desktop this process sees. Not so if somebody else's password was entered
-    /// for it. Also `true` if there is no desktop.
+    /// for it, nor for an account of Windows itself, which nobody signs in with.
+    /// `true` for anybody else if there is no desktop.
     fn is_users_desktop(&self) -> io::Result<bool>;
+
+    // Paths.
+
+    /// Whether two paths lead to the same place, however they are written: a
+    /// folder further up can be a link. Neither has to exist.
+    fn is_same_place(&self, a: &Path, b: &Path) -> bool;
+
+    /// Whether the program or its folder is a link, see
+    /// [`earrust_update::is_linked`]. Neither [`Self::place`] nor
+    /// [`Self::remove_program`] touches one.
+    fn is_linked(&self, exe: &Path) -> bool;
 
     // The program.
 
@@ -60,6 +72,10 @@ pub trait System: Send + Sync {
     /// [`earrust_update::place`]. `copied` is told how much is done, from 0
     /// to 1.
     fn place(&self, target: &Path, copied: &mut dyn FnMut(f32)) -> Result<Box<dyn Placed>>;
+
+    /// Puts the old program back that a failed exchange has left at `backup`, see
+    /// [`earrust_update::put_back`].
+    fn put_back(&self, target: &Path, backup: &Path) -> Result<()>;
 
     /// Takes the installed program away and moves it to `aside`, a path outside
     /// its folder, see [`earrust_update::remove`]. Then deletes the folder if

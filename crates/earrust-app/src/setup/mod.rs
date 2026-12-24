@@ -56,7 +56,16 @@ pub fn check_user(system: &dyn System) -> Result<(), Reason> {
 /// "Open EarRust": starts the program at `exe`, without arguments. For an exe
 /// from [`Situation::exe`] or [`Installed::exe`].
 pub fn open(system: &dyn System, exe: &Path) -> Result<(), Reason> {
-    Ok(system.start(exe)?)
+    system.start(exe).map_err(|error| {
+        let code = error.raw_os_error();
+        let message = error.to_string();
+        match error.into() {
+            // Nobody wants to write anything. A security program or a policy
+            // does not let it start.
+            Reason::NotWritable => Reason::Other { code, message },
+            reason => reason,
+        }
+    })
 }
 
 /// Brings what Windows shows about the installed program up to date after it
@@ -69,7 +78,7 @@ pub fn refresh(system: &dyn System, exe: &Path) -> io::Result<()> {
         return Ok(());
     };
     let is_installed = layout::installed_exe(&registration)
-        .is_some_and(|installed| layout::is_same_path(&installed, exe));
+        .is_some_and(|installed| system.is_same_place(&installed, exe));
     if !is_installed {
         return Ok(());
     }

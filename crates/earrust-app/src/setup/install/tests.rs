@@ -225,9 +225,20 @@ fn a_fault_after_the_point_of_no_return_does_not_matter() {
 
 #[test]
 fn a_fault_while_putting_back_is_admitted_and_the_rest_put_back() {
-    for call in [Call::UndoSwap, Call::RestoreShortcut, Call::Start] {
+    for call in [
+        Call::UndoSwap,
+        Call::RestoreShortcut,
+        Call::RestoreRegistration,
+        Call::RestoreStartup,
+        Call::Start,
+    ] {
         let fake = busy_machine()
-            .failing(Call::SetStartupEntry, When::Once, Trouble::Os(1392))
+            // Only after having done it, so that there is something to put back.
+            .failing(
+                Call::SetStartupEntry,
+                When::OnceAfterwards,
+                Trouble::Os(1392),
+            )
             .failing(call, When::Always, Trouble::Os(5));
         let before = fake.machine();
         let failure = run(&fake, OFF).expect_err("the fault");
@@ -238,8 +249,14 @@ fn a_fault_while_putting_back_is_admitted_and_the_rest_put_back() {
             after.shortcut == before.shortcut,
             call != Call::RestoreShortcut
         );
-        assert_eq!(after.registration, before.registration);
-        assert_eq!(after.startup, before.startup);
+        assert_eq!(
+            after.registration == before.registration,
+            call != Call::RestoreRegistration
+        );
+        assert_eq!(
+            after.startup == before.startup,
+            call != Call::RestoreStartup
+        );
         assert_eq!(after.running == before.running, call != Call::Start);
         assert!(fake.is_at_rest());
     }
@@ -247,7 +264,9 @@ fn a_fault_while_putting_back_is_admitted_and_the_rest_put_back() {
 
 #[test]
 fn a_swap_that_cannot_be_taken_back_is_admitted() {
-    let fake = busy_machine().failing(Call::Swap, When::Once, Trouble::RollbackFailed);
+    let fake = busy_machine()
+        .failing(Call::Swap, When::Once, Trouble::RollbackFailed)
+        .failing(Call::PutBack, When::Always, Trouble::RollbackFailed);
     let failure = run(&fake, OFF).expect_err("the fault");
     assert_eq!(failure.step, Step::Replace);
     let backup = Some(fake.exe().with_extension("exe.update-old"));
@@ -256,10 +275,102 @@ fn a_swap_that_cannot_be_taken_back_is_admitted() {
 }
 
 #[test]
+fn what_could_not_be_taken_back_is_tried_once_more() {
+    let start = || {
+        let exe = Fake::new().exe();
+        older()
+            .running_from(&exe)
+            .starting_with_windows(StartupEntry::starting(Fake::portable()))
+    };
+    for call in [Call::Swap, Call::UndoSwap] {
+        let fake = start()
+            .failing(call, When::Once, Trouble::RollbackFailed)
+            .failing(Call::SetStartupEntry, When::Once, Trouble::Os(1392));
+        let before = fake.machine();
+        let failure = run(&fake, OFF).expect_err("the fault");
+        assert!(failure.is_undone(), "{call:?}: {failure:?}");
+        assert_eq!(fake.machine(), before, "{call:?}");
+        let log = fake.log();
+        let [.., put_back, started] = &log[..] else {
+            panic!("{log:?}");
+        };
+        assert!(put_back.starts_with("put back"), "{log:?}");
+        assert!(started.starts_with("start "), "{log:?}");
+    }
+}
+
+/// It would delete the backup that the user has just been told about.
+#[test]
+fn a_new_program_that_could_not_be_taken_back_is_not_started() {
+    let fake = older()
+        .running_from(Fake::new().exe())
+        .failing(Call::Register, When::Once, Trouble::Os(1392))
+        .failing(Call::UndoSwap, When::Once, Trouble::RollbackFailed)
+        .failing(Call::PutBack, When::Always, Trouble::RollbackFailed);
+    let failure = run(&fake, OFF).expect_err("the fault");
+    let backup = Some(fake.exe().with_extension("exe.update-old"));
+    assert_eq!(failure.recovery, Recovery::Incomplete { backup });
+    let machine = fake.machine();
+    assert_eq!(machine.programs[&fake.exe()], Some(fake.own_version()));
+    assert!(machine.running.is_empty(), "{:?}", fake.log());
+}
+
+#[test]
+fn a_folder_that_is_a_link_is_named_before_anything_is_closed() {
+    let fake = busy_machine().linked();
+    let before = fake.machine();
+    let failure = run(&fake, ON).expect_err("a link");
+    assert_eq!(failure.reason, Reason::Linked);
+    assert_eq!(failure.step, Step::Prepare);
+    assert!(failure.is_undone());
+    assert_eq!(fake.machine(), before);
+    assert!(fake.log().is_empty());
+}
+
+/// With the drive that Windows lists it on, the program is gone for ever.
+#[test]
+fn without_its_drive_it_goes_to_the_usual_place() {
+    let gone = r"D:\Programs\EarRust";
+    let start = || {
+        Fake::new()
+            .installed("0.1.0")
+            .with(|machine, folders| {
+                machine.programs.remove(&folders.exe());
+                if let Some(registration) = &mut machine.registration {
+                    registration.location = gone.into();
+                }
+            })
+            // The first question is about the listed one.
+            .failing(Call::Program, When::Once, Trouble::Os(3))
+    };
+    let situation = inspect(&start());
+    assert_eq!(situation.exe, Fake::new().exe());
+    assert_eq!(situation.plan, Plan::Fresh);
+    let fake = start();
+    let installed = run(&fake, OFF).expect("installed");
+    assert_eq!(installed.exe, fake.exe());
+    let location = fake.machine().registration.expect("listed").location;
+    assert_eq!(location, fake.folders().programs.join("EarRust"));
+
+    // Any other error can be over in a moment, and would make two of them.
+    let fake = older()
+        .with(|machine, _| {
+            if let Some(registration) = &mut machine.registration {
+                registration.location = gone.into();
+            }
+        })
+        .failing(Call::Program, When::Once, Trouble::Os(5));
+    let failure = run(&fake, OFF).expect_err("nobody knows");
+    assert_eq!(failure.reason, Reason::NotWritable);
+    assert!(fake.log().is_empty());
+}
+
+#[test]
 fn the_backup_is_named_when_the_old_program_stays_away() {
     let fake = busy_machine()
         .failing(Call::SetStartupEntry, When::Once, Trouble::Os(1392))
         .failing(Call::UndoSwap, When::Always, Trouble::RollbackFailed)
+        .failing(Call::PutBack, When::Always, Trouble::RollbackFailed)
         // Neither of them hides the first one.
         .failing(Call::RestoreShortcut, When::Always, Trouble::Os(5))
         .failing(Call::Start, When::Always, Trouble::Os(5));
@@ -379,8 +490,11 @@ fn an_entry_that_leads_nowhere_does_not_say_where_it_goes() {
 fn an_old_version_that_still_ran_is_not_started_again() {
     let portable_old = Fake::portable().with_extension("exe.update-old");
     let ours_old = Fake::new().exe().with_extension("exe.update-old");
+    // One that did not start properly and was taken back all the same.
+    let ours_new = Fake::new().exe().with_extension("exe.update-new");
     for (old, started) in [
         (ours_old, Fake::new().exe()),
+        (ours_new, Fake::new().exe()),
         (portable_old, Fake::portable().to_path_buf()),
     ] {
         let fake = older()

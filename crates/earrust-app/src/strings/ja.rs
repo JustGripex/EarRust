@@ -112,6 +112,7 @@ pub static STRINGS: Strings = Strings {
     setup_still_running: "EarRust がまだ実行中です。終了してから再試行してください。",
     setup_no_space: "ドライブの空き容量が足りません",
     setup_other_user: "「管理者として実行」を使わず、EarRust を使う本人のアカウントでセットアップを実行してください。",
+    setup_linked: "EarRust のフォルダーは別の場所へのリンクです。フォルダーを元の場所に戻してから再試行してください。",
     setup_error: "Windows でエラーが発生しました ({})",
     setup_unexpected: "予期しないエラーが発生しました",
     setup_not_undone: "一部の変更を元に戻せませんでした",
