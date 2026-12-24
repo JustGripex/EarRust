@@ -5,15 +5,28 @@ use std::io;
 use std::path::Path;
 
 use windows::Win32::Foundation::{
-    ERROR_FILE_NOT_FOUND, ERROR_MORE_DATA, ERROR_UNSUPPORTED_TYPE, WIN32_ERROR,
+    ERROR_FILE_NOT_FOUND, ERROR_MORE_DATA, ERROR_NO_MORE_ITEMS, ERROR_UNSUPPORTED_TYPE, WIN32_ERROR,
 };
 use windows::Win32::System::Registry::{
     HKEY, HKEY_CURRENT_USER, KEY_ALL_ACCESS, KEY_QUERY_VALUE, KEY_SET_VALUE, REG_BINARY, REG_DWORD,
-    REG_ROUTINE_FLAGS, REG_SZ, REG_VALUE_TYPE, RRF_RT_REG_BINARY, RRF_RT_REG_DWORD, RRF_RT_REG_SZ,
-    RegCloseKey, RegDeleteKeyValueW, RegDeleteKeyW, RegGetValueW, RegLoadAppKeyW, RegOpenKeyExW,
-    RegSetKeyValueW,
+    REG_OPTION_NON_VOLATILE, REG_ROUTINE_FLAGS, REG_SAM_FLAGS, REG_SZ, REG_VALUE_TYPE,
+    RRF_NOEXPAND, RRF_RT_REG_BINARY, RRF_RT_REG_DWORD, RRF_RT_REG_SZ, RegCloseKey, RegCreateKeyExW,
+    RegDeleteKeyValueW, RegDeleteKeyW, RegEnumValueW, RegGetValueW, RegLoadAppKeyW, RegOpenKeyExW,
+    RegQueryValueExW, RegSetKeyValueW,
 };
-use windows::core::{HSTRING, PCWSTR};
+use windows::core::{HSTRING, PCWSTR, PWSTR};
+
+/// Reading and changing the values of a key, and nothing about keys in it.
+const VALUES: REG_SAM_FLAGS = REG_SAM_FLAGS(KEY_QUERY_VALUE.0 | KEY_SET_VALUE.0);
+
+/// A value exactly as it is, whatever it means, to be put back later.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct RawValue {
+    pub name: HSTRING,
+    /// `REG_SZ` and so on.
+    pub kind: u32,
+    pub bytes: Vec<u8>,
+}
 
 /// Where everything is read and written. Keys are given by their path below it.
 pub struct Registry {
@@ -60,8 +73,10 @@ impl Registry {
     }
 
     /// `None` if there is no such value, and an empty text if it is not a text.
+    /// One with variables that Windows would fill in is not one here: we never
+    /// write those, and what is in them is up to others.
     pub fn text(&self, key: PCWSTR, name: PCWSTR) -> io::Result<Option<String>> {
-        let bytes = match self.data(key, name, RRF_RT_REG_SZ) {
+        let bytes = match self.data(key, name, RRF_RT_REG_SZ | RRF_NOEXPAND) {
             Err(error) if is(&error, ERROR_UNSUPPORTED_TYPE) => return Ok(Some(String::new())),
             bytes => bytes?,
         };
@@ -114,18 +129,166 @@ impl Registry {
     }
 
     pub fn has_key(&self, key: PCWSTR) -> io::Result<bool> {
-        self.open(key, KEY_QUERY_VALUE.0).map(|key| key.is_some())
+        self.open(key, KEY_QUERY_VALUE).map(|key| key.is_some())
     }
 
     /// The key as a root of its own, for changes that must not create it.
     /// `None` if there is none.
     pub fn existing(&self, key: PCWSTR) -> io::Result<Option<Self>> {
-        self.open(key, KEY_QUERY_VALUE.0 | KEY_SET_VALUE.0)
+        self.open(key, VALUES)
     }
 
-    fn open(&self, key: PCWSTR, access: u32) -> io::Result<Option<Self>> {
+    /// Every value of a key as it is. `None` if there is no such key.
+    pub fn raw_values(&self, key: PCWSTR) -> io::Result<Option<Vec<RawValue>>> {
+        let Some(key) = self.open(key, KEY_QUERY_VALUE)? else {
+            return Ok(None);
+        };
+        let mut values = Vec::new();
+        for name in key.names()? {
+            // One that is gone meanwhile is not there.
+            values.extend(key.raw(&name)?);
+        }
+        Ok(Some(values))
+    }
+
+    /// Makes a key exactly what [`raw_values`](Self::raw_values) has found,
+    /// which can be that it does not exist. Tries every value and returns the
+    /// first error.
+    pub fn restore_values(&self, key: PCWSTR, values: Option<&[RawValue]>) -> io::Result<()> {
+        let Some(values) = values else {
+            return self.delete_key(key);
+        };
+        let key = self.create(key)?;
+        let mut result = Ok(());
+        for name in key.names()? {
+            if !values.iter().any(|value| value.name == name) {
+                result = result.and(key.delete_value(PCWSTR::null(), PCWSTR(name.as_ptr())));
+            }
+        }
+        for value in values {
+            result = result.and(key.set_raw(value));
+        }
+        result
+    }
+
+    /// One value as it is.
+    pub fn raw_value(&self, key: PCWSTR, name: &HSTRING) -> io::Result<Option<RawValue>> {
+        match self.open(key, KEY_QUERY_VALUE)? {
+            Some(key) => key.raw(name),
+            None => Ok(None),
+        }
+    }
+
+    /// `None` deletes it.
+    pub fn restore_value(
+        &self,
+        key: PCWSTR,
+        name: &HSTRING,
+        value: Option<&RawValue>,
+    ) -> io::Result<()> {
+        match value {
+            Some(value) => self.create(key)?.set_raw(value),
+            None => self.delete_value(key, PCWSTR(name.as_ptr())),
+        }
+    }
+
+    /// The names of the values of the root itself.
+    fn names(&self) -> io::Result<Vec<HSTRING>> {
+        // As long as a name can be, and terminated.
+        let mut buffer = vec![0; 16 * 1024];
+        let mut names = Vec::new();
+        for index in 0.. {
+            let mut length = buffer.len() as u32;
+            // SAFETY: the buffer is as long as `length` says; the rest is
+            // optional.
+            let status = unsafe {
+                RegEnumValueW(
+                    self.root,
+                    index,
+                    Some(PWSTR(buffer.as_mut_ptr())),
+                    &mut length,
+                    None,
+                    None,
+                    None,
+                    None,
+                )
+            };
+            if status == ERROR_NO_MORE_ITEMS {
+                break;
+            }
+            check(status)?;
+            let name = buffer.get(..length as usize).unwrap_or_default();
+            names.push(HSTRING::from_wide(name));
+        }
+        Ok(names)
+    }
+
+    /// A value of the root itself.
+    fn raw(&self, name: &HSTRING) -> io::Result<Option<RawValue>> {
+        let mut kind = REG_VALUE_TYPE::default();
+        let mut bytes = vec![0; 512];
+        loop {
+            let mut size = bytes.len() as u32;
+            // Not `RegGetValueW`, which adds what a text lacks at its end.
+            // SAFETY: the name is a terminated string, and the buffer has as
+            // many bytes as `size` says.
+            let status = unsafe {
+                RegQueryValueExW(
+                    self.root,
+                    name,
+                    None,
+                    Some(&mut kind),
+                    Some(bytes.as_mut_ptr()),
+                    Some(&mut size),
+                )
+            };
+            if status == ERROR_MORE_DATA {
+                bytes.resize((size as usize).max(bytes.len() * 2), 0);
+                continue;
+            }
+            return Ok(unless_missing(status)?.then(|| {
+                bytes.truncate(size as usize);
+                RawValue {
+                    name: name.clone(),
+                    kind: kind.0,
+                    bytes,
+                }
+            }));
+        }
+    }
+
+    fn set_raw(&self, value: &RawValue) -> io::Result<()> {
+        let name = PCWSTR(value.name.as_ptr());
+        let kind = REG_VALUE_TYPE(value.kind);
+        self.set(PCWSTR::null(), name, kind, &value.bytes)
+    }
+
+    /// Opens a key, which is created if necessary.
+    fn create(&self, key: PCWSTR) -> io::Result<Self> {
         let mut root = HKEY::default();
-        let access = windows::Win32::System::Registry::REG_SAM_FLAGS(access);
+        // SAFETY: the key is a terminated string, and the result goes to a
+        // variable that outlives the call.
+        check(unsafe {
+            RegCreateKeyExW(
+                self.root,
+                key,
+                None,
+                PCWSTR::null(),
+                REG_OPTION_NON_VOLATILE,
+                VALUES,
+                None,
+                &mut root,
+                None,
+            )
+        })?;
+        Ok(Self {
+            root,
+            is_opened: true,
+        })
+    }
+
+    fn open(&self, key: PCWSTR, access: REG_SAM_FLAGS) -> io::Result<Option<Self>> {
+        let mut root = HKEY::default();
         // SAFETY: the key is a terminated string, and the result goes to a
         // variable that outlives the call.
         let status = unsafe { RegOpenKeyExW(self.root, key, None, access, &mut root) };
@@ -182,15 +345,19 @@ impl Registry {
     }
 
     fn set(&self, key: PCWSTR, name: PCWSTR, kind: REG_VALUE_TYPE, bytes: &[u8]) -> io::Result<()> {
-        // SAFETY: the strings are terminated, and the length is that of the
-        // data.
+        // Windows looks behind a text that is not terminated: if there happens to
+        // be a zero, it is stored as well.
+        let mut data = bytes.to_vec();
+        data.extend([0xff; 2]);
+        // SAFETY: the strings are terminated, and the data is longer than the
+        // length says.
         check(unsafe {
             RegSetKeyValueW(
                 self.root,
                 key,
                 name,
                 kind.0,
-                Some(bytes.as_ptr().cast()),
+                Some(data.as_ptr().cast()),
                 bytes.len() as u32,
             )
         })

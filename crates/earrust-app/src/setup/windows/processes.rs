@@ -4,36 +4,24 @@
 use std::ffi::OsString;
 use std::io;
 use std::os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle};
-use std::os::windows::process::CommandExt;
 use std::path::{Path, PathBuf};
-use std::process::{Command, Stdio};
 use std::thread;
 use std::time::Duration;
 
 use windows::Win32::Foundation::{
     ERROR_INVALID_PARAMETER, HANDLE, HWND, LPARAM, WAIT_OBJECT_0, WAIT_TIMEOUT, WPARAM,
 };
-use windows::Win32::Security::{GetTokenInformation, TOKEN_ELEVATION, TOKEN_QUERY, TokenElevation};
-use windows::Win32::System::Com::{
-    CLSCTX_LOCAL_SERVER, CoCreateInstance, IDispatch, IServiceProvider,
-};
 use windows::Win32::System::Threading::{
-    CREATE_NO_WINDOW, GetCurrentProcess, OpenProcess, OpenProcessToken, PROCESS_NAME_WIN32,
+    CREATE_NO_WINDOW, CreateProcessW, OpenProcess, PROCESS_INFORMATION, PROCESS_NAME_WIN32,
     PROCESS_QUERY_LIMITED_INFORMATION, PROCESS_SYNCHRONIZE, QueryFullProcessImageNameW,
-    WaitForSingleObject,
-};
-use windows::Win32::System::Variant::VARIANT;
-use windows::Win32::UI::Shell::{
-    IShellBrowser, IShellDispatch2, IShellFolderViewDual, IShellWindows, SID_STopLevelBrowser,
-    SVGIO_BACKGROUND, SWC_DESKTOP, SWFO_NEEDDISPATCH, ShellWindows,
+    STARTUPINFOW, WaitForSingleObject,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
-    FindWindowExW, GetShellWindow, GetWindowThreadProcessId, PostMessageW, SW_SHOWNORMAL, WM_CLOSE,
+    FindWindowExW, GetWindowThreadProcessId, PostMessageW, WM_CLOSE,
 };
-use windows::core::{BSTR, HRESULT, HSTRING, Interface, PCWSTR, PWSTR};
+use windows::core::{HRESULT, HSTRING, PCWSTR, PWSTR};
 
 use super::sandbox::{is_same_place, resolved};
-use crate::platform::shortcut::with_com;
 use crate::setup::layout::{is_inside, quoted};
 use crate::setup::system::Running;
 
@@ -46,8 +34,8 @@ pub struct RunningCopy {
     exe: Option<PathBuf>,
 }
 
-/// Every process of this desktop that has a window of `class`. One that is at a
-/// place in `known`, however that is written, gets its path from there: Windows
+/// Every process of this desktop that has a window of `class`. One that is in a
+/// folder of `known`, however that is written, gets its path from there: Windows
 /// only knows where a program really is, not the way it was started.
 pub fn find(class: &HSTRING, known: &[PathBuf]) -> Vec<RunningCopy> {
     let mut copies: Vec<RunningCopy> = Vec::new();
@@ -62,9 +50,10 @@ pub fn find(class: &HSTRING, known: &[PathBuf]) -> Vec<RunningCopy> {
         }
         if let Some(mut copy) = RunningCopy::open(window, id) {
             if let Some(exe) = &mut copy.exe
-                && let Some(known) = known.iter().find(|known| is_same_place(known, exe))
+                && let (Some(folder), Some(name)) = (exe.parent(), exe.file_name())
+                && let Some(known) = known.iter().find(|known| is_same_place(known, folder))
             {
-                exe.clone_from(known);
+                *exe = known.join(name);
             }
             copies.push(copy);
         }
@@ -73,7 +62,7 @@ pub fn find(class: &HSTRING, known: &[PathBuf]) -> Vec<RunningCopy> {
 }
 
 /// 0 if the window is gone.
-fn process_of(window: HWND) -> u32 {
+pub fn process_of(window: HWND) -> u32 {
     let mut id = 0;
     // SAFETY: only fills a variable that outlives the call.
     unsafe { GetWindowThreadProcessId(window, Some(&mut id)) };
@@ -139,9 +128,9 @@ impl Running for RunningCopy {
 
     fn wait(&self, time: Duration) -> io::Result<bool> {
         let Some(process) = &self.process else {
-            // Nobody can tell, so it is taken for running.
+            // The window is all there is to go by. It goes just before the end.
             thread::sleep(time);
-            return Ok(false);
+            return Ok(process_of(self.window) != self.id);
         };
         let time = u32::try_from(time.as_millis()).unwrap_or(u32::MAX - 1);
         // SAFETY: the handle is open.
@@ -153,119 +142,74 @@ impl Running for RunningCopy {
     }
 }
 
-/// Starts a program in its own folder, with the rights that programs of the
-/// user have. This process can have more than that.
+/// Starts a program in its own folder, with the rights of this process. It gets
+/// none of our handles: whoever reads the output of a setup through a pipe would
+/// wait for its end until the program quits.
 pub fn start(exe: &Path, arguments: &[OsString]) -> io::Result<()> {
     if !exe.is_file() {
         return Err(io::ErrorKind::NotFound.into());
     }
-    if is_elevated()? {
-        return start_from_desktop(exe, arguments);
+    let line = format!("{} {}", quoted(exe), command_line(arguments));
+    let mut line: Vec<_> = line.encode_utf16().chain([0]).collect();
+    let folder = exe.parent().unwrap_or(exe);
+    let startup = STARTUPINFOW {
+        cb: size_of::<STARTUPINFOW>() as u32,
+        ..Default::default()
+    };
+    let mut started = PROCESS_INFORMATION::default();
+    // SAFETY: all strings are terminated and outlive the call, and the command
+    // line may be changed. The two handles are valid and nobody else's; nobody
+    // needs them.
+    unsafe {
+        CreateProcessW(
+            &HSTRING::from(exe),
+            Some(PWSTR(line.as_mut_ptr())),
+            None,
+            None,
+            false,
+            CREATE_NO_WINDOW,
+            None,
+            &HSTRING::from(folder),
+            &startup,
+            &mut started,
+        )?;
+        drop(OwnedHandle::from_raw_handle(started.hProcess.0));
+        drop(OwnedHandle::from_raw_handle(started.hThread.0));
     }
-    Command::new(exe)
-        .args(arguments)
-        .current_dir(exe.parent().unwrap_or(exe))
-        .creation_flags(CREATE_NO_WINDOW.0)
-        .stdin(Stdio::null())
-        .stdout(Stdio::null())
-        .stderr(Stdio::null())
-        .spawn()?;
     Ok(())
 }
 
-fn is_elevated() -> io::Result<bool> {
-    let mut token = HANDLE::default();
-    let mut elevation = TOKEN_ELEVATION::default();
-    let size = size_of_val(&elevation) as u32;
-    // SAFETY: the token is closed once it was used, and the result has the size
-    // that is passed with it.
-    unsafe {
-        OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY, &mut token)?;
-        let token = OwnedHandle::from_raw_handle(token.0);
-        GetTokenInformation(
-            HANDLE(token.as_raw_handle()),
-            TokenElevation,
-            Some((&raw mut elevation).cast()),
-            size,
-            &mut 0,
-        )?;
-    }
-    Ok(elevation.TokenIsElevated != 0)
-}
-
-/// Lets the desktop start a program, as if the user had double-clicked it: it
-/// gets the rights of the desktop. This is the way that Microsoft describes for
-/// a program with administrator rights, and unlike `explorer.exe <path>` it can
-/// pass on arguments and says when there is no desktop.
-///
-/// Whether the program really starts is not known: that happens afterwards.
-fn start_from_desktop(exe: &Path, arguments: &[OsString]) -> io::Result<()> {
-    let folder = exe.parent().unwrap_or(exe);
+/// None of them may have quotes in it.
+pub fn command_line(arguments: &[OsString]) -> String {
     let arguments: Vec<_> = arguments
         .iter()
         .map(|argument| quoted(Path::new(argument)))
         .collect();
-    let text = |path: &Path| path.to_string_lossy().into_owned();
-    let (exe, folder, arguments) = (text(exe), text(folder), arguments.join(" "));
-    with_com(move || {
-        // SAFETY: calls with strings that outlive them, on objects of this
-        // thread.
-        unsafe {
-            desktop()?.ShellExecute(
-                &BSTR::from(&exe),
-                &VARIANT::from(&*arguments),
-                &VARIANT::from(&*folder),
-                &VARIANT::from("open"),
-                &VARIANT::from(SW_SHOWNORMAL.0),
-            )
-        }
-    })
-}
-
-/// The part of the desktop that starts programs. It lives in the process of the
-/// desktop. For a thread that is ready for COM.
-fn desktop() -> windows::core::Result<IShellDispatch2> {
-    // SAFETY: only calls on objects of this thread.
-    unsafe {
-        // Otherwise Windows would start a desktop for this, with our rights.
-        if GetShellWindow().is_invalid() {
-            return Err(io::Error::from(io::ErrorKind::NotFound).into());
-        }
-        let windows: IShellWindows = CoCreateInstance(&ShellWindows, None, CLSCTX_LOCAL_SERVER)?;
-        let nowhere = VARIANT::default();
-        let desktop =
-            windows.FindWindowSW(&nowhere, &nowhere, SWC_DESKTOP, &mut 0, SWFO_NEEDDISPATCH)?;
-        let browser: IShellBrowser = desktop
-            .cast::<IServiceProvider>()?
-            .QueryService(&SID_STopLevelBrowser)?;
-        let view: IDispatch = browser
-            .QueryActiveShellView()?
-            .GetItemObject(SVGIO_BACKGROUND)?;
-        let view: IShellFolderViewDual = view.cast()?;
-        view.Application()?.cast()
-    }
+    arguments.join(" ")
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
 
-    /// As far as this can go without starting something: programs that the
-    /// desktop starts are noted in the registry of the user.
-    #[test]
-    fn the_desktop_can_be_asked_to_start_something() {
-        // SAFETY: only asks for a window.
-        if unsafe { GetShellWindow() }.is_invalid() {
-            eprintln!("skipped, there is no desktop here");
-            return;
-        }
-        with_com(|| desktop().map(drop)).expect("the desktop");
-    }
-
     #[test]
     fn what_is_not_there_is_not_started() {
         let missing = std::env::temp_dir().join("earrust-that-does-not-exist.exe");
         let error = start(&missing, &[]).expect_err("missing");
         assert_eq!(error.kind(), io::ErrorKind::NotFound);
+    }
+
+    /// As with a copy that runs with administrator rights, if those keep us
+    /// away from it.
+    #[test]
+    fn without_a_process_the_window_says_when_it_is_over() {
+        let copy = RunningCopy {
+            // Belongs to no process, like one that is gone.
+            window: HWND::default(),
+            id: std::process::id(),
+            process: None,
+            exe: None,
+        };
+        assert!(copy.wait(Duration::ZERO).expect("known"));
     }
 }

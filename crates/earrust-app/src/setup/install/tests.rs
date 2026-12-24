@@ -1,5 +1,6 @@
 use super::super::fake::{Call, Fake, Trouble, When};
 use super::super::outcome::exit_code;
+use super::super::startup::StartupEntry;
 use super::*;
 
 const ON: InstallOptions = InstallOptions { autostart: true };
@@ -25,7 +26,11 @@ fn busy_machine() -> Fake {
     older()
         .running_from(Fake::portable())
         .starting_with_windows(StartupEntry::starting(Fake::portable()))
-        .with(|machine, _| machine.shortcut = Some(Fake::portable().into()))
+        .with(|machine, _| {
+            machine.shortcut = Some(Fake::portable().into());
+            let name = "Comment".to_owned();
+            machine.other_values.insert(name, "not ours".to_owned());
+        })
 }
 
 #[test]
@@ -153,7 +158,8 @@ fn an_installation_keeps_the_settings_and_sweeps_the_leftovers() {
 }
 
 /// Everything that is called between the start and the point of no return.
-const FALLIBLE: [Call; 14] = [
+const FALLIBLE: [Call; 17] = [
+    Call::IsUsersDesktop,
     Call::Lock,
     Call::Program,
     Call::Place,
@@ -165,8 +171,10 @@ const FALLIBLE: [Call; 14] = [
     Call::CreateShortcut,
     Call::ProgramSize,
     Call::Registration,
+    Call::SaveRegistration,
     Call::Register,
     Call::StartupEntry,
+    Call::SaveStartup,
     Call::SetStartupEntry,
 ];
 
@@ -185,7 +193,8 @@ fn a_fault_at_any_step_leaves_everything_as_it_was() {
                 let fake = start.failing(call, when, Trouble::Os(1392));
                 let before = fake.machine();
                 let result = run(&fake, ON);
-                if call == Call::SetStartupEntry && result.is_ok() {
+                let is_startup = [Call::SaveStartup, Call::SetStartupEntry].contains(&call);
+                if is_startup && result.is_ok() {
                     // The entry was right already and was not touched.
                     assert_eq!(before.startup, fake.machine().startup);
                     continue;
@@ -264,6 +273,127 @@ fn the_backup_is_named_when_the_old_program_stays_away() {
     ));
     let backup = Some(fake.exe().with_extension("exe.update-old"));
     assert_eq!(failure.recovery, Recovery::Incomplete { backup });
+}
+
+/// Nobody knows what those values mean, but they were there.
+#[test]
+fn a_garbled_entry_is_put_back_as_it_was() {
+    let fake = busy_machine()
+        .with(|machine, _| {
+            machine.registration = Some(Registration {
+                location: "EarRust".into(),
+                ..Registration::default()
+            });
+        })
+        .failing(Call::SetStartupEntry, When::Once, Trouble::Os(1392));
+    let before = fake.machine();
+    let failure = run(&fake, ON).expect_err("the fault");
+    assert!(failure.is_undone());
+    assert_eq!(fake.machine(), before);
+}
+
+#[test]
+fn another_program_than_this_one_is_not_registered() {
+    let fake = busy_machine().replaced_by(Version::new(99, 0, 0));
+    let before = fake.machine();
+    let failure = run(&fake, ON).expect_err("replaced");
+    assert_eq!(failure.step, Step::Replace);
+    assert!(matches!(failure.reason, Reason::Other { code: None, .. }));
+    assert!(failure.is_undone());
+    assert_eq!(fake.machine(), before);
+    let log = fake.log();
+    assert!(!log.iter().any(|entry| entry.starts_with("register")));
+}
+
+#[test]
+fn nobody_installs_for_the_account_of_somebody_else() {
+    let fake = busy_machine().for_another_user();
+    assert_eq!(check_user(&fake), Err(Reason::OtherUser));
+    let before = fake.machine();
+    let failure = run(&fake, ON).expect_err("another user");
+    assert_eq!(failure.reason, Reason::OtherUser);
+    assert_eq!(failure.step, Step::Prepare);
+    assert_eq!(failure.exit_code(), exit_code::FAILED);
+    assert!(failure.is_undone());
+    assert_eq!(fake.machine(), before);
+    assert!(fake.log().is_empty());
+}
+
+/// The folder for programs was moved after the installation.
+#[test]
+fn the_listed_copy_stays_where_it_is() {
+    let listed = Path::new(r"C:\Old\EarRust\earrust.exe");
+    let start = |version: &str| {
+        let version = Version::parse(version).ok();
+        older().with(|machine, folders| {
+            machine.programs.remove(&folders.exe());
+            machine.programs.insert(listed.into(), version);
+            if let Some(registration) = &mut machine.registration {
+                registration.location = r"C:\Old\EarRust".into();
+            }
+        })
+    };
+    let fake = start("0.1.0");
+    let situation = inspect(&fake);
+    assert_eq!(situation.exe, listed);
+    let from = Version::new(0, 1, 0);
+    assert_eq!(situation.plan, Plan::Update { from });
+    let installed = run(&fake, ON).expect("installed");
+    assert_eq!(installed.exe, listed);
+    let machine = fake.machine();
+    assert!(machine.programs.into_keys().eq([listed.to_path_buf()]));
+    assert_eq!(machine.shortcut.as_deref(), Some(listed));
+    assert!(machine.startup.is_for(listed));
+    let location = machine.registration.expect("listed").location;
+    assert_eq!(location, Path::new(r"C:\Old\EarRust"));
+
+    let newer = Version::new(99, 0, 0);
+    let failure = run(&start("99.0.0"), ON).expect_err("newer");
+    assert_eq!(failure.reason, Reason::NewerInstalled(newer));
+}
+
+#[test]
+fn an_entry_that_leads_nowhere_does_not_say_where_it_goes() {
+    for location in ["", "EarRust", r"C:\Users\Test\Downloads", r"C:\Old\EarRust"] {
+        // There is a program in the third one, but that is not ours.
+        let fake = older().running_from(Fake::portable());
+        let fake = fake.with(|machine, _| {
+            if let Some(registration) = &mut machine.registration {
+                registration.location = location.into();
+            }
+        });
+        assert_eq!(inspect(&fake).exe, fake.exe(), "{location}");
+        let installed = run(&fake, OFF).expect("installed");
+        assert_eq!(installed.exe, fake.exe(), "{location}");
+        let machine = fake.machine();
+        assert!(machine.programs.contains_key(Fake::portable()));
+        let registration = machine.registration.expect("listed");
+        assert_eq!(
+            registration.location,
+            fake.folders().programs.join("EarRust")
+        );
+    }
+}
+
+#[test]
+fn an_old_version_that_still_ran_is_not_started_again() {
+    let portable_old = Fake::portable().with_extension("exe.update-old");
+    let ours_old = Fake::new().exe().with_extension("exe.update-old");
+    for (old, started) in [
+        (ours_old, Fake::new().exe()),
+        (portable_old, Fake::portable().to_path_buf()),
+    ] {
+        let fake = older()
+            .running_from(&old)
+            .with(|machine, _| {
+                let own = Some(Version::new(0, 1, 0));
+                machine.programs.insert(started.clone(), own);
+            })
+            .failing(Call::Register, When::Once, Trouble::Os(1392));
+        let failure = run(&fake, OFF).expect_err("the fault");
+        assert!(failure.is_undone());
+        assert_eq!(fake.machine().running, [started]);
+    }
 }
 
 #[test]

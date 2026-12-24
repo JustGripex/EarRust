@@ -3,7 +3,8 @@
 //! nothing else. For the test harness the other arguments are names of tests
 //! that do not exist.
 
-use std::ops::Deref;
+use std::io::Read;
+use std::ops::{Deref, DerefMut};
 use std::process::{Command, Stdio};
 use std::sync::OnceLock;
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -29,6 +30,8 @@ pub use program::with_version as program_of;
 
 const APP: &str = "role: app";
 const UNINSTALLER: &str = "role: uninstaller";
+/// Starts an app and ends.
+const STARTER: &str = "role: starter";
 /// Followed by the folder of the sandbox and the class of the window.
 const SITE: &str = "site";
 
@@ -36,6 +39,8 @@ const SITE: &str = "site";
 const STOP: &str = "stop";
 const REFUSE: &str = "refuse";
 const OUTCOME: &str = "outcome";
+/// There are no folders for temporary files, or none that would do.
+const NO_TEMP: &str = "no-temp";
 
 const PATIENCE: Duration = Duration::from_secs(20);
 
@@ -51,6 +56,12 @@ impl Deref for Site {
 
     fn deref(&self) -> &Windows {
         self.windows.as_ref().expect("until the end")
+    }
+}
+
+impl DerefMut for Site {
+    fn deref_mut(&mut self) -> &mut Windows {
+        self.windows.as_mut().expect("until the end")
     }
 }
 
@@ -83,6 +94,12 @@ impl Site {
         fs::write(self.root.join(REFUSE), "").expect("writable");
     }
 
+    /// Neither here nor in the copies that are started from now on.
+    pub fn take_temp_away(&mut self) {
+        fs::write(self.root.join(NO_TEMP), "").expect("writable");
+        without_temp(self);
+    }
+
     pub fn start_and_wait(&self, exe: &Path) {
         self.start(exe).expect("started");
         self.wait_for_copy();
@@ -101,17 +118,38 @@ impl Site {
         }
     }
 
-    /// Lets the program at `exe` uninstall itself, and waits for its end.
-    pub fn uninstall_itself(&self, exe: &Path) -> String {
-        let status = Command::new(exe)
-            .args(role_arguments(UNINSTALLER, &self.root, &self.window_class))
+    fn role(&self, role: &str, exe: &Path) -> Command {
+        let mut command = Command::new(exe);
+        command
+            .args(role_arguments(role, &self.root, &self.window_class))
             .current_dir(exe.parent().expect("folder"))
             .creation_flags(CREATE_NO_WINDOW.0)
             .stdin(Stdio::null())
             .stdout(Stdio::null())
-            .stderr(Stdio::null())
-            .status()
+            .stderr(Stdio::null());
+        command
+    }
+
+    /// Lets another process start the installed program, and reads all that this
+    /// one writes. Returns when nobody can write there any more.
+    pub fn read_from_starter(&self) {
+        let mut starter = self
+            .role(STARTER, &self.source)
+            .stdout(Stdio::piped())
+            .spawn()
             .expect("started");
+        let mut output = starter.stdout.take().expect("piped");
+        let (sender, receiver) = std::sync::mpsc::channel();
+        // Left behind if this takes too long. It ends with the copies.
+        thread::spawn(move || sender.send(output.read_to_end(&mut Vec::new()).is_ok()));
+        assert!(starter.wait().expect("waited").success());
+        let is_read = receiver.recv_timeout(PATIENCE / 4);
+        assert_eq!(is_read, Ok(true), "the started program keeps it open");
+    }
+
+    /// Lets the program at `exe` uninstall itself, and waits for its end.
+    pub fn uninstall_itself(&self, exe: &Path) -> String {
+        let status = self.role(UNINSTALLER, exe).status().expect("started");
         assert!(status.success());
         fs::read_to_string(self.root.join(OUTCOME)).expect("the outcome")
     }
@@ -159,10 +197,22 @@ impl Drop for Site {
 /// The sandbox in `root`, where copies of this program stand in for EarRust.
 fn open(root: &Path, class: &str) -> Windows {
     let class = HSTRING::from(class);
-    Windows {
+    let mut windows = Windows {
         arguments: role_arguments(APP, root, &class),
         window_class: class,
+        uses_desktop: false,
         ..Windows::sandbox(root).expect("a sandbox")
+    };
+    if root.join(NO_TEMP).exists() {
+        without_temp(&mut windows);
+    }
+    windows
+}
+
+fn without_temp(windows: &mut Windows) {
+    let folders = &mut windows.folders;
+    for temp in [&mut folders.temp, &mut folders.local_temp] {
+        *temp = temp.with_file_name("missing");
     }
 }
 
@@ -186,6 +236,9 @@ fn role() {
     let (root, class) = (Path::new(&args[at + 1]), &args[at + 2]);
     if is(APP) {
         be_running(root, class);
+    } else if is(STARTER) {
+        let windows = open(root, class);
+        windows.start(&windows.folders().exe()).expect("started");
     } else if is(UNINSTALLER) {
         let options = UninstallOptions {
             delete_settings: false,

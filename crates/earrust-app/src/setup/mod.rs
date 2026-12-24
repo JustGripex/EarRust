@@ -38,9 +38,20 @@ pub use install::{
 pub use layout::{Folders, Registration, Value};
 pub use outcome::{Failure, Left, Reason, Recovery, UninstallOutcome, exit_code};
 pub use progress::{Progress, Step};
-pub use startup::StartupEntry;
+pub use startup::{SavedStartup, StartupEntry};
 pub use system::{Placed, Program, Running, Swapped, System};
 pub use uninstall::{Installation, UninstallOptions, find_installation, uninstall};
+
+/// Whether installing and uninstalling is possible at all for whoever is signed
+/// in. Otherwise [`Reason::OtherUser`], which both would answer as well; asking
+/// first saves the user from a choice that leads nowhere.
+pub fn check_user(system: &dyn System) -> Result<(), Reason> {
+    if system.is_users_desktop()? {
+        Ok(())
+    } else {
+        Err(Reason::OtherUser)
+    }
+}
 
 /// "Open EarRust": starts the program at `exe`, without arguments. For an exe
 /// from [`Situation::exe`] or [`Installed::exe`].

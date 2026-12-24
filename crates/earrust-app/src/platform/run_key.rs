@@ -8,12 +8,12 @@ use windows::Win32::System::Registry::{
     HKEY, HKEY_CURRENT_USER, REG_SZ, RRF_RT_REG_BINARY, RRF_RT_REG_SZ, RegDeleteKeyValueW,
     RegGetValueW, RegSetKeyValueW,
 };
-use windows::core::{PCWSTR, w};
+use windows::core::{HSTRING, PCWSTR, w};
 
 use super::registry::Registry;
 use super::wide;
 use crate::autostart::Autostart;
-use crate::setup::StartupEntry;
+use crate::setup::{SavedStartup, StartupEntry};
 
 const RUN: PCWSTR = w!("Software\\Microsoft\\Windows\\CurrentVersion\\Run");
 /// Where Task Manager and the Settings app note that an entry is switched off.
@@ -118,6 +118,27 @@ pub fn entry(registry: &Registry) -> io::Result<StartupEntry> {
         command: registry.text(RUN, VALUE)?,
         approval: registry.bytes(APPROVED, VALUE)?,
     })
+}
+
+/// The same as [`entry`], to be put back with [`restore`].
+pub fn save(registry: &Registry) -> io::Result<SavedStartup> {
+    let name = value_name();
+    Ok(SavedStartup {
+        command: registry.raw_value(RUN, &name)?,
+        approval: registry.raw_value(APPROVED, &name)?,
+    })
+}
+
+fn value_name() -> HSTRING {
+    // SAFETY: a literal, which is terminated.
+    HSTRING::from_wide(unsafe { VALUE.as_wide() })
+}
+
+/// Tries both parts and returns the first error.
+pub fn restore(registry: &Registry, saved: &SavedStartup) -> io::Result<()> {
+    let name = value_name();
+    let command = registry.restore_value(RUN, &name, saved.command.as_ref());
+    command.and(registry.restore_value(APPROVED, &name, saved.approval.as_ref()))
 }
 
 /// Makes the entry exactly this.

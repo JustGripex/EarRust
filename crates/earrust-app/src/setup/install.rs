@@ -6,11 +6,15 @@ use std::time::Duration;
 
 use earrust_update::{Cancel, Error, Version};
 
-use super::layout::{Registration, is_same_path, kilobytes};
+use super::check_user;
+use super::layout::{
+    Registration, installed_exe, is_next_to, is_same_path, kilobytes, without_update_suffix,
+};
 use super::outcome::{Failure, Reason, Recovery};
 use super::progress::{Progress, Reporter, Step};
-use super::startup::StartupEntry;
+use super::startup::SavedStartup;
 use super::system::{Placed, Program, Running, Swapped, System};
+use crate::platform::registry::RawValue;
 
 /// How long a running copy has for quitting.
 const PATIENCE: Duration = Duration::from_secs(10);
@@ -81,7 +85,7 @@ pub struct Installed {
 /// Looks at what is there and changes nothing. What cannot be found out counts
 /// as not being there. Reads the installed program: not for the UI thread.
 pub fn inspect(system: &dyn System) -> Situation {
-    let exe = system.folders().exe();
+    let exe = place_for(system).unwrap_or_else(|_| system.folders().exe());
     let version = system.own_version();
     let startup = system.startup_entry().unwrap_or_default();
     Situation {
@@ -94,6 +98,26 @@ pub fn inspect(system: &dyn System) -> Situation {
             Some(_) => StartsWithWindows::Yes,
         },
         is_running: system.running().is_ok_and(|copies| !copies.is_empty()),
+    }
+}
+
+/// Where the program goes. That is the usual place, unless Windows lists a copy
+/// that is somewhere else: the folder for programs can have been moved after it
+/// was installed. It goes on being the installed one, or there would be two of
+/// them, and nobody could uninstall the old one any more.
+fn place_for(system: &dyn System) -> io::Result<PathBuf> {
+    let usual = system.folders().exe();
+    let registration = system.registration()?;
+    let listed = registration.as_ref().and_then(installed_exe);
+    let Some(listed) = listed.filter(|listed| !is_same_path(listed, &usual)) else {
+        return Ok(usual);
+    };
+    match system.program(&listed) {
+        Ok(Program::Missing) => Ok(usual),
+        // Its drive is gone, perhaps for ever.
+        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(usual),
+        Ok(_) => Ok(listed),
+        Err(error) => Err(error),
     }
 }
 
@@ -118,7 +142,8 @@ fn plan(installed: Program, version: &Version) -> Plan {
 /// as long as [`Step::can_cancel`]; after that it is ignored, and the result
 /// can be a success nevertheless.
 ///
-/// The process must not end before this returns: nothing would be put back.
+/// The process must not end before this returns: nothing would be put back. In a
+/// release that includes a panic in `progress`.
 pub fn install(
     system: &dyn System,
     options: InstallOptions,
@@ -127,11 +152,11 @@ pub fn install(
 ) -> Result<Installed, Failure> {
     let mut reporter = Reporter::new(progress);
     // Until everything is put back, if it comes to that.
-    let lock = system.lock().map_err(Reason::from);
-    let lock = lock.and_then(|lock| lock.ok_or(Reason::Busy));
+    let lock = check_user(system).and_then(|()| system.lock()?.ok_or(Reason::Busy));
     let mut transaction = Transaction {
         system,
         cancel,
+        exe: system.folders().exe(),
         reporter: &mut reporter,
         undo: Vec::new(),
         was_running: false,
@@ -165,13 +190,15 @@ enum Undo {
     Start(Box<dyn Running>),
     PutBack(Box<dyn Swapped>),
     Shortcut(Option<Vec<u8>>),
-    Registration(Option<Registration>),
-    Startup(StartupEntry),
+    Registration(Option<Vec<RawValue>>),
+    Startup(SavedStartup),
 }
 
 struct Transaction<'a, 'b> {
     system: &'a dyn System,
     cancel: &'a Cancel,
+    /// Where the program goes.
+    exe: PathBuf,
     reporter: &'a mut Reporter<'b>,
     /// In the order of the steps.
     undo: Vec<Undo>,
@@ -186,7 +213,8 @@ impl Transaction<'_, '_> {
     fn run(&mut self, options: InstallOptions) -> Result<Installed, Reason> {
         let system = self.system;
         let version = system.own_version();
-        let exe = system.folders().exe();
+        let exe = place_for(system)?;
+        self.exe.clone_from(&exe);
         self.refuse_newer(&exe, &version)?;
 
         // Before anything is stopped: a full disk is no reason to close
@@ -221,6 +249,7 @@ impl Transaction<'_, '_> {
             }
         })?;
         self.undo.push(Undo::PutBack(swapped));
+        self.check_placed(&exe, &version)?;
 
         self.reporter.at(Step::Shortcut, 0.8);
         self.undo.push(Undo::Shortcut(system.shortcut_file()?));
@@ -247,12 +276,22 @@ impl Transaction<'_, '_> {
         }
     }
 
+    /// The file that this program was started from is read only now. Meanwhile
+    /// it can have been replaced, by a newer download for example.
+    fn check_placed(&self, exe: &Path, version: &Version) -> Result<(), Reason> {
+        match self.system.program(exe)? {
+            Program::Version(placed) if placed == *version => Ok(()),
+            _ => Err(Reason::Other {
+                code: None,
+                message: "the setup file has changed since it was started".to_owned(),
+            }),
+        }
+    }
+
     /// Whether a copy runs from the folder of `exe`, or may do so.
     fn is_installed_running(&self, exe: &Path) -> Result<bool, Reason> {
-        let folder = exe.parent().unwrap_or(exe);
-        // Not by its name: in the middle of an update that is another one.
-        let is_there = |copy: &Path| copy.parent().is_some_and(|it| is_same_path(it, folder));
         let copies = self.system.running()?;
+        let is_there = |copy: &Path| is_next_to(copy, exe);
         Ok(copies.iter().any(|copy| copy.exe().is_none_or(is_there)))
     }
 
@@ -318,7 +357,8 @@ impl Transaction<'_, '_> {
             date: system.today(),
             size_kb: kilobytes(system.program_size(exe)?),
         };
-        self.undo.push(Undo::Registration(system.registration()?));
+        self.undo
+            .push(Undo::Registration(system.save_registration()?));
         Ok(system.register(&registration)?)
     }
 
@@ -328,7 +368,7 @@ impl Transaction<'_, '_> {
         let after = before.after_install(exe, turn_on);
         let starts = after.is_for(exe) && !after.is_switched_off();
         if after != before {
-            self.undo.push(Undo::Startup(before));
+            self.undo.push(Undo::Startup(self.system.save_startup()?));
             self.system.set_startup_entry(&after)?;
         }
         Ok(starts)
@@ -363,9 +403,10 @@ impl Transaction<'_, '_> {
                 }
                 Undo::PutBack(swapped) => swapped.undo(),
                 Undo::Shortcut(file) => as_undone(system.restore_shortcut(file.as_deref())),
-                Undo::Registration(Some(before)) => as_undone(system.register(&before)),
-                Undo::Registration(None) => as_undone(system.unregister()),
-                Undo::Startup(before) => as_undone(system.set_startup_entry(&before)),
+                Undo::Registration(saved) => {
+                    as_undone(system.restore_registration(saved.as_deref()))
+                }
+                Undo::Startup(saved) => as_undone(system.restore_startup(&saved)),
             };
             if let Err(error) = undone {
                 self.recovery.fail(error);
@@ -388,7 +429,13 @@ impl Transaction<'_, '_> {
         }
         let mut result = Err(io::ErrorKind::NotFound.into());
         for exe in copies.iter().filter_map(|copy| copy.exe()) {
-            result = self.system.start(exe);
+            // Not always the file it ran from, which can be an old version.
+            let exe = if is_next_to(exe, &self.exe) {
+                self.exe.clone()
+            } else {
+                without_update_suffix(exe)
+            };
+            result = self.system.start(&exe);
             if result.is_ok() {
                 break;
             }

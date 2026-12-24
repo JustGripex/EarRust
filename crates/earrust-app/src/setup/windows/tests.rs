@@ -97,8 +97,8 @@ fn registered(site: &Site) -> Vec<(&'static str, Value)> {
 #[derive(Debug, PartialEq)]
 struct Everything {
     files: BTreeMap<PathBuf, Vec<u8>>,
-    registered: Vec<(&'static str, Value)>,
-    startup: StartupEntry,
+    registered: Option<Vec<RawValue>>,
+    startup: SavedStartup,
 }
 
 fn everything(site: &Site) -> Everything {
@@ -124,10 +124,14 @@ fn everything(site: &Site) -> Everything {
             }
         }
     }
+    let mut registered = site.save_registration().expect("readable");
+    if let Some(values) = &mut registered {
+        values.sort_by(|a, b| a.name.cmp(&b.name));
+    }
     Everything {
         files,
-        registered: registered(site),
-        startup: site.startup_entry().expect("readable"),
+        registered,
+        startup: site.save_startup().expect("readable"),
     }
 }
 
@@ -207,7 +211,7 @@ fn an_update_and_then_a_repair() {
     assert_eq!(embedded_version(&exe), Some(site.own_version()));
     let updated = everything(&site);
     assert_eq!(names_in(exe.parent().expect("folder")), ["earrust.exe"]);
-    assert_eq!(updated.startup, StartupEntry::default());
+    assert_eq!(updated.startup, SavedStartup::default());
 
     // Everything that can be broken without the program noticing.
     fs::write(&exe, "damaged").expect("writable");
@@ -243,7 +247,7 @@ fn a_late_failure_leaves_no_trace() {
         let site = Site::new("undo");
         if has_older {
             older(&site);
-            let portable = Path::new(r"C:\Portable\earrust.exe");
+            let portable = &site.root().join(r"Portable\earrust.exe");
             site.create_shortcut(portable).expect("shortcut");
             let entry = StartupEntry {
                 approval: Some(vec![2, 0, 0, 0, 1, 2, 3, 4, 5, 6, 7, 8]),
@@ -258,6 +262,118 @@ fn a_late_failure_leaves_no_trace() {
         assert!(everything(&site) == before, "older: {has_older}");
         assert_eq!(site.registration().expect("readable").is_some(), has_older);
     }
+}
+
+/// Whatever somebody has made of the values, they get back.
+#[test]
+fn a_garbled_registry_is_put_back_byte_by_byte() {
+    let site = Site::new("garbled");
+    older(&site);
+    let text = |text: &str| text.encode_utf16().flat_map(u16::to_le_bytes).collect();
+    let values = [
+        ("InstallLocation", 2, text("%TEMP%\\EarRust\0")),
+        // Without an end, of another type, of none, and with nothing in it.
+        ("DisplayVersion", 1, text("0.0.1")),
+        ("EstimatedSize", 11, vec![1, 2, 3, 4, 5, 6, 7, 8]),
+        ("NoModify", 0, Vec::new()),
+        ("Comments", 7, text("a\0b\0\0")),
+        ("", 1, text("x\0")),
+        ("Long", 3, vec![7; 5000]),
+    ];
+    let mut values: Vec<_> = values
+        .into_iter()
+        .map(|(name, kind, bytes)| RawValue {
+            name: name.into(),
+            kind,
+            bytes,
+        })
+        .collect();
+    site.restore_registration(Some(&values)).expect("writable");
+    values.sort_by(|a, b| a.name.cmp(&b.name));
+    let read = site.registration().expect("readable").expect("there");
+    assert_eq!(read.location, Path::new(""), "not filled in");
+    let approval = RawValue {
+        name: "EarRust".into(),
+        kind: 4,
+        bytes: vec![2, 0, 0, 0],
+    };
+    let mut startup = SavedStartup {
+        command: Some(RawValue {
+            kind: 1,
+            bytes: text("\"C:\\Portable\\earrust.exe\""),
+            ..approval.clone()
+        }),
+        approval: Some(approval),
+    };
+    site.restore_startup(&startup).expect("writable");
+    let before = everything(&site);
+    assert_eq!(before.registered.as_ref(), Some(&values));
+    assert_eq!(before.startup, startup);
+
+    let failure = set_up(&Late::new(&site), ON).expect_err("the fault");
+    assert_eq!(failure.step, Step::Startup);
+    assert!(failure.is_undone());
+    let after = everything(&site);
+    assert_eq!(after.registered, before.registered);
+    assert_eq!(after.startup, before.startup);
+    assert!(after == before);
+
+    // One with variables is not ours, so it is not even touched.
+    if let Some(command) = &mut startup.command {
+        command.kind = 2;
+        command.bytes = text("\"%TEMP%\\earrust.exe\"\0");
+    }
+    site.restore_startup(&startup).expect("writable");
+    set_up(&*site, ON).expect("installed");
+    assert_eq!(site.save_startup().expect("readable"), startup);
+}
+
+#[test]
+fn the_setup_file_was_replaced_meanwhile() {
+    let mut site = Site::new("replaced");
+    older(&site);
+    let other = site.root().join("setup.exe");
+    fs::write(&other, program_of("0.0.2")).expect("writable");
+    site.source = other;
+    let before = everything(&site);
+    let failure = set_up(&*site, ON).expect_err("another one");
+    assert_eq!(failure.step, Step::Replace);
+    assert!(failure.is_undone());
+    assert!(everything(&site) == before);
+}
+
+#[test]
+fn a_program_that_cannot_be_read_is_not_taken_for_damaged() {
+    use std::os::windows::fs::OpenOptionsExt;
+
+    let site = Site::new("unreadable");
+    older(&site);
+    let exe = site.folders().exe();
+    let before = everything(&site);
+    let open = fs::OpenOptions::new().read(true).share_mode(0).open(&exe);
+    let open = open.expect("alone");
+    assert!(site.program(&exe).is_err());
+    let failure = set_up(&*site, OFF).expect_err("in use");
+    assert_eq!(failure.step, Step::Prepare);
+    assert!(!take_away(&site, true).is_gone());
+    drop(open);
+    assert!(everything(&site) == before);
+}
+
+/// The folder for programs was moved after the installation.
+#[test]
+fn a_listed_copy_elsewhere_is_updated_there() {
+    let mut site = Site::new("moved");
+    older(&site);
+    let old = site.folders().exe();
+    site.folders.programs = site.root().join("New programs");
+    let installed = set_up(&*site, ON).expect("installed");
+    assert_eq!(installed.exe, old);
+    assert_eq!(embedded_version(&old), Some(site.own_version()));
+    assert!(!site.folders().programs.exists());
+    assert_eq!(site.shortcut_target().expect("readable"), Some(old.clone()));
+    assert_eq!(take_away(&site, false), UninstallOutcome::Done);
+    assert!(!old.parent().expect("folder").exists());
 }
 
 #[test]
@@ -372,6 +488,101 @@ fn uninstalling_leaves_what_belongs_to_the_user() {
     assert!(!exe.exists());
     assert_eq!(site.registration().expect("readable"), None);
     assert_eq!(names_in(&site.folders().temp), [""; 0]);
+}
+
+#[test]
+fn without_the_program_the_rest_is_uninstalled() {
+    let site = Site::new("only-rest");
+    set_up(&*site, ON).expect("installed");
+    fs::remove_file(site.folders().exe()).expect("there");
+    assert_eq!(take_away(&site, false), UninstallOutcome::Done);
+    assert_eq!(site.save_registration().expect("readable"), None);
+    let startup = site.save_startup().expect("readable");
+    assert_eq!(startup, SavedStartup::default());
+    assert!(!site.folders().shortcut().exists());
+    assert_eq!(names_in(&site.folders().programs), [""; 0]);
+}
+
+#[test]
+fn a_program_that_cannot_be_moved_keeps_everything() {
+    use std::os::windows::fs::OpenOptionsExt;
+
+    let site = Site::new("not-movable");
+    set_up(&*site, ON).expect("installed");
+    settings(&site, &["settings.ini"]);
+    let before = everything(&site);
+    // It can be read but not be moved, as with a virus scanner.
+    let exe = site.folders().exe();
+    let open = fs::OpenOptions::new().read(true).share_mode(1).open(&exe);
+    let open = open.expect("there");
+    let outcome = take_away(&site, true);
+    assert!(!outcome.is_gone(), "{outcome:?}");
+    drop(open);
+    assert!(everything(&site) == before);
+    assert_eq!(take_away(&site, true), UninstallOutcome::Done);
+}
+
+#[test]
+fn a_folder_of_the_user_is_not_ours() {
+    let site = Site::new("desktop");
+    set_up(&*site, OFF).expect("installed");
+    let desktop = site.root().join("Desktop");
+    fs::create_dir(&desktop).expect("writable");
+    let own = desktop.join("earrust.exe");
+    fs::copy(&site.source, &own).expect("writable");
+    let registration = Registration {
+        location: desktop.clone(),
+        ..Registration::default()
+    };
+    site.register(&registration).expect("writable");
+    let left = vec![Left::ForeignFolder(desktop)];
+    assert_eq!(take_away(&site, false), UninstallOutcome::Incomplete(left));
+    assert!(own.exists());
+    assert!(!site.folders().exe().exists(), "that one was ours");
+    assert_eq!(site.registration().expect("readable"), None);
+}
+
+#[test]
+fn a_sandbox_that_names_another_one_does_nothing_there() {
+    let other = Site::new("other");
+    set_up(&*other, ON).expect("installed");
+    let exe = other.folders().exe();
+    let site = Site::new("copied");
+    let saved = other.save_registration().expect("readable");
+    site.restore_registration(saved.as_deref())
+        .expect("writable");
+    let (before, before_there) = (everything(&site), everything(&other));
+
+    let outcome = take_away(&site, true);
+    assert!(!outcome.is_gone(), "{outcome:?}");
+    let failure = set_up(&*site, ON).expect_err("not in the sandbox");
+    assert!(failure.is_undone());
+    assert!(site.start(&exe).is_err());
+    assert!(site.create_shortcut(&exe).is_err());
+    assert!(site.delete_file(&exe).is_err());
+    let folder = exe.parent().expect("folder");
+    assert!(site.remove_empty_folder(folder).is_err());
+    let aside = site.folders().temp.join("aside.exe");
+    assert!(site.remove_program(&exe, &aside).is_err());
+    let own = site.folders().exe();
+    let there = other.folders().temp.join("aside.exe");
+    assert!(site.remove_program(&own, &there).is_err());
+    assert!(everything(&site) == before);
+    assert!(everything(&other) == before_there);
+}
+
+#[test]
+fn a_sandbox_with_a_way_out_is_refused() {
+    let other = Site::new("way-out-target");
+    let site = Site::new("way-out");
+    for name in ["Programs", "StartMenu", "AppData", "Temp"] {
+        let folder = site.root().join(format!("with {name}"));
+        fs::create_dir(&folder).expect("writable");
+        let link = Path::new(folder.file_name().expect("name")).join(name);
+        site.junction(link.to_str().expect("text"), other.root());
+        assert!(Windows::sandbox(&folder).is_err(), "{name}");
+        assert_eq!(names_in(&folder), [name], "nothing was created");
+    }
 }
 
 #[test]
@@ -575,9 +786,62 @@ fn a_copy_behind_a_link_is_the_installed_one() {
     let copies = site.running().expect("known");
     assert_eq!(copies[0].exe(), Some(&*exe), "not where it really is");
     drop(copies);
+    assert!(site.folders().shortcut().exists());
     assert_eq!(take_away(&site, false), UninstallOutcome::Done);
     assert!(!inspect(&*site).is_running);
+    assert!(!site.folders().shortcut().exists());
     assert_eq!(names_in(&real), [""; 0]);
+}
+
+#[test]
+fn an_old_version_that_still_runs_quits_too() {
+    let site = Site::new("old-runs");
+    // Behind a link, where it is harder to recognize.
+    let real = site.root().join("elsewhere");
+    fs::create_dir(&real).expect("writable");
+    site.junction("Programs", &real);
+    set_up(&*site, OFF).expect("installed");
+    let exe = site.folders().exe();
+    let old = exe.with_extension("exe.update-old");
+    fs::copy(&exe, &old).expect("writable");
+    site.start_and_wait(&old);
+    let copies = site.running().expect("known");
+    assert_eq!(copies[0].exe(), Some(&*old));
+
+    let failure = set_up(&Late::new(&site), ON).expect_err("the fault");
+    assert!(failure.is_undone());
+    let started = site.wait_for_copy();
+    assert_eq!(started[0].exe(), Some(&*exe), "the current version");
+
+    drop((copies, started));
+    assert_eq!(take_away(&site, false), UninstallOutcome::Done);
+    assert!(!inspect(&*site).is_running);
+}
+
+/// A script that reads what a setup writes must not wait for the program.
+#[test]
+fn a_started_program_does_not_keep_the_output_open() {
+    let site = Site::new("handles");
+    set_up(&*site, OFF).expect("installed");
+    site.read_from_starter();
+    let copies = site.wait_for_copy();
+    assert!(!copies[0].wait(Duration::ZERO).expect("known"), "it runs");
+}
+
+/// As if they were on another volume than the program.
+#[test]
+fn without_a_temporary_folder_it_moves_next_to_its_own() {
+    let mut site = Site::new("beside");
+    site.take_temp_away();
+    set_up(&*site, ON).expect("installed");
+    let exe = site.folders().exe();
+    let outcome = site.uninstall_itself(&exe);
+    assert_eq!(outcome, format!("{:?}", UninstallOutcome::Done));
+    let programs = site.folders().programs.clone();
+    let left = names_in(&programs);
+    assert!(left.len() == 1 && is_aside(&left[0]), "{left:?}");
+    set_up(&*site, OFF).expect("installed");
+    assert_eq!(names_in(&programs), ["EarRust"]);
 }
 
 #[test]

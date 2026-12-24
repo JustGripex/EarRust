@@ -44,6 +44,9 @@ impl System for Late<'_> {
     fn lock(&self) -> io::Result<Option<Box<dyn Any>>> {
         self.system.lock()
     }
+    fn is_users_desktop(&self) -> io::Result<bool> {
+        self.system.is_users_desktop()
+    }
     fn program(&self, exe: &Path) -> io::Result<Program> {
         self.system.program(exe)
     }
@@ -85,6 +88,18 @@ impl System for Late<'_> {
     }
     fn unregister(&self) -> io::Result<()> {
         self.system.unregister()
+    }
+    fn save_registration(&self) -> io::Result<Option<Vec<RawValue>>> {
+        self.system.save_registration()
+    }
+    fn restore_registration(&self, saved: Option<&[RawValue]>) -> io::Result<()> {
+        self.system.restore_registration(saved)
+    }
+    fn save_startup(&self) -> io::Result<SavedStartup> {
+        self.system.save_startup()
+    }
+    fn restore_startup(&self, saved: &SavedStartup) -> io::Result<()> {
+        self.system.restore_startup(saved)
     }
     fn startup_entry(&self) -> io::Result<StartupEntry> {
         self.system.startup_entry()

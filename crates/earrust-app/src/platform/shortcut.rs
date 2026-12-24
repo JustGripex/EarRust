@@ -64,7 +64,11 @@ pub fn with_com<T: Send>(task: impl FnOnce() -> Result<T> + Send) -> io::Result<
         unsafe { CoUninitialize() };
         result
     };
-    let result = thread::scope(|scope| scope.spawn(on_thread).join());
+    let result = thread::scope(|scope| {
+        // Without the builder it is a panic if there can be no more threads.
+        let thread = thread::Builder::new().spawn_scoped(scope, on_thread)?;
+        io::Result::Ok(thread.join())
+    })?;
     match result {
         Ok(result) => Ok(result?),
         Err(panic) => std::panic::resume_unwind(panic),

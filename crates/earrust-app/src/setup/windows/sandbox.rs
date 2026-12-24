@@ -2,7 +2,7 @@
 
 use std::hash::{DefaultHasher, Hash, Hasher};
 use std::io;
-use std::path::{self, Path, PathBuf};
+use std::path::{self, Component, Path, PathBuf, Prefix};
 use std::{env, fs};
 
 use windows::core::HSTRING;
@@ -23,7 +23,9 @@ impl Windows {
     /// Copies of EarRust that run from anywhere else are not seen and never
     /// asked to quit, and what it starts is a demo with settings in `folder`.
     ///
-    /// Refuses a folder that has something to do with a real installation.
+    /// Refuses a folder that has something to do with a real installation, and
+    /// one with links in it that lead out of it. What the registry in it names
+    /// is checked again before anything is done there.
     pub fn sandbox(folder: &Path) -> io::Result<Self> {
         let folder = path::absolute(folder)?;
         check(&folder, &real_folders()?)?;
@@ -42,6 +44,7 @@ impl Windows {
             source: env::current_exe()?,
             arguments: arguments.into(),
             sandbox: Some(folder),
+            uses_desktop: true,
         })
     }
 }
@@ -66,9 +69,19 @@ fn hash(folder: &Path) -> u64 {
 
 /// Nothing of a sandbox may be in a place that a real setup uses, nor the other
 /// way round. Only the folder for temporary files is a good place for one, but
-/// not as the sandbox itself.
+/// not as the sandbox itself. Changes nothing.
 fn check(folder: &Path, real: &Folders) -> io::Result<()> {
+    let refused = |why| Err(io::Error::new(io::ErrorKind::InvalidInput, why));
+    let inner = folders_in(folder);
+    let mut inner = vec![inner.programs, inner.start_menu, inner.settings, inner.temp];
+    inner.push(folder.join(HIVE));
+
+    let written = folder;
     let folder = resolved(folder);
+    if !is_on_drive(written) || !is_on_drive(&folder) {
+        // The same place can have many names there, and could not be recognized.
+        return refused("a sandbox has to be on a drive of this computer");
+    }
     let is_taken = [&real.programs, &real.start_menu, &real.settings]
         .into_iter()
         .map(|real| resolved(real))
@@ -77,15 +90,34 @@ fn check(folder: &Path, real: &Folders) -> io::Result<()> {
         .into_iter()
         .any(|temp| is_inside(&resolved(temp), &folder));
     if is_taken || is_temp || folder.parent().is_none() {
-        let why = "a sandbox needs a folder that has nothing to do with a real installation";
-        return Err(io::Error::new(io::ErrorKind::InvalidInput, why));
+        return refused("a sandbox must have nothing to do with a real installation");
+    }
+    if !inner.iter().all(|path| contains(written, path)) {
+        return refused("a link leads out of the sandbox");
     }
     Ok(())
+}
+
+/// Whether a path begins with a drive letter, as opposed to a computer in the
+/// network or a device.
+fn is_on_drive(path: &Path) -> bool {
+    matches!(
+        path.components().next(),
+        Some(Component::Prefix(prefix))
+            if matches!(prefix.kind(), Prefix::Disk(_) | Prefix::VerbatimDisk(_))
+    )
+}
+
+/// Whether a path leads to something in a sandbox, or would if it existed.
+pub(super) fn contains(sandbox: &Path, path: &Path) -> bool {
+    is_inside(&resolved(path), &resolved(sandbox))
 }
 
 /// Where a path really leads, as far as it exists: without links and short
 /// names.
 pub(super) fn resolved(path: &Path) -> PathBuf {
+    // Without any `..`, which could lead out of what does not exist yet.
+    let path = &path::absolute(path).unwrap_or(path.to_path_buf());
     for there in path.ancestors() {
         if let Ok(real) = fs::canonicalize(there) {
             let rest = path.strip_prefix(there).unwrap_or(Path::new(""));
@@ -130,22 +162,49 @@ mod tests {
         for folder in [
             r"C:\Users\Test\Temp\Try",
             r"C:\Users\Test\Desktop\Try",
-            r"D:\Try",
+            r"C:\Try",
         ] {
             assert!(is_fine(folder), "{folder}");
         }
     }
 
     #[test]
+    fn only_a_drive_can_have_a_sandbox() {
+        let real = folders_in(Path::new(r"C:\Users\Test"));
+        for folder in [
+            r"\\localhost\C$\Try",
+            r"\\?\UNC\localhost\C$\Try",
+            r"\\.\C:\Try",
+            r"\\?\GLOBALROOT\Device\Try",
+        ] {
+            assert!(check(Path::new(folder), &real).is_err(), "{folder}");
+        }
+    }
+
+    #[test]
+    fn what_does_not_exist_is_inside_or_not_all_the_same() {
+        let sandbox = env::temp_dir().join("earrust-that-does-not-exist");
+        for (path, is_inside) in [
+            (r"Programs\EarRust", true),
+            (r"a\..\b", true),
+            (r"..\b", false),
+            (r"a\..\..\b", false),
+            (r"C:\b", false),
+        ] {
+            let path = sandbox.join(path);
+            assert_eq!(contains(&sandbox, &path), is_inside, "{path:?}");
+        }
+    }
+
+    #[test]
     fn the_real_places_of_this_computer_are_refused() {
-        // Only asks where they are. Nothing is created before the refusal.
+        // Only asks where they are and what leads there.
         let real = real_folders().expect("known");
         for folder in [&real.programs, &real.start_menu, &real.settings] {
             let missing = folder.join("earrust-test-that-does-not-exist");
             for folder in [folder, &missing] {
-                assert!(Windows::sandbox(folder).is_err(), "{}", folder.display());
+                assert!(check(folder, &real).is_err(), "{}", folder.display());
             }
-            assert!(!missing.exists());
         }
     }
 }

@@ -4,6 +4,7 @@
 //! was tried in a sandbox is what happens for real. The real one is made in a
 //! single place, [`Windows::real`], which no test can use.
 
+mod desktop;
 mod processes;
 mod sandbox;
 
@@ -29,11 +30,11 @@ use windows::Win32::UI::Shell::{
 };
 use windows::core::{GUID, HSTRING, PCWSTR, w};
 
-use super::layout::{Folders, Registration, Value, installed_exe, is_aside, is_inside};
-use super::startup::StartupEntry;
+use super::layout::{Folders, Registration, Value, installed_exe, is_aside};
+use super::startup::{SavedStartup, StartupEntry};
 use super::system::{Placed, Program, Running, Swapped, System};
 use crate::platform::instance::Identity;
-use crate::platform::registry::Registry;
+use crate::platform::registry::{RawValue, Registry};
 use crate::platform::{run_key, shortcut};
 use crate::settings::{SettingsFile, replace_file};
 
@@ -61,6 +62,9 @@ pub struct Windows {
     /// Everything is in this folder, and what runs from anywhere else does not
     /// exist.
     sandbox: Option<PathBuf>,
+    /// Who is signed in matters, and so do their rights. Only tests do without:
+    /// what they do must not depend on that, nor reach the desktop.
+    uses_desktop: bool,
 }
 
 impl Windows {
@@ -78,7 +82,26 @@ impl Windows {
             source: std::env::current_exe()?,
             arguments: Vec::new(),
             sandbox: None,
+            uses_desktop: true,
         })
+    }
+
+    /// Refuses a path outside of the sandbox. Within it things can be made to
+    /// say anything, for example by copying one that names another.
+    fn guard(&self, path: &Path) -> io::Result<()> {
+        match &self.sandbox {
+            Some(sandbox) if !sandbox::contains(sandbox, path) => {
+                let why = format!("{} is not in the sandbox", path.display());
+                Err(io::Error::new(io::ErrorKind::InvalidInput, why))
+            }
+            _ => Ok(()),
+        }
+    }
+
+    fn guarded_shortcut(&self) -> io::Result<PathBuf> {
+        let shortcut = self.folders.shortcut();
+        self.guard(&shortcut)?;
+        Ok(shortcut)
     }
 }
 
@@ -170,18 +193,27 @@ impl System for Windows {
         Ok((!exists).then(|| Box::new(mutex) as Box<dyn Any>))
     }
 
+    fn is_users_desktop(&self) -> io::Result<bool> {
+        if self.uses_desktop {
+            desktop::is_own()
+        } else {
+            Ok(true)
+        }
+    }
+
     fn program(&self, exe: &Path) -> io::Result<Program> {
         if is_surely_missing(exe) {
             return Ok(Program::Missing);
         }
-        match File::open(exe) {
-            Ok(_) => {}
-            // Forbidden, or a folder: nothing that could be a program.
-            Err(error) if error.kind() == io::ErrorKind::PermissionDenied => {}
-            // Somebody has it open for a moment, or the drive is missing. That
-            // says nothing about the program.
-            Err(error) => return Err(error),
+        if exe.is_dir() {
+            return Ok(Program::Damaged);
         }
+        // Read to its end first. Whoever takes a program for damaged replaces
+        // it, whatever its version, so that must not be said because somebody
+        // has it open for a moment or because the drive is missing.
+        // As long as it is open here, nobody can keep others from reading it.
+        let mut file = File::open(exe)?;
+        io::copy(&mut file, &mut io::sink())?;
         Ok(earrust_update::embedded_version(exe).map_or(Program::Damaged, Program::Version))
     }
 
@@ -193,32 +225,35 @@ impl System for Windows {
         /// The rest is for verifying the copy.
         const COPYING: f32 = 0.9;
 
+        self.guard(target)?;
         let mut source = File::open(&self.source)?;
         let size = source.metadata()?.len().max(1);
         let mut part = target.as_os_str().to_owned();
         part.push(".update-part");
         let placed = thread::scope(|scope| {
-            let worker = scope.spawn(|| earrust_update::place(target, &mut source));
+            let work = || earrust_update::place(target, &mut source);
+            let worker = thread::Builder::new().spawn_scoped(scope, work)?;
             while !worker.is_finished() {
                 if let Ok(part) = fs::metadata(&part) {
                     copied(part.len() as f32 / size as f32 * COPYING);
                 }
                 thread::sleep(LOOK);
             }
-            worker.join()
-        });
+            io::Result::Ok(worker.join())
+        })?;
         let placed = placed.unwrap_or_else(|panic| std::panic::resume_unwind(panic))?;
         copied(1.0);
         Ok(Box::new(placed))
     }
 
     fn remove_program(&self, target: &Path, aside: &Path) -> Result<Removed> {
+        self.guard(target)?;
+        self.guard(aside)?;
         // Windows does not delete a folder that a process works in, and this one
-        // may have been started there.
-        if let (Some(folder), Some(outside)) = (target.parent(), aside.parent())
-            && std::env::current_dir().is_ok_and(|current| is_inside(&current, folder))
-        {
-            std::env::set_current_dir(outside)?;
+        // may have been started there. If it cannot leave, only the empty folder
+        // stays.
+        if let Some(drive) = target.ancestors().last() {
+            let _ = std::env::set_current_dir(drive);
         }
         earrust_update::remove(target, aside, FolderRule::DeleteIfEmpty)
     }
@@ -226,7 +261,9 @@ impl System for Windows {
     fn running(&self) -> io::Result<Vec<Box<dyn Running>>> {
         let registered = self.registration().ok().flatten();
         let registered = registered.as_ref().and_then(installed_exe);
-        let known: Vec<_> = registered.into_iter().chain([self.folders.exe()]).collect();
+        let known = registered.into_iter().chain([self.folders.exe()]);
+        let known = known.filter_map(|exe| exe.parent().map(Path::to_path_buf));
+        let known: Vec<_> = known.collect();
         let copies = processes::find(&self.window_class, &known);
         Ok(copies
             .into_iter()
@@ -236,7 +273,12 @@ impl System for Windows {
     }
 
     fn start(&self, exe: &Path) -> io::Result<()> {
-        processes::start(exe, &self.arguments)
+        self.guard(exe)?;
+        if self.uses_desktop {
+            desktop::start(exe, &self.arguments)
+        } else {
+            processes::start(exe, &self.arguments)
+        }
     }
 
     fn shortcut_target(&self) -> io::Result<Option<PathBuf>> {
@@ -255,14 +297,17 @@ impl System for Windows {
     }
 
     fn create_shortcut(&self, exe: &Path) -> io::Result<()> {
+        self.guard(exe)?;
+        let shortcut = self.guarded_shortcut()?;
         fs::create_dir_all(&self.folders.start_menu)?;
-        shortcut::create(&self.folders.shortcut(), exe)
+        shortcut::create(&shortcut, exe)
     }
 
     fn restore_shortcut(&self, file: Option<&[u8]>) -> io::Result<()> {
+        let shortcut = self.guarded_shortcut()?;
         match file {
-            Some(bytes) => replace_file(&self.folders.shortcut(), bytes),
-            None => self.delete_file(&self.folders.shortcut()),
+            Some(bytes) => replace_file(&shortcut, bytes),
+            None => self.delete_file(&shortcut),
         }
     }
 
@@ -308,6 +353,14 @@ impl System for Windows {
         self.registry.delete_key(UNINSTALL)
     }
 
+    fn save_registration(&self) -> io::Result<Option<Vec<RawValue>>> {
+        self.registry.raw_values(UNINSTALL)
+    }
+
+    fn restore_registration(&self, saved: Option<&[RawValue]>) -> io::Result<()> {
+        self.registry.restore_values(UNINSTALL, saved)
+    }
+
     fn startup_entry(&self) -> io::Result<StartupEntry> {
         run_key::entry(&self.registry)
     }
@@ -316,11 +369,21 @@ impl System for Windows {
         run_key::set_entry(&self.registry, entry)
     }
 
+    fn save_startup(&self) -> io::Result<SavedStartup> {
+        run_key::save(&self.registry)
+    }
+
+    fn restore_startup(&self, saved: &SavedStartup) -> io::Result<()> {
+        run_key::restore(&self.registry, saved)
+    }
+
     fn delete_file(&self, path: &Path) -> io::Result<()> {
+        self.guard(path)?;
         unless_missing(fs::remove_file(path))
     }
 
     fn remove_empty_folder(&self, path: &Path) -> io::Result<bool> {
+        self.guard(path)?;
         match fs::symlink_metadata(path) {
             Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(true),
             // Somebody keeps the folder elsewhere. Deleting this would not
@@ -347,7 +410,8 @@ impl System for Windows {
     }
 
     fn sweep_asides(&self) -> io::Result<()> {
-        for folder in [&self.folders.temp, &self.folders.local_temp] {
+        for folder in self.folders.with_asides() {
+            self.guard(folder)?;
             let Ok(entries) = fs::read_dir(folder) else {
                 continue;
             };
