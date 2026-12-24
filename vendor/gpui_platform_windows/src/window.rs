@@ -1,3 +1,4 @@
+// Modified for EarRust: see ../../README.md.
 #![deny(unsafe_op_in_unsafe_fn)]
 
 use std::{
@@ -6,7 +7,10 @@ use std::{
     path::PathBuf,
     rc::{Rc, Weak},
     str::FromStr,
-    sync::{Arc, Once, atomic::AtomicBool},
+    sync::{
+        Arc, Once,
+        atomic::{AtomicBool, Ordering},
+    },
     time::{Duration, Instant},
 };
 
@@ -58,6 +62,9 @@ pub struct WindowsWindowState {
 
     pub callbacks: Callbacks,
     pub frame_signal: Arc<PlatformFrameSignal>,
+    /// Set when GPUI wants a frame. The vsync worker clears it when it
+    /// invalidates the window.
+    pub frame_requested: Arc<AtomicBool>,
     pub input_handler: Cell<Option<PlatformInputHandler>>,
     pub ime_enabled: Cell<bool>,
     pub pending_surrogate: Cell<Option<u16>>,
@@ -174,6 +181,7 @@ impl WindowsWindowState {
             min_size,
             callbacks,
             frame_signal: Arc::new(PlatformFrameSignal::new()),
+            frame_requested: Arc::new(AtomicBool::new(false)),
             input_handler: Cell::new(input_handler),
             ime_enabled: Cell::new(true),
             pending_surrogate: Cell::new(pending_surrogate),
@@ -258,6 +266,23 @@ impl WindowsWindowState {
 }
 
 impl WindowsWindowInner {
+    pub(crate) fn wake_vsync_if_shown(&self) {
+        if !self.destroyed.get()
+            && is_shown_and_not_minimized(self.hwnd)
+            && let Some(platform) = self.platform.upgrade()
+        {
+            platform.wake_vsync();
+        }
+    }
+
+    /// Asks the vsync worker to invalidate the window at the next vsync. A
+    /// window that can't be presented keeps the request until it can.
+    pub(crate) fn request_vsync_frame(&self) {
+        if !self.state.frame_requested.swap(true, Ordering::AcqRel) {
+            self.wake_vsync_if_shown();
+        }
+    }
+
     pub(crate) fn unregister(&self) {
         if let Some(platform) = self.platform.upgrade() {
             platform.unregister_window(self.hwnd);
@@ -1067,6 +1092,23 @@ impl PlatformWindow for WindowsWindow {
             .borrow_mut()
             .draw(scene, self.state.background_appearance.get())
             .log_err();
+        // As with the display link on macOS, the window goes idle only after a
+        // frame that neither presents nor asks for another. This keeps the
+        // presentation GPUI sustains after high-rate input going.
+        self.request_vsync_frame();
+    }
+
+    fn schedule_frame(&self) {
+        self.request_vsync_frame();
+    }
+
+    fn frame_waker(&self) -> Option<Rc<dyn Fn()>> {
+        let window = Rc::downgrade(&self.inner);
+        Some(Rc::new(move || {
+            if let Some(window) = window.upgrade() {
+                window.request_vsync_frame();
+            }
+        }))
     }
 
     #[cfg(feature = "test-support")]
@@ -1501,7 +1543,13 @@ unsafe extern "system" fn window_procedure(
         if msg == WM_NCDESTROY {
             inner.dialog_owner.close();
         }
-        inner.handle_msg(hwnd, msg, wparam, lparam)
+        let result = inner.handle_msg(hwnd, msg, wparam, lparam);
+        // WM_SHOWWINDOW can precede the visibility change. Let DefWindowProc
+        // deliver nested size messages and restore the frame callback first.
+        if matches!(msg, WM_WINDOWPOSCHANGED | WM_STYLECHANGED | WM_SIZE) {
+            inner.wake_vsync_if_shown();
+        }
+        result
     } else {
         unsafe { DefWindowProcW(hwnd, msg, wparam, lparam) }
     };
@@ -1734,10 +1782,14 @@ fn set_non_rude_hwnd(hwnd: HWND, non_rude: bool) {
 /// minimized, and not cloaked by DWM, which hides windows on other virtual
 /// desktops without changing their visible state.
 pub(crate) fn is_window_presentable(hwnd: HWND) -> bool {
-    unsafe { IsWindowVisible(hwnd).as_bool() && !IsIconic(hwnd).as_bool() && !is_cloaked(hwnd) }
+    is_shown_and_not_minimized(hwnd) && !is_cloaked(hwnd)
 }
 
-fn is_cloaked(hwnd: HWND) -> bool {
+pub(crate) fn is_shown_and_not_minimized(hwnd: HWND) -> bool {
+    unsafe { IsWindowVisible(hwnd).as_bool() && !IsIconic(hwnd).as_bool() }
+}
+
+pub(crate) fn is_cloaked(hwnd: HWND) -> bool {
     let mut cloaked = 0u32;
     unsafe {
         DwmGetWindowAttribute(

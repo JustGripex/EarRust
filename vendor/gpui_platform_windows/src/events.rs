@@ -1,3 +1,4 @@
+// Modified for EarRust: see ../../README.md.
 use std::{cell::Cell, rc::Rc, sync::atomic::Ordering};
 
 use anyhow::Context as _;
@@ -1379,14 +1380,19 @@ impl WindowsWindowInner {
             }
             // Validate the region so a nested message pump doesn't keep
             // re-dispatching WM_PAINT for the still-invalid region in a busy
-            // loop until the in-progress draw unwinds. The vsync thread
-            // re-invalidates every window on each vsync (see
-            // `begin_vsync_thread`), so the deferred frame still gets drawn,
-            // at most one vsync late.
+            // loop until the in-progress draw unwinds. The vsync worker
+            // invalidates the window again for the requested frame, so the
+            // deferred frame still gets drawn, at most one vsync late. A window
+            // that stops being presentable keeps the request until it is shown.
             unsafe { ValidateRect(Some(handle), None).ok().log_err() };
+            self.request_vsync_frame();
             return Some(0);
         };
         let mut request_frame = self.state.callbacks.request_frame.take()?;
+        // Validate before the frame. If the vsync worker invalidates the window
+        // during the frame, for a frame requested meanwhile, that invalidation
+        // must survive to deliver another WM_PAINT.
+        unsafe { ValidateRect(Some(handle), None).ok().log_err() };
 
         self.state.direct_manipulation.update();
 
@@ -1398,6 +1404,11 @@ impl WindowsWindowInner {
                 }
                 self.state.callbacks.input.set(Some(func));
             }
+        }
+        // Direct Manipulation advances a touchpad gesture only when `update`
+        // runs, so keep requesting frames while a gesture or its inertia runs.
+        if self.state.direct_manipulation.needs_updates() {
+            self.request_vsync_frame();
         }
 
         let force_render = force_render || self.state.force_render_pending.take();
@@ -1419,7 +1430,6 @@ impl WindowsWindowInner {
 
         self.state.callbacks.request_frame.set(Some(request_frame));
         self.update_ime_enabled(handle);
-        unsafe { ValidateRect(Some(handle), None).ok().log_err() };
 
         Some(0)
     }

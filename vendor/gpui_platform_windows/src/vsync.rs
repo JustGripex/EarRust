@@ -1,4 +1,6 @@
+// Modified for EarRust: see ../../README.md.
 use std::{
+    cell::Cell,
     sync::LazyLock,
     time::{Duration, Instant},
 };
@@ -26,6 +28,7 @@ const DEFAULT_VSYNC_INTERVAL: Duration = Duration::from_micros(16_666); // ~60Hz
 pub(crate) struct VSyncProvider {
     interval: Duration,
     f: Box<dyn Fn() -> bool>,
+    last_wait: Cell<Option<Instant>>,
 }
 
 impl VSyncProvider {
@@ -35,13 +38,26 @@ impl VSyncProvider {
             .log_err()
             .unwrap_or(DEFAULT_VSYNC_INTERVAL);
         let f = Box::new(|| unsafe { DwmFlush().is_ok() });
-        Self { interval, f }
+        Self {
+            interval,
+            f,
+            last_wait: Cell::new(None),
+        }
     }
 
     pub(crate) fn wait_for_vsync(&self) -> FrameRequestSource {
         let vsync_start = Instant::now();
-        let wait_succeeded = (self.f)();
-        let elapsed = vsync_start.elapsed();
+        let mut wait_succeeded = (self.f)();
+        let mut elapsed = vsync_start.elapsed();
+        // DwmFlush also returns at once if a vsync has passed since the last
+        // call, as it has when the worker was parked. The next call does wait,
+        // even if the vsync is less than the threshold away by then.
+        let missed_vsync = (self.last_wait.get())
+            .is_none_or(|last| vsync_start.saturating_duration_since(last) >= self.interval);
+        if missed_vsync && wait_succeeded && elapsed < VSYNC_INTERVAL_THRESHOLD {
+            wait_succeeded = (self.f)();
+            elapsed = VSYNC_INTERVAL_THRESHOLD;
+        }
         // DwmFlush and DCompositionWaitForCompositorClock returns very early
         // instead of waiting until vblank when the monitor goes to sleep or is
         // unplugged (nothing to present due to desktop occlusion). We use 1ms as
@@ -49,13 +65,15 @@ impl VSyncProvider {
         // Sleep() if it returns before that. This could happen during normal
         // operation for the first call after the vsync thread becomes non-idle,
         // but it shouldn't happen often.
-        if !wait_succeeded || elapsed < VSYNC_INTERVAL_THRESHOLD {
+        let source = if !wait_succeeded || elapsed < VSYNC_INTERVAL_THRESHOLD {
             log::trace!("VSyncProvider::wait_for_vsync() took less time than expected");
             std::thread::sleep(self.interval);
             FrameRequestSource::LocalSchedule
         } else {
             FrameRequestSource::NativeCallback
-        }
+        };
+        self.last_wait.set(Some(Instant::now()));
+        source
     }
 }
 
@@ -96,6 +114,7 @@ mod tests {
                 std::thread::sleep(VSYNC_INTERVAL_THRESHOLD * 2);
                 true
             }),
+            last_wait: Cell::new(None),
         };
 
         assert_eq!(
@@ -112,8 +131,35 @@ mod tests {
                 std::thread::sleep(VSYNC_INTERVAL_THRESHOLD * 2);
                 false
             }),
+            last_wait: Cell::new(None),
         };
 
         assert_eq!(provider.wait_for_vsync(), FrameRequestSource::LocalSchedule);
+    }
+
+    #[test]
+    fn an_early_return_only_counts_right_after_the_last_wait() {
+        let calls = std::rc::Rc::new(Cell::new(0));
+        let provider = VSyncProvider {
+            interval: Duration::from_millis(100),
+            f: Box::new({
+                let calls = calls.clone();
+                move || {
+                    calls.set(calls.get() + 1);
+                    true
+                }
+            }),
+            last_wait: Cell::new(None),
+        };
+
+        // The first wait finds that vsyncs have passed and tries again.
+        assert_eq!(
+            provider.wait_for_vsync(),
+            FrameRequestSource::NativeCallback
+        );
+        assert_eq!(calls.get(), 2);
+        // If it still does not wait, the monitor sleeps.
+        assert_eq!(provider.wait_for_vsync(), FrameRequestSource::LocalSchedule);
+        assert_eq!(calls.get(), 3);
     }
 }

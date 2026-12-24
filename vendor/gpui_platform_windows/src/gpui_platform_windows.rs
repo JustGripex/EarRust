@@ -1,3 +1,4 @@
+// Modified for EarRust: see ../../README.md.
 #![cfg(target_os = "windows")]
 
 mod clipboard;
@@ -15,6 +16,7 @@ mod system_notifications;
 mod system_settings;
 mod util;
 mod vsync;
+mod vsync_worker;
 mod window;
 mod wrapper;
 
