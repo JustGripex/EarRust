@@ -34,6 +34,10 @@ copy, `EarRustSetup.exe`, which is the same file under the name that makes it a 
    serves with what was built. Edit the generated notes if you like: "what's new" in the app opens
    that page. Keep the first line, which links the licence and the source code.
 
+A release needs nothing special for the changed copy of GPUI's Windows backend in `vendor`: it is built
+like any other crate, and the workflows run its tests. When GPUI is upgraded, that copy has to be
+updated or dropped with it; [vendor/README.md](../vendor/README.md#when-gpui-is-upgraded) says how.
+
 EarRust is licensed under AGPL-3.0-or-later. Each release links the source code of its tag and the
 `LICENSE` file in it, which is how those who receive the exe get its source.
 
@@ -211,14 +215,19 @@ It works for the current user, needs no administrator rights and writes
   that the user has switched off in Task Manager stays off unless they use the switch. A setup never
   removes an entry and never touches one of another program.
 
-An older version is updated. The same version is installed again, which repairs it: a damaged
-`earrust.exe` is replaced and a missing one put back. A newer version is refused; it has to be
-uninstalled first.
+An older version is updated, and the same one is installed again. If `earrust.exe` is damaged, nobody
+can tell its version: the window offers to repair it, and it is replaced. A missing one is put back
+like in a first installation. A newer version is refused; it has to be uninstalled first.
 
-A running EarRust is closed for this, a portable one too. After an update or a reinstallation the
-installed one is started again by itself; after a first installation the window offers to open it. A
-quiet setup starts it if EarRust was running before, and nothing otherwise. If something fails,
-everything is put back as it was.
+A running EarRust is closed for this, a portable one too. Then the installed one is started by itself
+as soon as it is in place, after a first installation as well. If none was running, nothing starts
+until the user chooses *Open EarRust* in the window; a quiet setup starts nothing in that case. If
+something fails, everything is put back as it was, and what was running is started again.
+
+If the user signs out or shuts down meanwhile, Windows waits for the window and shows its reason. What
+can still be cancelled is taken back, the rest is finished. A quiet setup has no window that could give
+a reason; it asks Windows to be ended after all other programs. While Windows is shutting down no
+EarRust is started again.
 
 A setup refuses to work, with a message of its own and exit code 1,
 
@@ -525,7 +534,7 @@ one.
 ### An interrupted setup
 
 This needs no recovery by hand. When the user signs out or shuts down during a setup, its window
-asks Windows to wait. If the process is ended all the same, a complete program stays in the folder,
+asks Windows to wait and says why. If the process is ended all the same, a complete program stays in the folder,
 the old or the new one, but the shortcut or the entry in *Installed apps* may be missing. Running
 the setup again repairs that.
 

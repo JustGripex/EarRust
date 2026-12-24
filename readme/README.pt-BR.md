@@ -134,9 +134,9 @@ fica na pasta de arquivos temporários até que o Windows a limpe ou a próxima 
 | `--uninstall` | Abre a janela de desinstalação |
 | `--quiet` | Junto com `--install` ou `--uninstall`: faz isso sem abrir uma janela; as configurações são sempre mantidas |
 
-As três últimas opções pertencem ao instalador e alteram o EarRust instalado. Uma cópia iniciada com as
-outras opções é independente do EarRust que você usa normalmente; as duas podem ser executadas lado a
-lado.
+As três últimas opções pertencem ao instalador e alteram o EarRust instalado. Uma cópia iniciada com
+`--demo` ou `--read-only` é independente do EarRust que você usa normalmente; as duas podem ser
+executadas lado a lado.
 
 ## 🔧 Configurações
 

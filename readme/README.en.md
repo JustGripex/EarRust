@@ -132,8 +132,8 @@ or the next setup removes it.
 | `--uninstall` | Opens the uninstall window |
 | `--quiet` | Together with `--install` or `--uninstall`: does it without a window; the settings are always kept |
 
-The last three options belong to the setup and change the installed EarRust. A copy started with the
-other options is separate from the EarRust you normally run; the two can run side by side.
+The last three options belong to the setup and change the installed EarRust. A copy started with
+`--demo` or `--read-only` is separate from the EarRust you normally run; the two can run side by side.
 
 ## 🔧 Settings
 

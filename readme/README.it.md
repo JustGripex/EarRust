@@ -135,8 +135,8 @@ lo rimuove.
 | `--quiet` | Insieme a `--install` o `--uninstall`: esegue l'operazione senza finestra; le impostazioni vengono sempre conservate |
 
 Le ultime tre opzioni appartengono al programma di installazione e modificano l'EarRust installato. Una
-copia avviata con le altre opzioni è separata dall'EarRust che usi normalmente; le due possono restare in
-esecuzione contemporaneamente.
+copia avviata con `--demo` o `--read-only` è separata dall'EarRust che usi normalmente; le due possono
+restare in esecuzione contemporaneamente.
 
 ## 🔧 Impostazioni
 

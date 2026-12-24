@@ -135,8 +135,8 @@ ya da bir sonraki kurulum siler.
 | `--uninstall` | Kaldırma penceresini açar |
 | `--quiet` | `--install` ya da `--uninstall` ile birlikte: işi pencere açmadan yapar; ayarlar her zaman korunur |
 
-Son üç seçenek kuruluma aittir ve kurulu EarRust'ı değiştirir. Diğer seçeneklerle başlayan kopya, asıl
-çalışan EarRust'tan ayrı sayılır; ikisi yan yana çalışabilir.
+Son üç seçenek kuruluma aittir ve kurulu EarRust'ı değiştirir. `--demo` ya da `--read-only` ile
+başlayan kopya, asıl çalışan EarRust'tan ayrı sayılır; ikisi yan yana çalışabilir.
 
 ## 🔧 Ayarlar
 

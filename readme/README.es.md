@@ -136,8 +136,8 @@ próximo instalador.
 | `--quiet` | Junto con `--install` o `--uninstall`: lo hace sin mostrar una ventana; la configuración siempre se conserva |
 
 Las tres últimas opciones pertenecen al instalador y modifican el EarRust instalado. Una copia iniciada
-con las demás opciones es independiente del EarRust que usas normalmente; las dos pueden ejecutarse a la
-vez.
+con `--demo` o `--read-only` es independiente del EarRust que usas normalmente; las dos pueden
+ejecutarse a la vez.
 
 ## 🔧 Configuración
 

@@ -135,9 +135,9 @@ nächste Setup sie entfernt.
 | `--uninstall` | Öffnet das Fenster zum Deinstallieren |
 | `--quiet` | Zusammen mit `--install` oder `--uninstall`: erledigt es ohne Fenster; die Einstellungen bleiben immer erhalten |
 
-Die letzten drei Optionen gehören zum Setup und verändern das installierte EarRust. Eine mit den anderen
-Optionen gestartete Instanz ist von dem EarRust getrennt, das Sie normalerweise verwenden; beide können
-nebeneinander laufen.
+Die letzten drei Optionen gehören zum Setup und verändern das installierte EarRust. Eine mit `--demo`
+oder `--read-only` gestartete Instanz ist von dem EarRust getrennt, das Sie normalerweise verwenden;
+beide können nebeneinander laufen.
 
 ## 🔧 Einstellungen
 

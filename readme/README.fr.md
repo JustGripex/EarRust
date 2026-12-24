@@ -136,8 +136,8 @@ Windows le nettoie ou que la prochaine installation le supprime.
 | `--quiet` | Avec `--install` ou `--uninstall` : effectue l’opération sans fenêtre ; les paramètres sont toujours conservés |
 
 Les trois dernières options appartiennent au programme d’installation et modifient l’EarRust installé. Une
-instance lancée avec les autres options est distincte de l’EarRust que vous utilisez normalement ; les
-deux peuvent fonctionner côte à côte.
+instance lancée avec `--demo` ou `--read-only` est distincte de l’EarRust que vous utilisez
+normalement ; les deux peuvent fonctionner côte à côte.
 
 ## 🔧 Paramètres
 

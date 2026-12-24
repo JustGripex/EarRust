@@ -135,8 +135,8 @@ instalacja.
 | `--quiet` | Razem z `--install` lub `--uninstall`: wykonuje to bez okna; ustawienia zawsze zostają |
 
 Trzy ostatnie opcje należą do instalatora i zmieniają zainstalowany program EarRust. Kopia uruchomiona z
-pozostałymi opcjami jest niezależna od programu EarRust używanego na co dzień; obie mogą działać obok
-siebie.
+opcją `--demo` lub `--read-only` jest niezależna od programu EarRust używanego na co dzień; obie mogą
+działać obok siebie.
 
 ## 🔧 Ustawienia
 
