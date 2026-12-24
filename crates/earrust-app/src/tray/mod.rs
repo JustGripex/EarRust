@@ -106,6 +106,7 @@ struct TrayState {
     last_click: Cell<Option<Instant>>,
     /// Raw mouse input is on as long as the pointer is over the icon.
     hover: Cell<Hover>,
+    dwell_began: Cell<Instant>,
     /// The icon was taken away for good; nothing may bring it back.
     removed: Cell<bool>,
 }
@@ -138,6 +139,7 @@ impl Tray {
                 taskbar_created: RegisterWindowMessageW(w!("TaskbarCreated")),
                 last_click: Cell::new(None),
                 hover: Cell::default(),
+                dwell_began: Cell::new(Instant::now()),
                 removed: Cell::new(false),
             });
             // Top-level rather than message-only: broadcasts such as
@@ -343,6 +345,7 @@ impl TrayState {
     }
 
     fn start_dwell(&self) {
+        self.dwell_began.set(Instant::now());
         unsafe {
             let dwell = DWELL.as_millis() as u32;
             SetTimer(Some(self.hwnd.get()), DWELL_TIMER, dwell, None);
@@ -358,7 +361,8 @@ impl TrayState {
     fn on_dwell(&self) {
         // Timers repeat unless told otherwise.
         self.stop_dwell();
-        let (hover, verdict) = self.hover.get().after_dwell(self.pointer_on_icon());
+        let took = self.dwell_began.get().elapsed();
+        let (hover, verdict) = (self.hover.get()).after_dwell(took, self.pointer_on_icon());
         if hover.is_over() {
             self.hover.set(hover);
         } else {
