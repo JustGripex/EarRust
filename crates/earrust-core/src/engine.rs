@@ -678,16 +678,8 @@ impl Device {
 
     fn peaks(&self) -> DevicePeak {
         let (left, right) = read_peaks(&self.meter);
-        let mut apps: Vec<AppPeak> = Vec::new();
-        for session in &self.sessions {
-            let (l, r) = read_peaks(&session.meter);
-            if let Some(app) = apps.iter_mut().find(|a| a.key == session.key) {
-                app.left = app.left.max(l);
-                app.right = app.right.max(r);
-            } else {
-                apps.push(AppPeak { key: session.key.clone(), left: l, right: r });
-            }
-        }
+        let sessions = self.sessions.iter().map(|s| (s.key.as_str(), s.state, || read_peaks(&s.meter)));
+        let apps = app_peaks(sessions);
         DevicePeak { device_id: self.id.clone(), left, right, apps }
     }
 }
@@ -838,6 +830,26 @@ fn read_peaks(meter: &IAudioMeterInformation) -> (f32, f32) {
     }
 }
 
+/// Peaks per app, in first-seen order: the loudest of its sessions counts.
+///
+/// Only running sessions are asked. An idle one has no level, and most are idle
+/// most of the time, while each question goes to the audio service.
+fn app_peaks<'a, F: FnOnce() -> (f32, f32)>(
+    sessions: impl Iterator<Item = (&'a str, SessionState, F)>,
+) -> Vec<AppPeak> {
+    let mut apps: Vec<AppPeak> = Vec::new();
+    for (key, state, read) in sessions {
+        let (left, right) = if state == SessionState::Active { read() } else { (0.0, 0.0) };
+        if let Some(app) = apps.iter_mut().find(|a| a.key == key) {
+            app.left = app.left.max(left);
+            app.right = app.right.max(right);
+        } else {
+            apps.push(AppPeak { key: key.to_owned(), left, right });
+        }
+    }
+    apps
+}
+
 fn session_instance_id(control: &IAudioSessionControl) -> Result<String> {
     unsafe {
         let control: IAudioSessionControl2 = control.cast()?;
@@ -948,6 +960,33 @@ mod tests {
     fn apps_are_controlled_on_outputs_only() {
         assert!(check_app_control(Flow::Output).is_ok());
         assert!(matches!(check_app_control(Flow::Input), Err(Error::InputAppControl)));
+    }
+
+    #[test]
+    fn the_loudest_running_session_of_an_app_counts() {
+        use SessionState::{Active, Inactive};
+        let asked = std::cell::RefCell::new(Vec::new());
+        let session = |key: &'static str, state, name: &'static str, left, right| {
+            let asked = &asked;
+            (key, state, move || {
+                asked.borrow_mut().push(name);
+                (left, right)
+            })
+        };
+        let peaks = app_peaks(
+            [
+                session("a", Inactive, "a1", 0.9, 0.9),
+                session("b", Active, "b1", 0.1, 0.8),
+                session("a", Active, "a2", 0.3, 0.2),
+                session("b", Active, "b2", 0.5, 0.4),
+                session("b", Inactive, "b3", 1.0, 1.0),
+                session("c", Inactive, "c1", 0.7, 0.7),
+            ]
+            .into_iter(),
+        );
+        let peaks: Vec<_> = peaks.iter().map(|p| (p.key.as_str(), p.left, p.right)).collect();
+        assert_eq!(peaks, [("a", 0.3, 0.2), ("b", 0.5, 0.8), ("c", 0.0, 0.0)]);
+        assert_eq!(*asked.borrow(), ["b1", "a2", "b2"], "idle sessions are left alone");
     }
 
     #[test]
