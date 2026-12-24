@@ -1,7 +1,8 @@
 //! The audio engine thread and its public handle.
 
 use std::ops::ControlFlow;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
+use std::sync::LazyLock;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::mpsc::{self, Receiver, Sender};
 use std::thread::JoinHandle;
@@ -64,6 +65,7 @@ pub(crate) enum Msg {
 ///
 /// The process hosting the engine never appears among the apps, so its own
 /// metering streams do not show up. If it plays audio, it will not see itself.
+/// The same goes for every other copy of its program.
 pub struct AudioEngine {
     tx: Sender<Msg>,
     thread: Option<JoinHandle<()>>,
@@ -599,13 +601,12 @@ impl Device {
             // hear that the previous session expired.
             self.sessions.remove(index);
         }
-        match Session::new(&self.id, id, control, tx) {
-            Ok(Some(session)) if is_listed(self.flow, session.pid, session.is_system_sounds, std::process::id()) => {
-                self.sessions.push(session);
-                true
-            }
-            _ => false,
+        let Ok(Some(session)) = Session::new(&self.id, id, control, tx) else { return false };
+        let listed = is_listed(self.flow, session.pid, session.exe_path.as_deref(), session.is_system_sounds, &OWN);
+        if listed {
+            self.sessions.push(session);
         }
+        listed
     }
 
     /// Re-reads volume and mute from Windows; returns whether either changed.
@@ -921,10 +922,31 @@ fn system_sounds_name(session_name: &str) -> String {
     if name.trim().is_empty() { "System Sounds".to_owned() } else { name }
 }
 
-/// Whether a session belongs in the app list. Our own process does not, and
-/// neither do system sounds on inputs, where Windows lists them without meaning.
-fn is_listed(flow: Flow, pid: u32, is_system_sounds: bool, own_pid: u32) -> bool {
-    pid != own_pid && !(is_system_sounds && flow == Flow::Input)
+/// The program this engine runs in.
+static OWN: LazyLock<OwnProgram> = LazyLock::new(|| OwnProgram {
+    pid: std::process::id(),
+    file_name: std::env::current_exe().ok().as_deref().and_then(file_name),
+});
+
+struct OwnProgram {
+    pid: u32,
+    /// As [`file_name`] returns it.
+    file_name: Option<String>,
+}
+
+/// The last part of a path in lower case: Windows does not tell cases apart.
+fn file_name(path: &Path) -> Option<String> {
+    path.file_name().map(|name| name.to_string_lossy().to_lowercase())
+}
+
+/// Whether a session belongs in the app list. Our own process does not, whether
+/// or not its path can be read, and neither does another copy of our program,
+/// wherever it is: they have sessions only for listening to a device. System
+/// sounds on inputs do not either; Windows lists them there without meaning.
+fn is_listed(flow: Flow, pid: u32, exe_path: Option<&Path>, is_system_sounds: bool, own: &OwnProgram) -> bool {
+    let name = exe_path.and_then(file_name);
+    let is_own = pid == own.pid || (name.is_some() && name == own.file_name);
+    !is_own && !(is_system_sounds && flow == Flow::Input)
 }
 
 /// Apps have a level of their own only on outputs.
@@ -1006,15 +1028,50 @@ mod tests {
         assert_eq!(events(&defaults("a", "a"), &Defaults::default()), [gone, AudioEvent::DevicesChanged]);
     }
 
+    fn own(file_name: Option<&str>) -> OwnProgram {
+        OwnProgram { pid: 42, file_name: file_name.map(str::to_owned) }
+    }
+
     #[test]
-    fn own_process_and_input_system_sounds_are_not_listed() {
-        const OWN: u32 = 42;
-        for flow in [Flow::Output, Flow::Input] {
-            assert!(!is_listed(flow, OWN, false, OWN));
-            assert!(is_listed(flow, 7, false, OWN));
+    fn no_copy_of_our_own_program_is_listed() {
+        let own = own(Some("earrust.exe"));
+        let app = |pid, path: Option<&str>| {
+            let listed = [Flow::Output, Flow::Input].map(|flow| is_listed(flow, pid, path.map(Path::new), false, &own));
+            assert_eq!(listed[0], listed[1], "{path:?}");
+            listed[0]
+        };
+        assert!(!app(42, Some(r"C:\Apps\earrust.exe")));
+        assert!(!app(42, None), "the path cannot always be read");
+        for path in [r"C:\Apps\earrust.exe", r"D:\dev\target\debug\earrust.exe", r"C:\Apps\EarRust.EXE"] {
+            assert!(!app(7, Some(path)), "{path}");
         }
-        assert!(is_listed(Flow::Output, 0, true, OWN));
-        assert!(!is_listed(Flow::Input, 0, true, OWN));
+        for path in [r"C:\Apps\player.exe", r"C:\earrust.exe\player.exe", r"C:\Apps\earrust.exe.update-old"] {
+            assert!(app(7, Some(path)), "{path}");
+        }
+        assert!(app(7, None));
+    }
+
+    #[test]
+    fn without_a_name_of_our_own_only_the_process_counts() {
+        let own = own(None);
+        assert!(is_listed(Flow::Output, 7, None, false, &own));
+        assert!(is_listed(Flow::Output, 7, Some(Path::new(r"C:\earrust.exe")), false, &own));
+        assert!(!is_listed(Flow::Output, 42, None, false, &own));
+    }
+
+    #[test]
+    fn our_own_program_is_known_in_lower_case() {
+        assert_eq!(OWN.pid, std::process::id());
+        let name = OWN.file_name.as_deref().expect("a test has a path");
+        assert!(name.ends_with(".exe") && name == name.to_lowercase());
+        assert_eq!(file_name(Path::new(r"C:\Apps\ÇALAR.exe")).as_deref(), Some("çalar.exe"));
+    }
+
+    #[test]
+    fn system_sounds_are_listed_on_outputs_only() {
+        let own = own(Some("earrust.exe"));
+        assert!(is_listed(Flow::Output, 0, None, true, &own));
+        assert!(!is_listed(Flow::Input, 0, None, true, &own));
     }
 
     #[test]
