@@ -71,12 +71,15 @@ fn a_quiet_update_leaves_the_choice_and_starts_what_was_running() {
 
 #[test]
 fn a_copy_that_cannot_be_started_again_is_no_failure() {
-    let fake = Fake::new().installed("0.1.0");
-    let exe = fake.exe();
-    let fake = fake
-        .running_from(exe)
-        .failing(Call::Start, When::Always, Trouble::Os(5));
-    assert_eq!(quiet_install(&fake), 0);
+    // Denied, and because Windows is shutting down.
+    for code in [5, 1115] {
+        let fake = Fake::new().installed("0.1.0");
+        let exe = fake.exe();
+        let fake = fake
+            .running_from(exe)
+            .failing(Call::Start, When::Always, Trouble::Os(code));
+        assert_eq!(quiet_install(&fake), 0, "{code}");
+    }
 }
 
 /// The two are described as the same.

@@ -9,7 +9,7 @@ use std::os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle};
 use std::path::Path;
 use std::time::Duration;
 
-use windows::Win32::Foundation::{E_ACCESSDENIED, HANDLE};
+use windows::Win32::Foundation::{E_ACCESSDENIED, ERROR_SHUTDOWN_IN_PROGRESS, HANDLE};
 use windows::Win32::Security::{
     GetLengthSid, GetTokenInformation, TOKEN_ELEVATION, TOKEN_QUERY, TOKEN_USER, TokenElevation,
     TokenUser,
@@ -113,21 +113,27 @@ fn token_of(process: HANDLE) -> Result<OwnedHandle> {
 
 /// Starts a program with the rights that programs of the user have. This process
 /// can have more than that.
+///
+/// Fails while Windows is ending the session: the program would end with it, or
+/// be shown to the user as one that stands in the way. Another program can still
+/// stop the shutdown, so nobody may take the program for running then.
 pub fn start(exe: &Path, arguments: &[OsString]) -> io::Result<()> {
     if cfg!(test) {
         panic!("tests must not use the real desktop");
     }
     // SAFETY: only returns a value.
     if unsafe { GetSystemMetrics(SM_SHUTTINGDOWN) } != 0 {
-        // The session is about to end, and the program would end with it, or be
-        // shown to the user as one that stands in the way.
-        return Ok(());
+        return Err(shutting_down());
     }
     if is_elevated()? {
         start_from_desktop(exe, arguments)
     } else {
         processes::start(exe, arguments)
     }
+}
+
+fn shutting_down() -> io::Error {
+    io::Error::from_raw_os_error(ERROR_SHUTDOWN_IN_PROGRESS.0 as i32)
 }
 
 fn is_elevated() -> io::Result<bool> {
@@ -202,6 +208,7 @@ fn desktop() -> Result<IShellDispatch2> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::setup::Reason;
 
     #[test]
     fn users_are_told_apart_by_their_identifier() {
@@ -233,6 +240,21 @@ mod tests {
         assert!(!is_of_windows(&identifier(&[11])));
         assert!(!is_of_windows(&identifier(&[18 + 256])));
         assert!(!is_of_windows(&[]));
+    }
+
+    #[test]
+    fn the_end_of_the_session_has_a_code_that_the_window_can_show() {
+        let reason = Reason::from(shutting_down());
+        assert!(
+            matches!(
+                reason,
+                Reason::Other {
+                    code: Some(1115),
+                    ..
+                }
+            ),
+            "{reason:?}"
+        );
     }
 
     #[test]
