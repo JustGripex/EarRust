@@ -13,8 +13,9 @@ use earrust_update::{ASSET_NAME, Error, FolderOutcome, Removed, Result, Version}
 use windows::Win32::Foundation::ERROR_SHARING_VIOLATION;
 
 use super::layout::{Folders, Registration, kilobytes};
-use super::startup::StartupEntry;
+use super::startup::{SavedStartup, StartupEntry};
 use super::system::{Placed, Program, Running, Swapped, System};
+use crate::platform::registry::RawValue;
 
 /// In how many pieces a program is copied.
 const PIECES: u32 = 20;
@@ -31,6 +32,8 @@ pub struct Machine {
     /// What the shortcut leads to.
     pub shortcut: Option<PathBuf>,
     pub registration: Option<Registration>,
+    /// Values in the entry that no setup has written. They go with it.
+    pub other_values: BTreeMap<String, String>,
     pub startup: StartupEntry,
     /// The running copies, by what they were started from.
     pub running: Vec<PathBuf>,
@@ -41,6 +44,7 @@ pub struct Machine {
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum Call {
     Lock,
+    IsUsersDesktop,
     Program,
     ProgramSize,
     Place,
@@ -59,8 +63,12 @@ pub enum Call {
     Register,
     RefreshRegistration,
     Unregister,
+    SaveRegistration,
+    RestoreRegistration,
     StartupEntry,
     SetStartupEntry,
+    SaveStartup,
+    RestoreStartup,
     DeleteFile,
     RemoveEmptyFolder,
     SweepAsides,
@@ -99,6 +107,8 @@ pub enum When {
 pub struct Fake {
     folders: Folders,
     own_version: Version,
+    /// What is in the setup file by the time it is copied.
+    copied_version: Version,
     pace: Duration,
     state: Arc<Mutex<State>>,
 }
@@ -110,6 +120,9 @@ struct State {
     is_locked: bool,
     /// Copies waiting to be swapped in.
     placed: u32,
+    is_other_user: bool,
+    /// This user may not know where running copies were started from.
+    hides_exes: bool,
     refuses_to_quit: bool,
     /// How often a copy is waited for in vain after it was asked to quit.
     waits: u32,
@@ -128,7 +141,7 @@ struct State {
 
 impl Fake {
     /// What [`Self::named`] knows, for a list of choices.
-    pub const NAMES: [&str; 14] = [
+    pub const NAMES: [&str; 15] = [
         "fresh",
         "older",
         "same",
@@ -143,6 +156,7 @@ impl Fake {
         "busy",
         "broken",
         "not-removable",
+        "other-user",
     ];
 
     /// One of the [`NAMES`](Self::NAMES), for the command line of a preview.
@@ -171,6 +185,7 @@ impl Fake {
             "not-removable" => {
                 older().failing(Call::RemoveProgram, When::Always, Trouble::NotWritable)
             }
+            "other-user" => older().for_another_user(),
             _ => return None,
         })
     }
@@ -178,6 +193,7 @@ impl Fake {
     pub fn new() -> Self {
         let user = Path::new(r"C:\Users\Test\AppData");
         let start_menu = r"Roaming\Microsoft\Windows\Start Menu\Programs";
+        let version = Version::parse(env!("CARGO_PKG_VERSION")).unwrap_or(Version::new(0, 0, 0));
         Self {
             folders: Folders {
                 programs: user.join(r"Local\Programs"),
@@ -186,7 +202,8 @@ impl Fake {
                 temp: user.join(r"Local\Temp"),
                 local_temp: user.join(r"Local\Temp"),
             },
-            own_version: Version::parse(env!("CARGO_PKG_VERSION")).unwrap_or(Version::new(0, 0, 0)),
+            own_version: version.clone(),
+            copied_version: version,
             pace: Duration::ZERO,
             state: Arc::default(),
         }
@@ -287,6 +304,38 @@ impl Fake {
     /// Moves the temporary folder to where an installed program cannot go.
     pub fn with_temp_on_another_volume(mut self) -> Self {
         self.folders.temp = PathBuf::from(r"D:\Temp");
+        self
+    }
+
+    /// Somebody has chosen the folder of the program as the temporary one.
+    #[cfg(test)]
+    pub fn with_temp_next_to_the_program(mut self) -> Self {
+        self.folders.temp = self.folders.programs.join("EarRust");
+        self
+    }
+
+    /// The folder for programs is on another drive, unlike the temporary ones.
+    /// Before anything is installed.
+    pub fn with_programs_on_another_volume(mut self) -> Self {
+        self.folders.programs = PathBuf::from(r"D:\Programs");
+        self
+    }
+
+    /// Somebody else's password was entered for the setup.
+    pub fn for_another_user(self) -> Self {
+        self.state().is_other_user = true;
+        self
+    }
+
+    /// Nobody can tell where the running copies were started from.
+    pub fn hiding_exes(self) -> Self {
+        self.state().hides_exes = true;
+        self
+    }
+
+    /// The setup file was replaced after it was started.
+    pub fn replaced_by(mut self, version: Version) -> Self {
+        self.copied_version = version;
         self
     }
 
@@ -451,6 +500,10 @@ impl System for Fake {
         Ok(is_free.then(|| Box::new(FakeLock(self.clone())) as Box<dyn Any>))
     }
 
+    fn is_users_desktop(&self) -> io::Result<bool> {
+        self.look(Call::IsUsersDesktop, |state| !state.is_other_user)
+    }
+
     fn program(&self, exe: &Path) -> io::Result<Program> {
         self.look(Call::Program, |state| {
             match state.machine.programs.get(exe) {
@@ -506,11 +559,16 @@ impl System for Fake {
             return Err(io::Error::from(io::ErrorKind::AlreadyExists).into());
         }
         let folder = target.parent().unwrap_or(target);
-        let what = format!("remove {} to {}", target.display(), aside.display());
-        self.exchange(Call::RemoveProgram, what, |machine| {
-            machine.programs.remove(target);
-            machine.files.insert(aside.to_path_buf());
-        })?;
+        let has_program = self.machine().programs.contains_key(target);
+        if has_program {
+            let what = format!("remove {} to {}", target.display(), aside.display());
+            self.exchange(Call::RemoveProgram, what, |machine| {
+                machine.programs.remove(target);
+                machine.files.insert(aside.to_path_buf());
+            })?;
+        } else {
+            self.trouble(Call::RemoveProgram, false)?;
+        }
 
         let update_files = format!("{ASSET_NAME}.update-");
         let is_ours = |file: &Path| {
@@ -524,7 +582,9 @@ impl System for Fake {
             files.retain(|file| !is_ours(file) || in_use.contains(file));
             !files.iter().any(|file| file.starts_with(folder))
         };
-        let folder = if !is_empty {
+        let folder = if !has_program {
+            FolderOutcome::Untouched
+        } else if !is_empty {
             FolderOutcome::NotEmpty
         } else if self.is_held(folder) {
             FolderOutcome::Empty
@@ -612,6 +672,39 @@ impl System for Fake {
     fn unregister(&self) -> io::Result<()> {
         self.change(Call::Unregister, "unregister", |machine| {
             machine.registration = None;
+            machine.other_values.clear();
+        })
+    }
+
+    fn save_registration(&self) -> io::Result<Option<Vec<RawValue>>> {
+        self.look(Call::SaveRegistration, |state| {
+            let Machine {
+                registration,
+                other_values,
+                ..
+            } = &state.machine;
+            let registration = registration.as_ref()?;
+            let size = registration.size_kb.to_string();
+            let location = registration.location.to_string_lossy();
+            let known = [&*registration.version, &location, &registration.date, &size];
+            let known = REGISTRATION.into_iter().zip(known);
+            let others = other_values.iter().map(|(name, text)| (&**name, &**text));
+            Some(known.chain(others).map(as_raw).collect())
+        })
+    }
+
+    fn restore_registration(&self, saved: Option<&[RawValue]>) -> io::Result<()> {
+        let mut values: BTreeMap<_, _> = saved.unwrap_or_default().iter().map(from_raw).collect();
+        let [version, location, date, size] =
+            REGISTRATION.map(|name| values.remove(name).unwrap_or_default());
+        self.change(Call::RestoreRegistration, "restore registration", |it| {
+            it.registration = saved.is_some().then(|| Registration {
+                version,
+                location: location.into(),
+                date,
+                size_kb: size.parse().unwrap_or_default(),
+            });
+            it.other_values = values;
         })
     }
 
@@ -626,6 +719,28 @@ impl System for Fake {
         };
         self.change(Call::SetStartupEntry, what, |machine| {
             machine.startup = entry.clone();
+        })
+    }
+
+    fn save_startup(&self) -> io::Result<SavedStartup> {
+        self.look(Call::SaveStartup, |state| {
+            let StartupEntry { command, approval } = &state.machine.startup;
+            SavedStartup {
+                command: command.as_deref().map(|text| as_raw(("command", text))),
+                approval: approval.as_ref().map(|bytes| RawValue {
+                    bytes: bytes.clone(),
+                    ..as_raw(("approval", ""))
+                }),
+            }
+        })
+    }
+
+    fn restore_startup(&self, saved: &SavedStartup) -> io::Result<()> {
+        self.change(Call::RestoreStartup, "restore startup", |machine| {
+            machine.startup = StartupEntry {
+                command: saved.command.as_ref().map(|value| from_raw(value).1),
+                approval: saved.approval.as_ref().map(|value| value.bytes.clone()),
+            };
         })
     }
 
@@ -659,10 +774,34 @@ impl System for Fake {
         self.change(Call::SweepAsides, "sweep temporary folders", |machine| {
             machine.files.retain(|file| {
                 let name = file.file_name().and_then(|name| name.to_str());
-                !name.is_some_and(super::layout::is_aside)
+                let folder = file.parent().unwrap_or(file);
+                let is_swept = self.folders.with_asides().contains(&folder);
+                !(is_swept && name.is_some_and(super::layout::is_aside))
             });
         })
     }
+}
+
+/// The parts of a [`Registration`] in the order of its fields. How they are
+/// written is a matter between the two methods that save and restore them.
+const REGISTRATION: [&str; 4] = [
+    "DisplayVersion",
+    "InstallLocation",
+    "InstallDate",
+    "EstimatedSize",
+];
+
+fn as_raw((name, text): (&str, &str)) -> RawValue {
+    RawValue {
+        name: name.into(),
+        kind: 1,
+        bytes: text.as_bytes().to_vec(),
+    }
+}
+
+fn from_raw(value: &RawValue) -> (String, String) {
+    let text = String::from_utf8_lossy(&value.bytes).into_owned();
+    (value.name.to_string_lossy(), text)
 }
 
 struct FakeLock(Fake);
@@ -680,7 +819,7 @@ struct FakePlaced {
 
 impl Placed for FakePlaced {
     fn swap(self: Box<Self>) -> Result<Box<dyn Swapped>> {
-        let version = self.fake.own_version.clone();
+        let version = self.fake.copied_version.clone();
         let what = format!("swap in {version}");
         let before = self.fake.exchange(Call::Swap, what, |machine| {
             machine.programs.insert(self.target.clone(), Some(version))
@@ -745,7 +884,7 @@ struct FakeRunning {
 
 impl Running for FakeRunning {
     fn exe(&self) -> Option<&Path> {
-        Some(&self.exe)
+        (!self.fake.state().hides_exes).then_some(&self.exe)
     }
 
     fn ask_to_quit(&self) -> io::Result<()> {

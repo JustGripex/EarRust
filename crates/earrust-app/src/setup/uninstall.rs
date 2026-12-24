@@ -8,11 +8,14 @@ use std::time::Duration;
 
 use earrust_update::{Error, FolderOutcome, Removed, Version};
 
-use super::layout::{installed_exe, is_inside, is_same_path};
+use super::check_user;
+use super::layout::{
+    aside_next_to, foreign_location, installed_exe, is_inside, is_next_to, is_same_path,
+};
 use super::outcome::{Left, Reason, UninstallOutcome};
 use super::progress::{Progress, Reporter, Step};
 use super::startup::StartupEntry;
-use super::system::{Program, System};
+use super::system::{Program, Running, System};
 
 /// How long the running program has for quitting, and in what pieces that is
 /// waited for.
@@ -28,30 +31,44 @@ pub struct UninstallOptions {
 /// The installed copy, as something to ask the user about.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Installation {
+    /// Where it is, or was: somebody can have deleted it, and only the rest is
+    /// left to be removed.
     pub exe: PathBuf,
-    /// `None` if the program is damaged.
+    /// `None` if the program is damaged or missing.
     pub version: Option<Version>,
 }
 
-/// The copy that [`uninstall`] would remove. `None` if there is none: Windows
-/// does not list EarRust, or there is no program where it says. An error if that
-/// cannot be found out, for example because the drive is missing. Reads the
-/// program: not for the UI thread.
+/// The copy that [`uninstall`] would remove. `None` if Windows does not list
+/// EarRust. An error if it cannot be found out what there is, for example because
+/// the drive is missing. Reads the program: not for the UI thread.
 pub fn find_installation(system: &dyn System) -> io::Result<Option<Installation>> {
-    let registration = system.registration()?;
-    let Some(exe) = registration.as_ref().and_then(installed_exe) else {
-        return Ok(None);
-    };
-    let version = match system.program(&exe)? {
-        Program::Missing => return Ok(None),
-        Program::Damaged => None,
-        Program::Version(version) => Some(version),
-    };
-    Ok(Some(Installation { exe, version }))
+    Ok(find(system)?.map(|(installation, _)| installation))
 }
 
-/// Removes the installed copy. Goes on after a step that fails, and never puts
-/// anything back.
+/// Also returns the folder in the entry if that is not one of ours.
+///
+/// Only a program in a folder that a setup can have created is the installed
+/// one, since that folder is deleted with it. An entry that names any other, or
+/// none because the setup was ended while writing it, still means that there was
+/// a setup, and then the program is in the usual place.
+fn find(system: &dyn System) -> io::Result<Option<(Installation, Option<PathBuf>)>> {
+    let Some(registration) = system.registration()? else {
+        return Ok(None);
+    };
+    let exe = installed_exe(&registration).unwrap_or_else(|| system.folders().exe());
+    let version = match system.program(&exe)? {
+        Program::Missing | Program::Damaged => None,
+        Program::Version(version) => Some(version),
+    };
+    let foreign = foreign_location(&registration).map(Path::to_path_buf);
+    Ok(Some((Installation { exe, version }, foreign)))
+}
+
+/// Removes the installed copy: first the program, and only if that works
+/// everything that belongs to it. Goes on after any later step that fails, and
+/// never puts anything back.
+///
+/// If the program is missing already, the rest is removed.
 ///
 /// Blocks for as long as it takes, up to about ten seconds with a program that
 /// does not quit. `progress` is called on this thread. Cannot be cancelled.
@@ -60,16 +77,20 @@ pub fn uninstall(
     options: UninstallOptions,
     progress: &mut dyn FnMut(Progress),
 ) -> UninstallOutcome {
+    let nothing_done = |reason| UninstallOutcome::Incomplete(vec![Left::Program(reason)]);
     let mut reporter = Reporter::new(progress);
+    if let Err(reason) = check_user(system) {
+        return nothing_done(reason);
+    }
     let _lock = match system.lock() {
         Ok(Some(lock)) => lock,
         Ok(None) => return UninstallOutcome::Busy,
-        Err(error) => return UninstallOutcome::Incomplete(vec![Left::Program(error.into())]),
+        Err(error) => return nothing_done(error.into()),
     };
-    let exe = match find_installation(system) {
-        Ok(Some(installation)) => installation.exe,
+    let (exe, foreign) = match find(system) {
+        Ok(Some((installation, foreign))) => (installation.exe, foreign),
         Ok(None) => return UninstallOutcome::NotInstalled,
-        Err(error) => return UninstallOutcome::Incomplete(vec![Left::Program(error.into())]),
+        Err(error) => return nothing_done(error.into()),
     };
     let mut left = Vec::new();
 
@@ -77,33 +98,36 @@ pub fn uninstall(
     if !close(system, &exe, &mut reporter) {
         left.push(Left::Running);
     }
-    reporter.at(Step::Startup, 0.4);
+    reporter.at(Step::RemoveProgram, 0.4);
+    match remove_program(system, &exe) {
+        Ok(removed) => left.extend(clean_up(system, &exe, removed)),
+        Err(error) => {
+            left.push(Left::Program(error.into()));
+            reporter.finished();
+            return UninstallOutcome::Incomplete(left);
+        }
+    }
+    reporter.at(Step::Startup, 0.8);
     if let Err(error) = remove_startup_entry(system, &exe) {
         left.push(Left::Startup(error.into()));
     }
-    reporter.at(Step::Shortcut, 0.45);
+    reporter.at(Step::Shortcut, 0.85);
     if let Err(error) = remove_shortcut(system, &exe) {
         left.push(Left::Shortcut(error.into()));
     }
     if options.delete_settings {
-        reporter.at(Step::DeleteSettings, 0.5);
+        reporter.at(Step::DeleteSettings, 0.9);
         if let Err(error) = delete_settings(system) {
             left.push(Left::Settings(error.into()));
         }
     }
-    reporter.at(Step::RemoveProgram, 0.55);
-    match remove_program(system, &exe) {
-        Ok(removed) => {
-            left.extend(clean_up(system, &exe, removed));
-            // Last of all: until then, uninstalling can be started from there
-            // once more.
-            reporter.at(Step::Unregister, 0.95);
-            if let Err(error) = system.unregister() {
-                left.push(Left::Registration(error.into()));
-            }
-        }
-        Err(error) => left.push(Left::Program(error.into())),
+    // Last of all: as long as it is listed, uninstalling once more goes on with
+    // what is left, should this process be ended before.
+    reporter.at(Step::Unregister, 0.95);
+    if let Err(error) = system.unregister() {
+        left.push(Left::Registration(error.into()));
     }
+    left.extend(foreign.map(Left::ForeignFolder));
     reporter.finished();
     if left.is_empty() {
         UninstallOutcome::Done
@@ -112,13 +136,20 @@ pub fn uninstall(
     }
 }
 
-/// Only the installed copy: a portable one is none of our business. `false` if
-/// it is still running or nobody knows.
+/// Only what runs from the folder of the installed copy: a portable one is none
+/// of our business. `false` if something is still running there or may be,
+/// because there is a copy that nobody can tell the place of. That one is not
+/// asked: it can be a portable one just as well.
 fn close(system: &dyn System, exe: &Path, reporter: &mut Reporter) -> bool {
     let Ok(mut copies) = system.running() else {
         return false;
     };
-    copies.retain(|copy| copy.exe().is_some_and(|it| is_same_path(it, exe)));
+    copies.retain(|copy| copy.exe().is_none_or(|it| is_next_to(it, exe)));
+    let is_unknown = |copy: &dyn Running| copy.exe().is_none();
+    let has_unknown = copies
+        .iter()
+        .any(|copy| is_unknown(&**copy) && !copy.wait(Duration::ZERO).unwrap_or(false));
+    copies.retain(|copy| !is_unknown(&**copy));
     for copy in &copies {
         // If this fails, it does not end either.
         let _ = copy.ask_to_quit();
@@ -135,7 +166,7 @@ fn close(system: &dyn System, exe: &Path, reporter: &mut Reporter) -> bool {
             reporter.at(Step::CloseApp, 0.05 + waited * 0.35);
         }
     }
-    true
+    !has_unknown
 }
 
 fn remove_startup_entry(system: &dyn System, exe: &Path) -> io::Result<()> {
@@ -164,12 +195,13 @@ fn delete_settings(system: &dyn System) -> io::Result<()> {
     result.and(system.remove_empty_folder(&folders.settings).map(drop))
 }
 
-/// `exe` is always the program that Windows lists, since any other file would be
-/// taken away just the same.
+/// `exe` is always the program that [`find`] has found, since any other file
+/// would be taken away just the same.
 fn remove_program(system: &dyn System, exe: &Path) -> Result<Removed, Error> {
     let folder = exe.parent().unwrap_or(exe);
     let mut result = Err(io::Error::from(io::ErrorKind::InvalidInput).into());
-    for aside in system.folders().asides() {
+    let asides = system.folders().asides().into_iter();
+    for aside in asides.chain(aside_next_to(exe)) {
         if is_inside(&aside, folder) {
             continue;
         }
@@ -184,14 +216,12 @@ fn remove_program(system: &dyn System, exe: &Path) -> Result<Removed, Error> {
                 let _ = system.delete_file(&aside);
                 break;
             }
+            // It is being updated. Another place does not help.
+            Err(Error::Busy) => break,
             // A program cannot be moved to another volume while it runs, nor to
-            // a folder that does not exist. Nothing has changed.
-            Err(Error::Io(error))
-                if matches!(
-                    error.kind(),
-                    io::ErrorKind::CrossesDevices | io::ErrorKind::NotFound
-                ) => {}
-            Err(_) => break,
+            // a folder that does not exist or belongs to somebody else. Nothing
+            // has changed.
+            Err(_) => {}
         }
     }
     result
@@ -208,11 +238,12 @@ fn clean_up(system: &dyn System, exe: &Path, removed: Removed) -> Option<Left> {
     }
     let folder = exe.parent()?;
     match removed.folder {
-        FolderOutcome::Untouched | FolderOutcome::Deleted => None,
-        FolderOutcome::NotEmpty | FolderOutcome::Empty => {
+        FolderOutcome::Deleted => None,
+        // Untouched is one without a program in it. It was made for one, though.
+        FolderOutcome::Untouched | FolderOutcome::NotEmpty | FolderOutcome::Empty => {
             match system.remove_empty_folder(folder) {
                 Ok(true) => None,
-                Err(_) if removed.folder == FolderOutcome::Empty => {
+                Err(_) if removed.folder != FolderOutcome::NotEmpty => {
                     Some(Left::EmptyFolder(folder.to_path_buf()))
                 }
                 _ => Some(Left::FolderWithFiles(folder.to_path_buf())),

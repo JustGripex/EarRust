@@ -1,15 +1,19 @@
 //! Start with Windows through the current user's `Run` registry key.
 
+use std::io;
+
 use anyhow::Result;
 use windows::Win32::Foundation::ERROR_FILE_NOT_FOUND;
 use windows::Win32::System::Registry::{
     HKEY, HKEY_CURRENT_USER, REG_SZ, RRF_RT_REG_BINARY, RRF_RT_REG_SZ, RegDeleteKeyValueW,
     RegGetValueW, RegSetKeyValueW,
 };
-use windows::core::{PCWSTR, w};
+use windows::core::{HSTRING, PCWSTR, w};
 
+use super::registry::Registry;
 use super::wide;
 use crate::autostart::Autostart;
+use crate::setup::{SavedStartup, StartupEntry};
 
 const RUN: PCWSTR = w!("Software\\Microsoft\\Windows\\CurrentVersion\\Run");
 /// Where Task Manager and the Settings app note that an entry is switched off.
@@ -104,6 +108,48 @@ impl Autostart for RunKey {
         }
         // The user just asked for it here, which overrules an older "off".
         self.delete(APPROVED)
+    }
+}
+
+/// The entry as it is, whichever program it starts. A setup uses this instead of
+/// [`RunKey`], which knows only the program that is running.
+pub fn entry(registry: &Registry) -> io::Result<StartupEntry> {
+    Ok(StartupEntry {
+        command: registry.text(RUN, VALUE)?,
+        approval: registry.bytes(APPROVED, VALUE)?,
+    })
+}
+
+/// The same as [`entry`], to be put back with [`restore`].
+pub fn save(registry: &Registry) -> io::Result<SavedStartup> {
+    let name = value_name();
+    Ok(SavedStartup {
+        command: registry.raw_value(RUN, &name)?,
+        approval: registry.raw_value(APPROVED, &name)?,
+    })
+}
+
+fn value_name() -> HSTRING {
+    // SAFETY: a literal, which is terminated.
+    HSTRING::from_wide(unsafe { VALUE.as_wide() })
+}
+
+/// Tries both parts and returns the first error.
+pub fn restore(registry: &Registry, saved: &SavedStartup) -> io::Result<()> {
+    let name = value_name();
+    let command = registry.restore_value(RUN, &name, saved.command.as_ref());
+    command.and(registry.restore_value(APPROVED, &name, saved.approval.as_ref()))
+}
+
+/// Makes the entry exactly this.
+pub fn set_entry(registry: &Registry, entry: &StartupEntry) -> io::Result<()> {
+    match &entry.command {
+        Some(command) => registry.set_text(RUN, VALUE, command)?,
+        None => registry.delete_value(RUN, VALUE)?,
+    }
+    match &entry.approval {
+        Some(approval) => registry.set_bytes(APPROVED, VALUE, approval),
+        None => registry.delete_value(APPROVED, VALUE),
     }
 }
 

@@ -24,6 +24,9 @@ const SETTINGS_FILES: [&str; 4] = [
 /// The command line switch that Windows starts the installed program with.
 const UNINSTALL: &str = "--uninstall";
 const QUIET: &str = "--quiet";
+/// Followed by a folder: everything is done in there instead, see
+/// [`Windows::sandbox`](super::Windows::sandbox).
+const SANDBOX: &str = "--sandbox";
 
 /// The folders of the current user, as Windows names them.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -36,8 +39,7 @@ pub struct Folders {
     pub settings: PathBuf,
     /// For temporary files.
     pub temp: PathBuf,
-    /// `Temp` in the local app data. Usually the same, but always on the volume
-    /// that the program is on.
+    /// `Temp` in the local app data. Usually the same.
     pub local_temp: PathBuf,
 }
 
@@ -56,19 +58,33 @@ impl Folders {
     }
 
     /// Where a program that is uninstalling itself moves to, in order of
-    /// preference. It cannot delete itself while it runs.
+    /// preference. It cannot delete itself while it runs. All of this can be on
+    /// another volume than the program, see [`aside_next_to`].
     pub fn asides(&self) -> [PathBuf; 2] {
         let name = aside_name(std::process::id());
         [self.temp.join(&name), self.local_temp.join(&name)]
     }
+
+    /// The folders in which such programs can be left.
+    pub fn with_asides(&self) -> [&Path; 3] {
+        [&self.temp, &self.local_temp, &self.programs]
+    }
+}
+
+/// The last resort for a program that is uninstalling itself: next to its
+/// folder, which is always on the same volume. `None` if that is a drive.
+pub fn aside_next_to(exe: &Path) -> Option<PathBuf> {
+    let around = exe.parent()?.parent()?;
+    Some(around.join(aside_name(std::process::id())))
 }
 
 fn aside_name(process: u32) -> String {
     format!("EarRust-uninstall-{process}.exe")
 }
 
-/// Whether a file in the temporary folder is a program that has uninstalled
-/// itself. By its exact name, since that folder belongs to everybody.
+/// Whether a file in one of [these folders](Folders::with_asides) is a program
+/// that has uninstalled itself. By its exact name, since they belong to
+/// everybody.
 pub fn is_aside(name: &str) -> bool {
     let process = name
         .strip_prefix("EarRust-uninstall-")
@@ -103,6 +119,14 @@ pub enum Value {
 impl Registration {
     /// Everything that is in the registry key.
     pub fn values(&self) -> Vec<(&'static str, Value)> {
+        self.values_in(None)
+    }
+
+    /// The same for a copy that was installed in a sandbox, which its
+    /// uninstallation has to find again.
+    pub fn values_in(&self, sandbox: Option<&Path>) -> Vec<(&'static str, Value)> {
+        let sandbox = sandbox.map(|folder| format!(" {SANDBOX} {}", quoted(folder)));
+        let sandbox = sandbox.unwrap_or_default();
         let text = |text: &str| Value::Text(text.to_owned());
         let exe = self.location.join(ASSET_NAME);
         let exe = exe.display();
@@ -119,11 +143,11 @@ impl Registration {
             ),
             (
                 "UninstallString",
-                Value::Text(format!("\"{exe}\" {UNINSTALL}")),
+                Value::Text(format!("\"{exe}\" {UNINSTALL}{sandbox}")),
             ),
             (
                 "QuietUninstallString",
-                Value::Text(format!("\"{exe}\" {UNINSTALL} {QUIET}")),
+                Value::Text(format!("\"{exe}\" {UNINSTALL} {QUIET}{sandbox}")),
             ),
             ("InstallDate", text(&self.date)),
             ("URLInfoAbout", text(&project)),
@@ -137,11 +161,57 @@ impl Registration {
 }
 
 /// The program that an entry belongs to, whether it is there or not. `None` if
-/// the entry does not say.
+/// the entry does not say, or names a [folder that is not
+/// ours](foreign_location).
 pub fn installed_exe(registration: &Registration) -> Option<PathBuf> {
     // A relative path would depend on where this process happens to be.
     let location = &registration.location;
-    location.is_absolute().then(|| location.join(ASSET_NAME))
+    (location.is_absolute() && has_our_name(location)).then(|| location.join(ASSET_NAME))
+}
+
+/// The folder in an entry, if it cannot be one that a setup has created. Anybody
+/// can write anything there, and what an uninstallation takes away with a folder
+/// like the desktop is not ours.
+pub fn foreign_location(registration: &Registration) -> Option<&Path> {
+    let location = &*registration.location;
+    (location.is_absolute() && !has_our_name(location)).then_some(location)
+}
+
+fn has_our_name(folder: &Path) -> bool {
+    let name = folder.file_name().and_then(|name| name.to_str());
+    name.is_some_and(|name| name.eq_ignore_ascii_case(FOLDER))
+}
+
+/// Whether a program is directly in the folder of `exe`. That is how a running
+/// copy is recognized as the installed one: in the middle of an update its file
+/// has another name.
+pub fn is_next_to(program: &Path, exe: &Path) -> bool {
+    match (program.parent(), exe.parent()) {
+        (Some(folder), Some(other)) => is_same_path(folder, other),
+        _ => false,
+    }
+}
+
+/// What to start for a program that ran from `path`. A copy that has replaced
+/// itself goes on running from its backup, which is an old version by now.
+pub fn without_update_suffix(path: &Path) -> PathBuf {
+    let is_backup = path
+        .extension()
+        .and_then(|extension| extension.to_str())
+        .is_some_and(|extension| extension.to_ascii_lowercase().starts_with("update-old"));
+    if is_backup {
+        path.with_extension("")
+    } else {
+        path.to_path_buf()
+    }
+}
+
+/// A path as an argument on a command line. No path has quotes in it, but one
+/// that ends in a backslash would hide the quote after it.
+pub fn quoted(path: &Path) -> String {
+    let text = path.display().to_string();
+    let backslashes = text.len() - text.trim_end_matches('\\').len();
+    format!("\"{text}{}\"", "\\".repeat(backslashes))
 }
 
 /// Rounded up, as Windows shows it.
@@ -208,6 +278,32 @@ mod tests {
     }
 
     #[test]
+    fn a_sandbox_is_found_again() {
+        let registration = Registration {
+            location: r"C:\Try it\Programs\EarRust".into(),
+            ..Registration::default()
+        };
+        let sandbox = Path::new(r"C:\Try it");
+        let changed: Vec<_> = registration
+            .values_in(Some(sandbox))
+            .into_iter()
+            .filter(|value| !registration.values().contains(value))
+            .collect();
+        let command = |rest: &str| {
+            let exe = r#""C:\Try it\Programs\EarRust\earrust.exe""#;
+            Value::Text(format!(r#"{exe} {rest} --sandbox "C:\Try it""#))
+        };
+        assert_eq!(
+            changed,
+            [
+                ("UninstallString", command("--uninstall")),
+                ("QuietUninstallString", command("--uninstall --quiet")),
+            ]
+        );
+        assert_eq!(quoted(Path::new("C:\\")), r#""C:\\""#);
+    }
+
+    #[test]
     fn only_a_complete_location_leads_to_a_program() {
         let exe = |location: &str| {
             installed_exe(&Registration {
@@ -215,9 +311,49 @@ mod tests {
                 ..Registration::default()
             })
         };
-        assert_eq!(exe(r"C:\Apps\"), Some(r"C:\Apps\earrust.exe".into()));
+        for location in [r"C:\Apps\EarRust", r"C:\Apps\earrust\", r"D:\EarRust"] {
+            let expected = Path::new(location).join("earrust.exe");
+            assert_eq!(exe(location), Some(expected), "{location}");
+        }
         for location in ["", ".", "EarRust", r"\EarRust", "C:EarRust"] {
             assert_eq!(exe(location), None, "{location}");
+        }
+    }
+
+    #[test]
+    fn only_a_folder_with_our_name_is_ours() {
+        let is_foreign = |location: &str| {
+            let registration = Registration {
+                location: location.into(),
+                ..Registration::default()
+            };
+            let is_foreign = foreign_location(&registration).is_some();
+            assert!(!is_foreign || installed_exe(&registration).is_none());
+            is_foreign
+        };
+        for location in [
+            r"C:\",
+            r"C:\Users\Test\Desktop",
+            r"C:\EarRust\Other",
+            r"C:\EarRust\..",
+            r"C:\Apps\EarRust 2",
+        ] {
+            assert!(is_foreign(location), "{location}");
+        }
+        // The last ones name no folder at all.
+        for location in [r"C:\Apps\EARRUST", "", "EarRust", "Desktop"] {
+            assert!(!is_foreign(location), "{location}");
+        }
+    }
+
+    #[test]
+    fn a_backup_is_not_what_is_started() {
+        for (ran, started) in [
+            (r"C:\a\earrust.exe", r"C:\a\earrust.exe"),
+            (r"C:\a\earrust.exe.update-old", r"C:\a\earrust.exe"),
+            (r"C:\a\EarRust (1).exe.update-old9", r"C:\a\EarRust (1).exe"),
+        ] {
+            assert_eq!(without_update_suffix(Path::new(ran)), Path::new(started));
         }
     }
 

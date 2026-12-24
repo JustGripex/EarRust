@@ -8,13 +8,14 @@ use std::time::Duration;
 use earrust_update::{Removed, Result, Version};
 
 use super::layout::{Folders, Registration};
-use super::startup::StartupEntry;
+use super::startup::{SavedStartup, StartupEntry};
+use crate::platform::registry::RawValue;
 
 /// What there is at the path of a program.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Program {
     Missing,
-    /// Something without a version that makes sense, or that cannot be read.
+    /// Something without a version that makes sense. It was read completely.
     Damaged,
     Version(Version),
 }
@@ -39,11 +40,17 @@ pub trait System: Send + Sync {
     /// one already.
     fn lock(&self) -> io::Result<Option<Box<dyn Any>>>;
 
+    /// Whether the user whose folders and registry these are is the one whose
+    /// desktop this process sees. Not so if somebody else's password was entered
+    /// for it. Also `true` if there is no desktop.
+    fn is_users_desktop(&self) -> io::Result<bool>;
+
     // The program.
 
     /// What is at `exe`. The program is read but not run. An error means that
-    /// nobody can tell, for example because the drive is not there; that is
-    /// not the same as [`Program::Missing`].
+    /// nobody can tell, for example because it is in use or because the drive is
+    /// not there ([`NotFound`](io::ErrorKind::NotFound)); that is not the same
+    /// as [`Program::Missing`].
     fn program(&self, exe: &Path) -> io::Result<Program>;
 
     /// In bytes.
@@ -57,9 +64,9 @@ pub trait System: Send + Sync {
     /// Takes the installed program away and moves it to `aside`, a path outside
     /// its folder, see [`earrust_update::remove`]. Then deletes the folder if
     /// it is empty (`FolderRule::DeleteIfEmpty`), which is why `target` is only
-    /// ever the program that is [registered](Self::registration). This process
+    /// ever in a [folder of ours](super::layout::installed_exe). This process
     /// must not have that folder as its working directory; seeing to that is
-    /// part of it.
+    /// part of it. That there is no program any more is a success.
     fn remove_program(&self, target: &Path, aside: &Path) -> Result<Removed>;
 
     // Running copies.
@@ -101,12 +108,24 @@ pub trait System: Send + Sync {
 
     fn unregister(&self) -> io::Result<()>;
 
+    /// The entry with everything in it, ours or not, to be put back with
+    /// [`Self::restore_registration`]. `None` if there is none.
+    fn save_registration(&self) -> io::Result<Option<Vec<RawValue>>>;
+
+    /// Makes the entry exactly what it was.
+    fn restore_registration(&self, saved: Option<&[RawValue]>) -> io::Result<()>;
+
     // "Start with Windows".
 
     fn startup_entry(&self) -> io::Result<StartupEntry>;
 
     /// Makes both parts exactly what they are in `entry`.
     fn set_startup_entry(&self, entry: &StartupEntry) -> io::Result<()>;
+
+    /// The same two values, to be put back with [`Self::restore_startup`].
+    fn save_startup(&self) -> io::Result<SavedStartup>;
+
+    fn restore_startup(&self, saved: &SavedStartup) -> io::Result<()>;
 
     // Files.
 
@@ -115,8 +134,9 @@ pub trait System: Send + Sync {
     /// Leaves a folder alone that has something in it, and says `false`.
     fn remove_empty_folder(&self, path: &Path) -> io::Result<bool>;
 
-    /// Deletes programs from the temporary folders that have uninstalled
-    /// themselves: [`is_aside`](super::layout::is_aside) and nothing else.
+    /// Deletes programs that have uninstalled themselves from [where they
+    /// go](Folders::with_asides): [`is_aside`](super::layout::is_aside) and
+    /// nothing else.
     fn sweep_asides(&self) -> io::Result<()>;
 }
 
@@ -145,6 +165,7 @@ pub trait Running {
     /// Asks it to quit, the way its own menu does. Never ends it by force.
     fn ask_to_quit(&self) -> io::Result<()>;
 
-    /// Waits for its end, but no longer than `time`. Whether it has ended.
+    /// Waits for its end, but no longer than `time`. Whether it has ended, or at
+    /// least its window is gone if this user may not know more.
     fn wait(&self, time: Duration) -> io::Result<bool>;
 }

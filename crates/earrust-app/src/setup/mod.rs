@@ -13,7 +13,7 @@
 //! What the installed program consists of, and what must not change about it,
 //! is in [`layout`].
 
-// The command line, the windows and the real `System` follow.
+// The command line and the windows follow.
 #![allow(dead_code, unused_imports)]
 
 mod fake;
@@ -25,10 +25,12 @@ mod startup;
 mod system;
 pub mod ui;
 mod uninstall;
+mod windows;
 
 use std::io;
 use std::path::Path;
 
+pub use self::windows::Windows;
 pub use earrust_update::Cancel;
 pub use fake::{Call, Fake, Machine, Trouble, When};
 pub use install::{
@@ -37,9 +39,20 @@ pub use install::{
 pub use layout::{Folders, Registration, Value};
 pub use outcome::{Failure, Left, Reason, Recovery, UninstallOutcome, exit_code};
 pub use progress::{Progress, Step};
-pub use startup::StartupEntry;
+pub use startup::{SavedStartup, StartupEntry};
 pub use system::{Placed, Program, Running, Swapped, System};
 pub use uninstall::{Installation, UninstallOptions, find_installation, uninstall};
+
+/// Whether installing and uninstalling is possible at all for whoever is signed
+/// in. Otherwise [`Reason::OtherUser`], which both would answer as well; asking
+/// first saves the user from a choice that leads nowhere.
+pub fn check_user(system: &dyn System) -> Result<(), Reason> {
+    if system.is_users_desktop()? {
+        Ok(())
+    } else {
+        Err(Reason::OtherUser)
+    }
+}
 
 /// "Open EarRust": starts the program at `exe`, without arguments. For an exe
 /// from [`Situation::exe`] or [`Installed::exe`].

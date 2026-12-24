@@ -7,6 +7,7 @@
 use std::path::{Path, PathBuf};
 
 use super::layout::is_same_path;
+use crate::platform::registry::RawValue;
 
 /// The value `EarRust` in the two registry keys that decide what starts with
 /// Windows. The default is that it is in neither.
@@ -16,6 +17,13 @@ pub struct StartupEntry {
     pub command: Option<String>,
     /// What Task Manager has noted about it, in `StartupApproved\Run`.
     pub approval: Option<Vec<u8>>,
+}
+
+/// The same two values exactly as they are, whatever that means.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct SavedStartup {
+    pub command: Option<RawValue>,
+    pub approval: Option<RawValue>,
 }
 
 impl StartupEntry {

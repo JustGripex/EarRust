@@ -40,6 +40,8 @@ fn everything_in_its_order() {
         [
             format!("ask {exe} to quit"),
             format!("{exe} quits"),
+            format!("remove {exe} to {}", aside.display()),
+            format!("delete {}", aside.display()),
             "do not start with Windows".to_owned(),
             "delete shortcut".to_owned(),
             delete("settings.ini"),
@@ -47,8 +49,6 @@ fn everything_in_its_order() {
             delete("settings.ini.last-check"),
             delete("settings.ini.last-check.tmp"),
             format!("remove folder {}", settings.display()),
-            format!("remove {exe} to {}", aside.display()),
-            format!("delete {}", aside.display()),
             "unregister".to_owned(),
         ]
     );
@@ -88,16 +88,6 @@ fn only_known_files_are_deleted() {
 
 #[test]
 fn without_an_installed_copy_nothing_is_touched() {
-    let relative = |machine: &mut Machine, _: &Folders| {
-        if let Some(registration) = &mut machine.registration {
-            registration.location = "EarRust".into();
-        }
-    };
-    let elsewhere = |machine: &mut Machine, _: &Folders| {
-        if let Some(registration) = &mut machine.registration {
-            registration.location = r"C:\Elsewhere".into();
-        }
-    };
     for fake in [
         // A portable copy that was started with `--uninstall`.
         Fake::new()
@@ -105,9 +95,6 @@ fn without_an_installed_copy_nothing_is_touched() {
             .starting_with_windows(StartupEntry::starting(Fake::portable())),
         // In the right place, but not listed.
         installed().with(|machine, _| machine.registration = None),
-        installed().with(|machine, _| machine.programs.clear()),
-        installed().with(relative),
-        installed().with(elsewhere),
     ] {
         let before = fake.machine();
         assert_eq!(find_installation(&fake).expect("readable"), None);
@@ -120,15 +107,115 @@ fn without_an_installed_copy_nothing_is_touched() {
     }
 }
 
+/// The same with another folder in the entry.
+fn listed_in(fake: Fake, location: &str) -> Fake {
+    fake.with(|machine, _| {
+        if let Some(registration) = &mut machine.registration {
+            registration.location = location.into();
+        }
+    })
+}
+
 #[test]
-fn the_listed_copy_goes_wherever_it_is() {
-    let exe = Path::new(r"C:\Apps\Mixer\earrust.exe");
+fn a_folder_that_no_setup_creates_is_never_touched() {
+    let desktop = r"C:\Users\Test\Desktop";
+    let exe = Path::new(r"C:\Users\Test\Desktop\earrust.exe");
+    let left = || Left::ForeignFolder(desktop.into());
+    let gone = [exe.to_path_buf()];
+
+    // The user's own copy is there, with a shortcut and all.
+    let start = || {
+        listed_in(installed(), desktop)
+            .running_from(exe)
+            .starting_with_windows(StartupEntry::starting(exe))
+            .with(|machine, _| machine.shortcut = Some(exe.into()))
+    };
+    for has_usual in [true, false] {
+        let fake = start().with(|machine, folders| {
+            if !has_usual {
+                machine.programs.remove(&folders.exe());
+                machine.running.retain(|running| running == exe);
+            }
+        });
+        let before = fake.machine();
+        let found = find_installation(&fake).expect("readable").expect("listed");
+        assert_eq!(found.exe, fake.exe(), "never the one on the desktop");
+        assert_eq!(found.version.is_some(), has_usual);
+
+        let outcome = run(&fake, KEEP);
+        assert_eq!(outcome, UninstallOutcome::Incomplete(vec![left()]));
+        assert_eq!(outcome.exit_code(), exit_code::DONE);
+        assert!(outcome.is_gone());
+        let after = fake.machine();
+        assert_eq!(after.registration, None);
+        assert!(after.programs.into_keys().eq(gone.clone()));
+        assert_eq!(after.running, gone);
+        assert_eq!(after.shortcut, before.shortcut);
+        assert_eq!(after.startup, before.startup);
+        assert_eq!(after.files, before.files);
+        assert!(!fake.log().iter().any(|entry| entry.contains(desktop)));
+    }
+}
+
+#[test]
+fn an_unfinished_entry_leads_to_the_usual_place() {
+    // The setup was ended while writing it.
+    for location in ["", "EarRust"] {
+        let fake = listed_in(installed(), location);
+        assert_eq!(run(&fake, KEEP), UninstallOutcome::Done);
+        let machine = fake.machine();
+        assert!(machine.programs.is_empty());
+        assert_eq!(machine.registration, None);
+        assert_eq!(machine.shortcut, None);
+        assert_eq!(machine.startup, StartupEntry::default());
+    }
+}
+
+#[test]
+fn without_the_program_the_rest_goes() {
+    let without = || {
+        installed().with(|machine, _| {
+            machine.programs.clear();
+            machine.running.clear();
+        })
+    };
+    let fake = without();
+    let found = find_installation(&fake).expect("readable").expect("listed");
+    assert_eq!((found.exe, found.version), (fake.exe(), None));
+    let outcome = run(&fake, DELETE);
+    assert_eq!(outcome, UninstallOutcome::Done);
+    assert_eq!(fake.machine(), Fake::new().machine(), "nothing is left");
+
+    // And what is not about that program stays.
+    let portable = Fake::portable();
+    let fake = without()
+        .starting_with_windows(StartupEntry::starting(portable))
+        .with(|machine, _| machine.shortcut = Some(portable.into()));
+    assert_eq!(run(&fake, KEEP), UninstallOutcome::Done);
+    let machine = fake.machine();
+    assert_eq!(machine.shortcut.as_deref(), Some(portable));
+    assert!(machine.startup.is_for(portable));
+    assert_eq!(machine.registration, None);
+}
+
+#[test]
+fn an_entry_that_stays_is_a_failure_every_time() {
+    let fake = installed().failing(Call::Unregister, When::Always, Trouble::Os(5));
+    let left = UninstallOutcome::Incomplete(vec![Left::Registration(Reason::NotWritable)]);
+    for _ in 0..2 {
+        let outcome = run(&fake, KEEP);
+        assert_eq!(outcome, left);
+        assert_eq!(outcome.exit_code(), exit_code::FAILED);
+    }
+}
+
+#[test]
+fn a_copy_in_another_folder_of_ours_is_the_listed_one() {
+    let exe = Path::new(r"C:\Apps\earrust\earrust.exe");
     let fake = Fake::new().installed("0.1.0").with(|machine, _| {
         machine.programs.insert(exe.into(), None);
-        if let Some(registration) = &mut machine.registration {
-            registration.location = r"C:\Apps\Mixer\".into();
-        }
     });
+    let fake = listed_in(fake, r"C:\Apps\earrust\");
     assert_eq!(
         find_installation(&fake).expect("readable"),
         Some(Installation {
@@ -163,7 +250,7 @@ fn what_belongs_to_a_portable_copy_stays() {
 }
 
 #[test]
-fn a_step_that_fails_does_not_stop_the_others() {
+fn a_later_step_that_fails_does_not_stop_the_others() {
     const DENIED: Reason = Reason::NotWritable;
     for (call, expected) in [
         (Call::Running, Left::Running),
@@ -175,7 +262,6 @@ fn a_step_that_fails_does_not_stop_the_others() {
         (Call::RestoreShortcut, Left::Shortcut(DENIED)),
         (Call::DeleteFile, Left::Settings(DENIED)),
         (Call::RemoveEmptyFolder, Left::Settings(DENIED)),
-        (Call::RemoveProgram, Left::Program(DENIED)),
         (Call::Unregister, Left::Registration(DENIED)),
     ] {
         let fake = installed().failing(call, When::Always, Trouble::Os(5));
@@ -203,19 +289,69 @@ fn a_step_that_fails_does_not_stop_the_others() {
             !is(&[Left::Shortcut(DENIED)]),
             "{call:?}"
         );
-        // As long as the program is there, uninstalling can be repeated.
-        let is_gone = !is(&[Left::Program(DENIED)]);
-        assert_eq!(machine.programs.is_empty(), is_gone, "{call:?}");
-        assert_eq!(outcome.is_gone(), is_gone, "{call:?}");
+        assert!(machine.programs.is_empty() && outcome.is_gone());
         assert_eq!(
             machine.registration.is_none(),
-            is_gone && call != Call::Unregister,
+            call != Call::Unregister,
             "{call:?}"
         );
         let last = fake.log().pop();
         let ends_with_the_list = last.as_deref() == Some("unregister");
         assert_eq!(ends_with_the_list, machine.registration.is_none());
     }
+}
+
+#[test]
+fn a_program_that_cannot_be_removed_keeps_everything() {
+    for (trouble, reason) in [
+        (Trouble::Os(5), Reason::NotWritable),
+        (Trouble::NotWritable, Reason::NotWritable),
+        (Trouble::Busy, Reason::Busy),
+    ] {
+        let fake = installed().failing(Call::RemoveProgram, When::Always, trouble);
+        let mut before = fake.machine();
+        // It was asked to, and that is what the user wanted.
+        before.running.clear();
+        let outcome = run(&fake, DELETE);
+        let left = vec![Left::Program(reason)];
+        assert_eq!(outcome, UninstallOutcome::Incomplete(left));
+        assert_ne!(outcome.exit_code(), exit_code::DONE);
+        assert!(!outcome.is_gone());
+        assert_eq!(fake.machine(), before);
+        assert!(fake.is_at_rest());
+    }
+}
+
+#[test]
+fn a_copy_that_says_nothing_about_itself_may_be_running() {
+    let fake = installed().hiding_exes();
+    let running = fake.machine().running;
+    let left = vec![Left::Running];
+    assert_eq!(run(&fake, KEEP), UninstallOutcome::Incomplete(left));
+    assert_eq!(fake.machine().running, running, "never asked to quit");
+}
+
+#[test]
+fn an_old_version_that_still_runs_quits_too() {
+    let old = Fake::new().exe().with_extension("exe.update-old");
+    let fake = Fake::new().installed("0.1.0").running_from(&old);
+    let fake = fake.with(|machine, _| {
+        machine.programs.remove(&old);
+    });
+    assert_eq!(run(&fake, KEEP), UninstallOutcome::Done);
+    assert!(fake.machine().running.is_empty());
+}
+
+#[test]
+fn nobody_uninstalls_with_the_account_of_somebody_else() {
+    let fake = installed().for_another_user();
+    let before = fake.machine();
+    let outcome = run(&fake, DELETE);
+    let left = vec![Left::Program(Reason::OtherUser)];
+    assert_eq!(outcome, UninstallOutcome::Incomplete(left));
+    assert_eq!(outcome.exit_code(), exit_code::FAILED);
+    assert_eq!(fake.machine(), before);
+    assert!(fake.log().is_empty());
 }
 
 #[test]
@@ -261,18 +397,34 @@ fn a_program_on_another_volume_moves_within_its_own() {
 }
 
 #[test]
+fn a_program_alone_on_its_volume_moves_next_to_its_folder() {
+    let start = || {
+        Fake::new()
+            .with_programs_on_another_volume()
+            .installed("0.1.0")
+    };
+    let fake = start();
+    assert_eq!(run(&fake, KEEP), UninstallOutcome::Done);
+    let aside = aside_next_to(&fake.exe()).expect("not a drive");
+    assert_eq!(aside.parent(), Some(&*fake.folders().programs));
+    let moved = format!("remove {} to {}", fake.exe().display(), aside.display());
+    assert!(fake.log().contains(&moved));
+
+    // The next setup looks for it there.
+    let fake = start().with(|machine, _| {
+        machine.files.insert(aside.clone());
+    });
+    fake.sweep_asides().expect("swept");
+    assert!(!fake.machine().files.contains(&aside));
+}
+
+#[test]
 fn a_program_is_not_moved_within_its_own_folder() {
     // Somebody has pointed the temporary folder there.
-    let fake = installed().with(|machine, folders| {
-        let exe = folders.temp.join("earrust.exe");
-        machine.programs.insert(exe, None);
-        if let Some(registration) = &mut machine.registration {
-            registration.location = folders.temp.clone();
-        }
-    });
-    let outcome = run(&fake, KEEP);
-    assert!(!outcome.is_gone());
-    assert!(!fake.log().iter().any(|entry| entry.starts_with("remove")));
+    let fake = installed().with_temp_next_to_the_program();
+    assert_eq!(run(&fake, KEEP), UninstallOutcome::Done);
+    let aside = &fake.folders().asides()[0].display().to_string();
+    assert!(!fake.log().iter().any(|entry| entry.ends_with(aside)));
 }
 
 #[test]
@@ -341,10 +493,10 @@ fn progress_only_goes_forward_and_ends_complete() {
         [
             Step::Prepare,
             Step::CloseApp,
+            Step::RemoveProgram,
             Step::Startup,
             Step::Shortcut,
             Step::DeleteSettings,
-            Step::RemoveProgram,
             Step::Unregister,
         ]
     );

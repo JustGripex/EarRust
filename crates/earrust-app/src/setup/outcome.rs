@@ -40,6 +40,11 @@ pub enum Reason {
     /// This user may not change something there.
     NotWritable,
     DiskFull,
+    /// The setup runs with the account of somebody else than the one who is
+    /// signed in, which happens when an administrator enters their password. It
+    /// would set the program up for that account. Nothing was touched; starting
+    /// it without "Run as administrator" helps.
+    OtherUser,
     /// Anything else. The message is for logs: Windows words it in its own
     /// language.
     Other {
@@ -156,9 +161,11 @@ impl Reason {
             Self::Cancelled => exit_code::CANCELLED,
             Self::Busy => exit_code::BUSY,
             Self::NewerInstalled(_) => exit_code::NEWER_INSTALLED,
-            Self::StillRunning | Self::NotWritable | Self::DiskFull | Self::Other { .. } => {
-                exit_code::FAILED
-            }
+            Self::StillRunning
+            | Self::NotWritable
+            | Self::DiskFull
+            | Self::OtherUser
+            | Self::Other { .. } => exit_code::FAILED,
         }
     }
 }
@@ -167,12 +174,12 @@ impl Reason {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum UninstallOutcome {
     Done,
-    /// Everything was tried, but some of it is still there; never empty. If
-    /// [`Left::Program`] is among it, EarRust is still installed and
+    /// Some of it is still there; never empty. If [`Left::Program`] is among
+    /// it, EarRust is still installed with everything that belongs to it, and
     /// uninstalling can be repeated. Otherwise it is gone apart from that.
     Incomplete(Vec<Left>),
-    /// There is no installed copy. Nothing was touched; a portable copy is not
-    /// an installed one.
+    /// Windows does not list EarRust. Nothing was touched; a portable copy is
+    /// not an installed one.
     NotInstalled,
     /// Another setup is running. Nothing was touched.
     Busy,
@@ -181,11 +188,12 @@ pub enum UninstallOutcome {
 /// Something that an uninstallation could not remove.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Left {
-    /// The program itself. Its entry in Windows is kept as well, so that
-    /// uninstalling can be started from there again.
+    /// The program itself. Then nothing else was removed either: it still has
+    /// its shortcut, its settings and its entry in Windows, from where
+    /// uninstalling can be started again. It was asked to quit, though.
     Program(Reason),
     /// It is still running, although its file is gone, until the user quits it
-    /// or signs out.
+    /// or signs out. Or it may be: a copy runs that says nothing about itself.
     Running,
     /// "Start with Windows".
     Startup(Reason),
@@ -203,6 +211,11 @@ pub enum Left {
     EmptyFolder(PathBuf),
     /// Only the entry in the Windows list of installed programs.
     Registration(Reason),
+    /// The folder that the entry in Windows named. No setup creates one like
+    /// this, so nothing in it was touched, and a shortcut to a program in it is
+    /// still there. Only the entry is gone, and the program in the usual place
+    /// if there was one.
+    ForeignFolder(PathBuf),
 }
 
 impl UninstallOutcome {
@@ -277,6 +290,7 @@ mod tests {
             (Reason::StillRunning, 1),
             (Reason::NotWritable, 1),
             (Reason::DiskFull, 1),
+            (Reason::OtherUser, 1),
             (os(1392), 1),
         ] {
             let failure = Failure {
@@ -298,6 +312,7 @@ mod tests {
             (incomplete(&[Left::Running]), 0, true),
             (incomplete(&[Left::Shortcut(Reason::NotWritable)]), 0, true),
             (incomplete(&[Left::Registration(os(1392))]), 1, true),
+            (incomplete(&[Left::ForeignFolder("C:\\".into())]), 0, true),
             (
                 incomplete(&[Left::Running, Left::Program(Reason::NotWritable)]),
                 1,
