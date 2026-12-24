@@ -2,10 +2,11 @@
 //!
 //! [`run`] is all that anybody else needs. Behind it, [`state`] decides what
 //! happens, [`face`] what is said, `view` draws it, and `window` connects them
-//! with the engine and with Windows.
+//! with the engine and with Windows. `session` is about the end of that.
 
 mod face;
 pub mod preview;
+mod session;
 pub(super) mod state;
 mod view;
 pub(super) mod window;
@@ -52,8 +53,10 @@ impl Look {
 
 /// Shows the window and returns once it has closed and nothing is going on any
 /// more: one of [`exit_code`](super::exit_code), which `std::process::exit`
-/// passes on in full. Runs an event loop of its own, so it is for the main
-/// thread of a process that has none. `system` is only used on other threads.
+/// passes on in full. If the session ends meanwhile, it does not return, and
+/// ends the process itself with that code. Runs an event loop of its own, so it
+/// is for the main thread of a process that has none. `system` is only used on
+/// other threads.
 pub fn run(system: Arc<dyn System>, mode: Mode, look: Look) -> i32 {
     window::run(
         system,

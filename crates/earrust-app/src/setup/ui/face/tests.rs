@@ -183,6 +183,18 @@ fn a_program_that_had_to_quit_for_nothing_is_not_unchanged() {
 }
 
 #[test]
+fn windows_is_told_what_it_waits_for() {
+    let mut shown = Shown::new(Mode::Install, "fresh");
+    assert_eq!(block_reason(&shown.machine, english()), None);
+    shown = shown.press(Action::Install);
+    let reason = block_reason(&shown.machine, english());
+    assert_eq!(reason, Some("Installing EarRust…"));
+    shown = Shown::new(Mode::Uninstall, "same").press(Action::Uninstall);
+    let reason = block_reason(&shown.machine, english());
+    assert_eq!(reason, Some("Removing EarRust…"));
+}
+
+#[test]
 fn every_reason_has_a_text() {
     let other = |code| Reason::Other {
         code,

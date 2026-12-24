@@ -160,6 +160,15 @@ pub fn window_title(mode: Mode, strings: &'static Strings) -> &'static str {
     }
 }
 
+/// What Windows says about this window if the session is about to end. `None` if
+/// nothing speaks against that.
+pub fn block_reason(machine: &Machine, strings: &'static Strings) -> Option<&'static str> {
+    machine.is_changing().then_some(match machine.mode() {
+        Mode::Install => strings.setup_working,
+        Mode::Uninstall => strings.uninstall_working,
+    })
+}
+
 impl Face {
     pub fn of(machine: &Machine, strings: &'static Strings, now: Instant) -> Self {
         let button = |action, label| Some(Button::new(action, label));

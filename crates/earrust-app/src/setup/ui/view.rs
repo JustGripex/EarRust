@@ -149,6 +149,11 @@ impl SetupView {
         &self.machine
     }
 
+    /// Only for the end, when nobody looks any more. Otherwise see [`Self::act`].
+    pub fn machine_mut(&mut self) -> &mut Machine {
+        &mut self.machine
+    }
+
     /// Passes something on to the machine and shows what comes of it.
     pub fn act(
         &mut self,

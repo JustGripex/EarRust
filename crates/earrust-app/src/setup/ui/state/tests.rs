@@ -544,6 +544,156 @@ fn what_could_not_be_undone_is_shown_until_it_is_repaired() {
 }
 
 #[test]
+fn only_the_engine_at_work_speaks_against_the_end_of_the_session() {
+    let mut bench = Bench::install(Plan::Fresh);
+    assert!(!bench.machine.is_changing());
+    let (_, cancel) = bench.start(Action::Install);
+    assert!(bench.machine.is_changing());
+    bench.machine.hurry();
+    assert!(cancel.is_cancelled());
+    bench.machine.hold_work(HOLD);
+    bench.machine.finished(installed(), bench.now);
+    assert!(bench.machine.is_working() && !bench.machine.is_changing());
+
+    let mut bench = Bench::install(Plan::Fresh);
+    let (_, cancel) = bench.start(Action::Install);
+    bench.at(Step::Replace, 0.7);
+    bench.machine.hurry();
+    assert!(!cancel.is_cancelled(), "it is too late for that");
+    bench.machine.finished(installed(), bench.now);
+    assert!(bench.is_installed(), "nothing is held back any more");
+    assert!(Bench::uninstalling().machine.is_changing());
+}
+
+#[test]
+fn a_double_click_does_not_press_what_comes_next() {
+    let mut bench = Bench::installing();
+    bench.machine.hold_work(Duration::ZERO);
+    bench.machine.finished(installed(), bench.now);
+    assert!(bench.is_installed());
+    bench.wait(SETTLE - ms(1));
+    assert!(bench.press(Action::Open).is_none());
+    assert!(bench.press(Action::Close).is_none());
+    bench.wait(ms(1));
+    assert!(bench.press(Action::Open).is_some());
+}
+
+#[test]
+fn buttons_of_other_screens_do_nothing() {
+    let mut bench = Bench::install(Plan::Fresh);
+    for action in [
+        Action::Uninstall,
+        Action::Open,
+        Action::Retry,
+        Action::Cancel,
+    ] {
+        assert!(bench.press(action).is_none(), "{action:?}");
+    }
+    let mut bench = Bench::uninstall();
+    for action in [Action::Install, Action::Open, Action::Retry] {
+        assert!(bench.press(action).is_none(), "{action:?}");
+    }
+}
+
+#[test]
+fn short_work_is_shown_for_a_moment() {
+    let mut bench = Bench::installing();
+    bench.at(Step::CleanUp, 1.0);
+    bench.wait(ms(100));
+    let started = bench.now - ms(100);
+    let outcome = installed();
+    assert!(bench.machine.finished(outcome, bench.now).is_none());
+    assert!(matches!(bench.screen(), Screen::Installing(_)));
+    assert_eq!(bench.machine.wake(bench.now), Some(started + HOLD));
+    assert!(!bench.machine.can_cancel(), "it is over");
+
+    // Meanwhile the bar fills evenly.
+    let done = |bench: &Bench| bench.machine.done(bench.now);
+    assert!((done(&bench) - 100.0 / 700.0).abs() < 1e-3);
+    bench.wait(ms(250));
+    assert!((done(&bench) - 0.5).abs() < 1e-3);
+    bench.wait(ms(349));
+    bench.machine.tick(bench.now);
+    assert!(matches!(bench.screen(), Screen::Installing(_)));
+    bench.wait(ms(1));
+    assert_eq!(done(&bench), 1.0);
+    bench.machine.tick(bench.now);
+    assert!(bench.is_installed());
+    assert_eq!(bench.machine.wake(bench.now), None);
+}
+
+#[test]
+fn without_animations_nothing_is_held_back() {
+    let mut bench = Bench::installing();
+    bench.machine.hold_work(Duration::ZERO);
+    bench.at(Step::Copy, 0.4);
+    assert_eq!(bench.machine.done(bench.now), 0.4);
+    let outcome = installed();
+    bench.machine.finished(outcome, bench.now);
+    assert!(bench.is_installed());
+}
+
+#[test]
+fn the_cancel_button_only_appears_when_it_works() {
+    let mut bench = Bench::installing();
+    assert!(!bench.machine.shows_cancel(bench.now));
+    let due = bench.machine.wake(bench.now).expect("to show it");
+    assert!(bench.machine.shows_cancel(due));
+    bench.wait(due - bench.now);
+    assert_eq!(bench.machine.wake(bench.now), None);
+}
+
+#[test]
+fn each_screen_has_a_turn_of_its_own() {
+    let mut bench = Bench::uninstalling();
+    let turn = bench.machine.turn();
+    bench.at(Step::RemoveProgram, 0.6);
+    assert_eq!(bench.machine.turn(), turn);
+    bench.end(Outcome::Uninstall(UninstallOutcome::Busy));
+    bench.press(Action::Retry);
+    assert_eq!(bench.machine.turn(), turn + 2);
+}
+
+#[test]
+fn late_reports_change_nothing() {
+    let mut bench = Bench::install(Plan::Fresh);
+    bench.at(Step::Copy, 0.5);
+    let outcome = installed();
+    assert!(bench.machine.finished(outcome, bench.now).is_none());
+    let found = situation(Plan::Reinstall, StartsWithWindows::No);
+    bench.machine.found(Found::Situation(found), bench.now);
+    assert_eq!(*bench.screen(), Screen::Ready);
+    assert_eq!(
+        bench.machine.situation().map(|it| &it.plan),
+        Some(&Plan::Fresh)
+    );
+}
+
+#[test]
+fn the_wrong_user_is_told_at_once_and_cannot_try_again() {
+    for mode in [Mode::Install, Mode::Uninstall] {
+        let mut bench = Bench::new(mode);
+        let found = Found::Nothing(Reason::OtherUser);
+        bench.machine.found(found, bench.now);
+        assert_eq!(*bench.screen(), Screen::Rejected(Reason::OtherUser));
+        assert_eq!(bench.code(), exit_code::FAILED);
+        for action in [Action::Retry, Action::Install, Action::Uninstall] {
+            assert!(bench.press(action).is_none(), "{action:?}");
+        }
+        assert!(matches!(bench.press(Action::Close), Some(Command::Close)));
+    }
+    // Should it only turn out later.
+    let mut bench = Bench::installing();
+    bench.fail(Reason::OtherUser);
+    assert!(matches!(bench.screen(), Screen::InstallFailed(_)));
+    assert!(bench.press(Action::Retry).is_none());
+    let mut bench = Bench::uninstalling();
+    bench.end(incomplete(&[Left::Program(Reason::OtherUser)]));
+    assert_eq!(*bench.screen(), not_removed(Reason::OtherUser));
+    assert!(bench.press(Action::Retry).is_none());
+}
+
+#[test]
 fn trying_again_before_the_beginning_looks_again() {
     let mut bench = Bench::new(Mode::Uninstall);
     let found = Found::Nothing(Reason::NotWritable);

@@ -392,6 +392,21 @@ impl Machine {
         }
     }
 
+    /// Windows is about to end this process, so whatever goes on has to come to
+    /// its end now. Whether anybody still sees that does not matter.
+    pub fn hurry(&mut self) {
+        self.hold = Duration::ZERO;
+        if self.is_cancellable() {
+            self.cancel();
+        }
+    }
+
+    /// Whether the engine is changing something, so that the process must not
+    /// end. Shorter than [`Self::is_working`], which is about the screen.
+    pub fn is_changing(&self) -> bool {
+        self.is_working() && self.outcome.is_none()
+    }
+
     pub fn is_working(&self) -> bool {
         matches!(self.screen, Screen::Installing(_) | Screen::Uninstalling(_))
     }

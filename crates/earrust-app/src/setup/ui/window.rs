@@ -5,6 +5,7 @@
 //! what they report arrives in the same loop.
 
 use std::cell::Cell;
+use std::process;
 use std::rc::Rc;
 use std::sync::Arc;
 use std::thread::{self, JoinHandle};
@@ -24,7 +25,8 @@ use super::super::{
     find_installation, inspect, install, open, uninstall,
 };
 use super::Look;
-use super::face::window_title;
+use super::face::{block_reason, window_title};
+use super::session::SessionBlock;
 use super::state::{Command, Found, Machine, Mode, Outcome, Screen, Success};
 use super::view::{SetupView, window_size};
 use crate::flyout::{Anchor, Rect};
@@ -64,7 +66,7 @@ pub(super) fn run(
         .with_quit_mode(QuitMode::Explicit)
         .run(move |cx| {
             cx.spawn(async move |cx| {
-                let result = show(machine, look, max_height, &its_workers, cx).await;
+                let result = show(machine, look, max_height, &its_workers, &its_code, cx).await;
                 its_code.set(Some(result.unwrap_or_else(|error| {
                     eprintln!("earrust: the setup window failed: {error:#}");
                     exit_code::FAILED
@@ -73,9 +75,32 @@ pub(super) fn run(
             })
             .detach();
         });
-    // Whatever happened to the window: nothing is left half done.
+    // Whatever happened to the window: nothing is left half done. This is not
+    // reached if the session has ended, see `finish_with_session`.
     workers.join();
     code.get().unwrap_or(exit_code::FAILED)
+}
+
+/// Keeps the process from ending while the engine is between two steps, should
+/// Windows end the session. GPUI only gives a short time to what is returned
+/// from here, so all of it happens before that.
+fn finish_with_session(
+    window: WindowHandle<SetupView>,
+    workers: Rc<Workers>,
+    code: Rc<Cell<Option<i32>>>,
+    cx: &App,
+) {
+    cx.on_app_quit(move |cx| {
+        if code.get().is_none() {
+            let code = window.update(cx, |view, _, _| workers.finish(view.machine_mut()));
+            // It never comes to this without the window. GPUI would go on to
+            // end the process as well, but as if everything were done.
+            workers.join();
+            process::exit(code.unwrap_or(exit_code::FAILED));
+        }
+        async {}
+    })
+    .detach();
 }
 
 /// Runs the blocking parts of the engine.
@@ -135,6 +160,22 @@ impl Workers {
             let _ = thread.join();
         }
     }
+
+    /// Brings what is going on to its end: it is cancelled if that is still
+    /// possible, and waited for in any case. Returns the exit code. Blocks, but
+    /// the engine does not need this thread for anything.
+    fn finish(&self, machine: &mut Machine) -> i32 {
+        machine.hurry();
+        self.join();
+        let now = Instant::now();
+        while let Ok(signal) = self.receiver.try_recv() {
+            if let Signal::Engine(report) = signal {
+                pass_on(machine, report, now);
+            }
+        }
+        machine.tick(now);
+        machine.exit_code()
+    }
 }
 
 /// Installs, and starts EarRust again if it had to quit for that: nobody should
@@ -167,7 +208,8 @@ async fn show(
     machine: Machine,
     look: Look,
     max_height: Option<Pixels>,
-    workers: &Workers,
+    workers: &Rc<Workers>,
+    code: &Rc<Cell<Option<i32>>>,
     cx: &mut AsyncApp,
 ) -> Result<i32> {
     let system = SystemTheme::read();
@@ -194,6 +236,7 @@ async fn show(
         )
     });
     let window = window.await?;
+    cx.update(|cx| finish_with_session(window, workers.clone(), code.clone(), cx));
     let result = async {
         let native = window
             .update(cx, |_, window, _| NativeWindow::of(window))?
@@ -201,6 +244,7 @@ async fn show(
         native.apply_theme(&theme);
         native.set_rect(centered(&anchor, &theme, max_height));
         native.show(true);
+        let mut block = window.update(cx, |_, window, _| SessionBlock::of(window))?;
         window.update(cx, |view, _, cx| view.enter(cx))?;
         if starts {
             workers.start(Command::Look, mode);
@@ -209,8 +253,14 @@ async fn show(
         while let Ok(signal) = workers.receiver.recv().await {
             match signal {
                 Signal::Command(Command::Close) => break,
-                Signal::Command(command) => workers.start(command, mode),
-                Signal::Engine(report) => tell(window, report, cx)?,
+                Signal::Command(command) => {
+                    explain_wait(&mut block, window, look, cx)?;
+                    workers.start(command, mode);
+                }
+                Signal::Engine(report) => {
+                    tell(window, report, cx)?;
+                    explain_wait(&mut block, window, look, cx)?;
+                }
                 Signal::Theme(system) => {
                     source.update((&system).into());
                     let new = source.theme();
@@ -240,6 +290,20 @@ fn tell(window: WindowHandle<SetupView>, report: Report, cx: &mut AsyncApp) -> R
     window.update(cx, |view, window, cx| {
         view.act(window, cx, |machine, now| pass_on(machine, report, now));
     })
+}
+
+/// Tells Windows whether there is something to wait for before the session ends.
+fn explain_wait(
+    block: &mut Option<SessionBlock>,
+    window: WindowHandle<SetupView>,
+    look: Look,
+    cx: &mut AsyncApp,
+) -> Result<()> {
+    if let Some(block) = block {
+        let strings = look.language.strings;
+        block.set(window.read_with(cx, |view, _| block_reason(view.machine(), strings))?);
+    }
+    Ok(())
 }
 
 fn pass_on(machine: &mut Machine, report: Report, now: Instant) -> Option<Command> {
