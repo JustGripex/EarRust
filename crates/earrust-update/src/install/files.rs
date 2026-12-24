@@ -2,6 +2,7 @@
 
 use std::fmt::Debug;
 use std::fs::{self, File, OpenOptions};
+use std::io::Write;
 use std::mem::offset_of;
 use std::os::windows::ffi::OsStrExt;
 use std::os::windows::fs::OpenOptionsExt;
@@ -30,6 +31,7 @@ const RETRY_PAUSE: Duration = Duration::from_millis(20);
 pub(super) trait Files: Debug + Send + Sync {
     /// Creates a file that only the returned handle can write to.
     fn create(&self, path: &Path) -> io::Result<File>;
+    fn write(&self, file: &mut File, bytes: &[u8]) -> io::Result<()>;
     /// Returns once the contents are on the disk.
     fn sync(&self, file: &File) -> io::Result<()>;
     /// Opens a file for reading and renaming. While it is open, nobody else
@@ -41,6 +43,10 @@ pub(super) trait Files: Debug + Send + Sync {
     /// Like `rename`, for a file from `open_guarded`.
     fn rename_open(&self, file: &File, to: &Path) -> io::Result<()>;
     fn remove(&self, path: &Path) -> io::Result<()>;
+    /// Creates one folder in an existing one.
+    fn create_folder(&self, path: &Path) -> io::Result<()>;
+    /// Deletes an empty folder; any other stays, and that is an error.
+    fn remove_folder(&self, path: &Path) -> io::Result<()>;
 }
 
 /// The real file system.
@@ -56,6 +62,10 @@ impl Files for Disk {
             // up does not depend on who closes what first.
             .share_mode(FILE_SHARE_READ.0 | FILE_SHARE_DELETE.0)
             .open(path)
+    }
+
+    fn write(&self, file: &mut File, bytes: &[u8]) -> io::Result<()> {
+        file.write_all(bytes)
     }
 
     fn sync(&self, file: &File) -> io::Result<()> {
@@ -104,11 +114,49 @@ impl Files for Disk {
     fn remove(&self, path: &Path) -> io::Result<()> {
         fs::remove_file(path)
     }
+
+    fn create_folder(&self, path: &Path) -> io::Result<()> {
+        fs::create_dir(path)
+    }
+
+    fn remove_folder(&self, path: &Path) -> io::Result<()> {
+        fs::remove_dir(path)
+    }
 }
 
 /// Whether this user may rename the file at `path`.
 pub(super) fn is_renamable(path: &Path) -> bool {
-    while_in_use(|| open_for_rename(path)).is_ok()
+    check_renamable(path).is_ok()
+}
+
+/// Fails with the reason why this user may not rename the file at `path`.
+pub(super) fn check_renamable(path: &Path) -> io::Result<()> {
+    while_in_use(|| open_for_rename(path)).map(drop)
+}
+
+/// Deletes a folder if there is nothing in it, and says whether it is gone. A
+/// file that was deleted just now can keep its name for a moment, so that a
+/// folder which is not empty is given half a second.
+pub(super) fn remove_if_empty(files: &dyn Files, folder: &Path) -> io::Result<bool> {
+    let removed = retry(
+        IN_USE_ATTEMPTS,
+        || files.remove_folder(folder),
+        |error| is_not_empty(error) || is_in_use(error),
+    );
+    match removed {
+        Ok(()) => Ok(true),
+        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(true),
+        Err(error) if is_not_empty(&error) => Ok(false),
+        Err(error) => Err(error),
+    }
+}
+
+fn is_not_empty(error: &io::Error) -> bool {
+    error.kind() == io::ErrorKind::DirectoryNotEmpty
+}
+
+fn is_in_use(error: &io::Error) -> bool {
+    error.raw_os_error() == Some(ERROR_SHARING_VIOLATION.0 as i32)
 }
 
 fn open_for_rename(path: &Path) -> io::Result<File> {
@@ -120,9 +168,7 @@ fn open_for_rename(path: &Path) -> io::Result<File> {
 
 /// Virus scanners and the search indexer open new files for a moment.
 fn while_in_use<T>(attempt: impl FnMut() -> io::Result<T>) -> io::Result<T> {
-    retry(IN_USE_ATTEMPTS, attempt, |error| {
-        error.raw_os_error() == Some(ERROR_SHARING_VIOLATION.0 as i32)
-    })
+    retry(IN_USE_ATTEMPTS, attempt, is_in_use)
 }
 
 /// Repeats a replacement for about two seconds as long as access is denied.
