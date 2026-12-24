@@ -26,10 +26,10 @@ const PAUSE: Duration = Duration::from_millis(1500);
 const NO_PROCESS: u32 = u32::MAX - 3;
 
 /// Where most of the apps are at the beginning.
-const MAIN_DEVICE: &str = "SteelSeries Sonar - Gaming (SteelSeries Sonar Virtual Audio Device)";
+const MAIN_DEVICE: &str = "Speakers (USB Audio Device)";
 
 /// Nothing ever plays here, to see the visualizer at rest.
-const SILENT_DEVICE: &str = "C24F390 (NVIDIA High Definition Audio)";
+const SILENT_DEVICE: &str = "Monitor (HDMI Audio)";
 
 /// The second half of a move that comes in two.
 struct Rest {
@@ -73,7 +73,7 @@ impl DemoMixer {
         gaming.is_default = true;
         let mut headset = device(
             Flow::Output,
-            "Headphones (2- SteelSeries Arctis 1 Wireless)",
+            "Headphones (Wireless Headset)",
             FormFactor::Headset,
             0.27,
             vec![
@@ -83,7 +83,7 @@ impl DemoMixer {
         );
         headset.is_default_communications = true;
         // Exists as output and input under the same name, like the real one.
-        let mirror = "SteelSeries Sonar - Microphone (SteelSeries Sonar Virtual Audio Device)";
+        let mirror = "Desk Microphone (USB Audio Device)";
         let mut microphone = device(
             Flow::Input,
             mirror,
@@ -107,7 +107,7 @@ impl DemoMixer {
             microphone,
             device(
                 Flow::Input,
-                "Mikrofon (2- SteelSeries Arctis 1 Wireless)",
+                "Headset Microphone (Wireless Headset)",
                 FormFactor::Microphone,
                 0.55,
                 Vec::new(),
