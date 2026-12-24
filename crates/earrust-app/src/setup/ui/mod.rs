@@ -59,6 +59,7 @@ pub fn run(system: Arc<dyn System>, mode: Mode, look: Look) -> i32 {
         system,
         Machine::new(mode, own_version(), Instant::now()),
         look,
+        None,
     )
 }
 

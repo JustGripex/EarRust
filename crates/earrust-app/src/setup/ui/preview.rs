@@ -5,9 +5,11 @@ use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
+use gpui::px;
+
+use super::super::fake::{Call, Trouble, When};
 use super::super::{
-    Failure, Fake, Left, Progress, Reason, Recovery, Step, System, UninstallOutcome, install,
-    uninstall,
+    Failure, Fake, Left, Progress, Reason, Recovery, Step, System, UninstallOutcome, uninstall,
 };
 use super::state::{Action, Command, Found, Machine, Mode, Outcome, Screen};
 use super::{Look, own_version, window};
@@ -17,23 +19,30 @@ const PACE: Duration = Duration::from_millis(300);
 
 /// `install:<preset>` or `uninstall:<preset>`, with one of the presets of
 /// [`Fake::named`] or of [`EXTRAS`], and `:<state>` for a start at a later
-/// screen.
+/// screen. `@<height>` at the end is only for looking at the layout: the window
+/// gets no higher than that, as on a screen that is too low for it. In logical
+/// pixels, for instance `install:fresh@465`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Page {
     mode: Mode,
     preset: &'static str,
     state: Option<State>,
+    max_height: Option<u16>,
 }
 
-/// Situations that no preset leads to. The first two are the engine's own, the
+/// Situations that no preset leads to. The first three are the engine's own, the
 /// others are [made up](Page::is_made_up).
-const EXTRAS: [&str; 5] = [
+const EXTRAS: [&str; 7] = [
     // Windows names a folder that no setup has created.
     "foreign-folder",
     // Windows lists it, but somebody has deleted the program.
     "program-gone",
+    // EarRust was running, and cannot be started again after the installation.
+    "not-startable",
     // An installation that could not be undone.
     "not-undone",
+    // The same, after another try that was cancelled.
+    "still-not-undone",
     // An uninstallation that leaves everything it can.
     "leftovers",
     // A folder with a very long name.
@@ -63,7 +72,7 @@ impl State {
     fn is(self, screen: &Screen) -> bool {
         match self {
             Self::Working => matches!(screen, Screen::Installing(_) | Screen::Uninstalling(_)),
-            Self::Done => matches!(screen, Screen::Installed(_)),
+            Self::Done => matches!(screen, Screen::Installed { .. }),
             Self::Failed => matches!(screen, Screen::InstallFailed(_)),
             Self::Removed => matches!(screen, Screen::Removed(_)),
             Self::Left => matches!(screen, Screen::Incomplete(_) | Screen::NotRemoved(_)),
@@ -74,7 +83,17 @@ impl State {
 impl Page {
     /// Also makes sure that the preset really leads to the state.
     pub fn parse(text: &str) -> Result<Self, String> {
-        let mut parts = text.split(':');
+        let (parts, height) = match text.split_once('@') {
+            Some((parts, height)) => (parts, Some(height)),
+            None => (text, None),
+        };
+        let max_height = height
+            .map(|height| match height.parse() {
+                Ok(height @ 300..=2000) => Ok(height),
+                _ => Err(format!("not a height from 300 to 2000: {height:?}")),
+            })
+            .transpose()?;
+        let mut parts = parts.split(':');
         let mode = match parts.next() {
             Some("install") => Mode::Install,
             Some("uninstall") => Mode::Uninstall,
@@ -104,6 +123,7 @@ impl Page {
             mode,
             preset,
             state,
+            max_height,
         };
         let shown = page.machine(&page.system());
         if state.is_some_and(|state| !state.is(shown.screen())) {
@@ -117,7 +137,12 @@ impl Page {
         let system = self.system();
         let machine = self.machine(&system);
         let system: Arc<dyn System> = Arc::new(system.with_pace(PACE));
-        window::run(system, machine, look)
+        window::run(
+            system,
+            machine,
+            look,
+            self.max_height.map(|height| px(height.into())),
+        )
     }
 
     fn system(self) -> Fake {
@@ -131,6 +156,12 @@ impl Page {
                     registration.location = PathBuf::from(r"D:\Portable tools");
                 }
             }),
+            ("not-startable", _) => installed().running_from(Fake::new().exe()).failing(
+                Call::Start,
+                When::Always,
+                // Blocked by an administrator.
+                Trouble::Os(1260),
+            ),
             ("program-gone", _) => installed().with(|machine, _| machine.programs.clear()),
             (_, Mode::Install) => Fake::new(),
             (_, Mode::Uninstall) => installed(),
@@ -139,12 +170,12 @@ impl Page {
 
     /// Whether the screen is shown without the engine leading there.
     fn is_made_up(self) -> bool {
-        ["not-undone", "leftovers", "long-path"].contains(&self.preset)
+        ["not-undone", "still-not-undone", "leftovers", "long-path"].contains(&self.preset)
     }
 
     /// At the beginning, or wherever the window should start.
     fn machine(self, system: &Fake) -> Machine {
-        let now = Instant::now();
+        let mut now = Instant::now();
         let mut machine = Machine::new(self.mode, own_version(), now);
         if self.state.is_none() && !self.is_made_up() {
             return machine;
@@ -173,9 +204,23 @@ impl Page {
         }
         let outcome = match (self.preset, command) {
             ("not-undone", _) => Outcome::Install(Err(not_undone(system))),
+            ("still-not-undone", _) => {
+                machine.finished(Outcome::Install(Err(not_undone(system))), now);
+                // The buttons wait for a moment before they work.
+                now += Duration::from_secs(1);
+                machine.press(Action::Retry, now);
+                Outcome::Install(Err(Failure {
+                    reason: Reason::Cancelled,
+                    recovery: Recovery::Complete,
+                    ..not_undone(system)
+                }))
+            }
             ("leftovers", _) => Outcome::Uninstall(UninstallOutcome::Incomplete(leftovers(system))),
             (_, Some(Command::Install(options, cancel))) => {
-                Outcome::Install(install(system, options, &mut |_| (), &cancel))
+                let nobody = &mut |_| ();
+                Outcome::Install(window::install_and_restart(
+                    system, options, nobody, &cancel,
+                ))
             }
             (_, Some(Command::Uninstall(options))) => {
                 Outcome::Uninstall(uninstall(system, options, &mut |_| ()))
@@ -226,8 +271,12 @@ mod tests {
             "install:older",
             "install:long-path",
             "install:not-undone",
+            "install:still-not-undone",
             "install:fresh:working",
             "install:fresh:done",
+            "install:running:done",
+            "install:not-startable:done",
+            "uninstall:leftovers@465",
             "install:no-space:failed",
             "uninstall:same",
             "uninstall:leftovers",
@@ -255,6 +304,9 @@ mod tests {
             "install:nope",
             "install:fresh:nope",
             "install:fresh:done:done",
+            "install:fresh@",
+            "install:fresh@0",
+            "install@465:fresh",
             "install:fresh:failed",
             "install:no-space:done",
             "install:newer:done",
@@ -282,6 +334,20 @@ mod tests {
         assert!(
             matches!(screen("uninstall:leftovers"), Screen::Incomplete(left) if left.len() == 7)
         );
-        assert!(matches!(screen("install:fresh:done"), Screen::Installed(_)));
+        assert_eq!(
+            screen("install:still-not-undone"),
+            screen("install:not-undone")
+        );
+        for (text, runs) in [
+            ("install:fresh:done", false),
+            ("install:running:done", true),
+            ("install:not-startable:done", false),
+        ] {
+            let screen = screen(text);
+            assert!(
+                matches!(screen, Screen::Installed { is_running, .. } if is_running == runs),
+                "{text}"
+            );
+        }
     }
 }

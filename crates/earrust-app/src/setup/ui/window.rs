@@ -8,6 +8,7 @@ use std::cell::Cell;
 use std::rc::Rc;
 use std::sync::Arc;
 use std::thread::{self, JoinHandle};
+use std::time::Instant;
 
 use anyhow::{Context as _, Result};
 use async_channel::{Receiver, Sender};
@@ -19,12 +20,12 @@ use gpui::{
 };
 
 use super::super::{
-    Progress, Reason, System, check_user, exit_code, find_installation, inspect, install, open,
-    uninstall,
+    Cancel, Failure, InstallOptions, Progress, Reason, System, check_user, exit_code,
+    find_installation, inspect, install, open, uninstall,
 };
 use super::Look;
 use super::face::window_title;
-use super::state::{Command, Found, Machine, Mode, Outcome, Screen};
+use super::state::{Command, Found, Machine, Mode, Outcome, Screen, Success};
 use super::view::{SetupView, window_size};
 use crate::flyout::{Anchor, Rect};
 use crate::platform::{taskbar, window_fx::NativeWindow};
@@ -48,25 +49,33 @@ pub(super) enum Report {
 }
 
 /// See [`super::run`]. A machine that is past the beginning is shown as it is.
-pub(super) fn run(system: Arc<dyn System>, machine: Machine, look: Look) -> i32 {
-    let code = Rc::new(Cell::new(exit_code::FAILED));
+/// `max_height` pretends that the screen is no higher than that, for previews.
+pub(super) fn run(
+    system: Arc<dyn System>,
+    machine: Machine,
+    look: Look,
+    max_height: Option<Pixels>,
+) -> i32 {
+    // `None` until the window has done its part.
+    let code = Rc::new(Cell::new(None));
     let workers = Rc::new(Workers::new(system));
     let (its_code, its_workers) = (code.clone(), workers.clone());
     gpui_platform::application()
         .with_quit_mode(QuitMode::Explicit)
         .run(move |cx| {
             cx.spawn(async move |cx| {
-                match show(machine, look, &its_workers, cx).await {
-                    Ok(exit_code) => its_code.set(exit_code),
-                    Err(error) => eprintln!("earrust: the setup window failed: {error:#}"),
-                }
+                let result = show(machine, look, max_height, &its_workers, cx).await;
+                its_code.set(Some(result.unwrap_or_else(|error| {
+                    eprintln!("earrust: the setup window failed: {error:#}");
+                    exit_code::FAILED
+                })));
                 cx.update(|cx| cx.quit());
             })
             .detach();
         });
     // Whatever happened to the window: nothing is left half done.
     workers.join();
-    code.get()
+    code.get().unwrap_or(exit_code::FAILED)
 }
 
 /// Runs the blocking parts of the engine.
@@ -95,26 +104,26 @@ impl Workers {
         let report = move |report| {
             let _ = signals.try_send(Signal::Engine(report));
         };
-        let thread =
-            thread::spawn(move || {
-                let system = &*system;
-                // A panic in here would end the process with nothing undone, so
-                // it does no more than this.
-                let mut progress = |progress| report(Report::Progress(progress));
-                let last =
-                    match command {
-                        Command::Look => Report::Found(look(system, mode)),
-                        Command::Install(options, cancel) => Report::Finished(Outcome::Install(
-                            install(system, options, &mut progress, &cancel),
-                        )),
-                        Command::Uninstall(options) => Report::Finished(Outcome::Uninstall(
-                            uninstall(system, options, &mut progress),
-                        )),
-                        Command::Open(exe) => Report::Opened(open(system, &exe)),
-                        Command::Close => return,
-                    };
-                report(last);
-            });
+        let thread = thread::spawn(move || {
+            let system = &*system;
+            // A panic in here would end the process with nothing undone, so
+            // it does no more than this.
+            let mut progress = |progress| report(Report::Progress(progress));
+            let last = match command {
+                Command::Look => Report::Found(look(system, mode)),
+                Command::Install(options, cancel) => Report::Finished(Outcome::Install(
+                    install_and_restart(system, options, &mut progress, &cancel),
+                )),
+                Command::Uninstall(options) => Report::Finished(Outcome::Uninstall(uninstall(
+                    system,
+                    options,
+                    &mut progress,
+                ))),
+                Command::Open(exe) => Report::Opened(open(system, &exe)),
+                Command::Close => return,
+            };
+            report(last);
+        });
         let mut threads = self.threads.take();
         threads.retain(|thread| !thread.is_finished());
         threads.push(thread);
@@ -126,6 +135,20 @@ impl Workers {
             let _ = thread.join();
         }
     }
+}
+
+/// Installs, and starts EarRust again if it had to quit for that: nobody should
+/// have to miss it. It is done here, before anybody hears of the success, so
+/// that it happens exactly once whatever the user does with the window.
+pub(super) fn install_and_restart(
+    system: &dyn System,
+    options: InstallOptions,
+    progress: &mut dyn FnMut(Progress),
+    cancel: &Cancel,
+) -> Result<Success, Failure> {
+    let installed = install(system, options, progress, cancel)?;
+    let restart = installed.was_running.then(|| open(system, &installed.exe));
+    Ok(Success { installed, restart })
 }
 
 /// What the first screen is about.
@@ -140,7 +163,13 @@ pub(in crate::setup) fn look(system: &dyn System, mode: Mode) -> Found {
 }
 
 /// Opens the window and serves it until it may close. Returns the exit code.
-async fn show(machine: Machine, look: Look, workers: &Workers, cx: &mut AsyncApp) -> Result<i32> {
+async fn show(
+    machine: Machine,
+    look: Look,
+    max_height: Option<Pixels>,
+    workers: &Workers,
+    cx: &mut AsyncApp,
+) -> Result<i32> {
     let system = SystemTheme::read();
     let mut source = ThemeSource::new((&system).into(), look.animations, look.theme);
     let for_themes = workers.signals.clone();
@@ -159,9 +188,10 @@ async fn show(machine: Machine, look: Look, workers: &Workers, cx: &mut AsyncApp
         cx.set_global(ActiveLanguage(look.language));
         install_theme(theme, cx);
         let title = window_title(mode, look.language.strings);
-        cx.open_window(options(&anchor, &theme, title), move |window, cx| {
-            cx.new(|cx| SetupView::new(machine, signals, window, cx))
-        })
+        cx.open_window(
+            options(&anchor, &theme, max_height, title),
+            move |window, cx| cx.new(|cx| SetupView::new(machine, signals, window, cx)),
+        )
     });
     let window = window.await?;
     let result = async {
@@ -169,7 +199,7 @@ async fn show(machine: Machine, look: Look, workers: &Workers, cx: &mut AsyncApp
             .update(cx, |_, window, _| NativeWindow::of(window))?
             .context("not a Win32 window")?;
         native.apply_theme(&theme);
-        native.set_rect(centered(&anchor, &theme));
+        native.set_rect(centered(&anchor, &theme, max_height));
         native.show(true);
         window.update(cx, |view, _, cx| view.enter(cx))?;
         if starts {
@@ -193,12 +223,12 @@ async fn show(machine: Machine, look: Look, workers: &Workers, cx: &mut AsyncApp
                     if old.metric.text_scale != theme.metric.text_scale {
                         // The user may have moved it to another screen, but
                         // larger text needs a place where all of it is visible.
-                        native.set_rect(centered(&taskbar::anchor(None), &theme));
+                        native.set_rect(centered(&taskbar::anchor(None), &theme, max_height));
                     }
                 }
             }
         }
-        window.update(cx, |view, _, _| view.exit_code())
+        window.read_with(cx, |view, _| view.machine().exit_code())
     }
     .await;
     // Also on errors: never leave a window behind.
@@ -208,19 +238,23 @@ async fn show(machine: Machine, look: Look, workers: &Workers, cx: &mut AsyncApp
 
 fn tell(window: WindowHandle<SetupView>, report: Report, cx: &mut AsyncApp) -> Result<()> {
     window.update(cx, |view, window, cx| {
-        view.act(window, cx, |machine, now| match report {
-            Report::Found(found) => {
-                machine.found(found, now);
-                None
-            }
-            Report::Progress(progress) => {
-                machine.progress(progress);
-                None
-            }
-            Report::Finished(outcome) => machine.finished(outcome, now),
-            Report::Opened(result) => machine.opened(result),
-        });
+        view.act(window, cx, |machine, now| pass_on(machine, report, now));
     })
+}
+
+fn pass_on(machine: &mut Machine, report: Report, now: Instant) -> Option<Command> {
+    match report {
+        Report::Found(found) => {
+            machine.found(found, now);
+            None
+        }
+        Report::Progress(progress) => {
+            machine.progress(progress);
+            None
+        }
+        Report::Finished(outcome) => machine.finished(outcome, now),
+        Report::Opened(result) => machine.opened(result),
+    }
 }
 
 fn install_theme(theme: Theme, cx: &mut App) {
@@ -228,8 +262,13 @@ fn install_theme(theme: Theme, cx: &mut App) {
     cx.set_global(theme);
 }
 
-fn options(anchor: &Anchor, theme: &Theme, title: &'static str) -> WindowOptions {
-    let rect = centered(anchor, theme);
+fn options(
+    anchor: &Anchor,
+    theme: &Theme,
+    max_height: Option<Pixels>,
+    title: &'static str,
+) -> WindowOptions {
+    let rect = centered(anchor, theme, max_height);
     let logical = |physical: i32| px(physical as f32 / anchor.scale);
     let bounds = Bounds::new(
         point(logical(rect.left), logical(rect.top)),
@@ -255,11 +294,12 @@ fn options(anchor: &Anchor, theme: &Theme, title: &'static str) -> WindowOptions
 }
 
 /// In the middle of the main screen, in its pixels.
-fn centered(anchor: &Anchor, theme: &Theme) -> Rect {
+fn centered(anchor: &Anchor, theme: &Theme, max_height: Option<Pixels>) -> Rect {
     let work = anchor.work;
     let logical = |physical: i32| px(physical as f32 / anchor.scale);
-    let Size { width, height } =
-        window_size(theme, size(logical(work.width()), logical(work.height())));
+    let room = logical(work.height());
+    let room = max_height.map_or(room, |height| height.min(room));
+    let Size { width, height } = window_size(theme, size(logical(work.width()), room));
     let physical = |length: Pixels| (f32::from(length) * anchor.scale).round() as i32;
     let (width, height) = (
         physical(width).min(work.width()),
@@ -274,3 +314,6 @@ fn centered(anchor: &Anchor, theme: &Theme) -> Rect {
         bottom: top + height,
     }
 }
+
+#[cfg(test)]
+mod tests;

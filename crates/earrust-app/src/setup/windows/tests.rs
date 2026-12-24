@@ -217,7 +217,7 @@ fn an_update_and_then_a_repair() {
     fs::write(&exe, "damaged").expect("writable");
     fs::remove_file(site.folders().shortcut()).expect("there");
     site.unregister().expect("there");
-    assert_eq!(inspect(&*site).plan, Plan::Reinstall);
+    assert_eq!(inspect(&*site).plan, Plan::Repair);
     set_up(&*site, OFF).expect("repaired");
     let mut repaired = everything(&site);
     // It has the time in it.

@@ -9,7 +9,7 @@ use std::time::{Duration, Instant};
 use super::super::outcome::exit_code;
 use super::super::{
     Cancel, Failure, InstallOptions, Installation, Installed, Left, Plan, Progress, Reason,
-    Situation, StartsWithWindows, Step, UninstallOptions, UninstallOutcome,
+    Recovery, Situation, StartsWithWindows, Step, UninstallOptions, UninstallOutcome,
 };
 use earrust_update::Version;
 
@@ -61,8 +61,26 @@ pub enum Found {
 /// How an installation or uninstallation ended.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Outcome {
-    Install(Result<Installed, Failure>),
+    Install(Result<Success, Failure>),
     Uninstall(UninstallOutcome),
+}
+
+/// The program is installed.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Success {
+    pub installed: Installed,
+    /// Whether it runs now, if a copy was running before and had to quit for
+    /// this. `None` if there was none: then nobody has asked for it yet.
+    pub restart: Option<Result<(), Reason>>,
+}
+
+/// An uninstallation that has not even removed the program.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Kept {
+    pub reason: Option<Reason>,
+    /// Why EarRust, which had to quit for this, could not be started again.
+    /// Then it is not true that nothing was changed.
+    pub not_restarted: Option<Reason>,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -75,7 +93,11 @@ pub enum Screen {
     /// Neither of the two can even begin.
     Rejected(Reason),
     Installing(Progress),
-    Installed(Installed),
+    /// Whether it runs already: then there is nothing left to do here.
+    Installed {
+        installed: Installed,
+        is_running: bool,
+    },
     InstallFailed(Failure),
     /// Asks whether to uninstall.
     Confirm(Installation),
@@ -83,7 +105,7 @@ pub enum Screen {
     /// Except perhaps for a folder that never was ours.
     Removed(Option<PathBuf>),
     /// The program is still installed, and so is everything around it.
-    NotRemoved(Reason),
+    NotRemoved(Kept),
     /// The program is gone, but not all of this. Never empty.
     Incomplete(Vec<Left>),
     NotInstalled,
@@ -119,6 +141,9 @@ pub struct Machine {
     is_opening: bool,
     /// Why the program could not be opened.
     problem: Option<Reason>,
+    /// The last installation that could not be undone. Installing is what
+    /// repairs that, so it is shown until one has worked.
+    broken: Option<Failure>,
     exit_code: i32,
 }
 
@@ -148,6 +173,7 @@ impl Machine {
             is_leaving: false,
             is_opening: false,
             problem: None,
+            broken: None,
             exit_code: exit_code::CANCELLED,
         }
     }
@@ -211,7 +237,7 @@ impl Machine {
                 self.autostart = situation.starts_with_windows == StartsWithWindows::No;
                 let screen = match &situation.plan {
                     Plan::Refuse { installed } => Screen::Refused(installed.clone()),
-                    Plan::Fresh | Plan::Update { .. } | Plan::Reinstall => Screen::Ready,
+                    _ => Screen::Ready,
                 };
                 self.situation = Some(situation);
                 screen
@@ -227,9 +253,13 @@ impl Machine {
             Screen::Rejected(_) => exit_code::FAILED,
             _ => exit_code::CANCELLED,
         };
+        let is_first = self.turn == 0;
         self.show(screen, now);
-        // There was no button that anybody could have meant.
-        self.settled = now;
+        if is_first {
+            // There was no button yet that anybody could have meant. After
+            // "Try again", there was one in this very place.
+            self.settled = now;
+        }
     }
 
     pub fn toggle_autostart(&mut self) {
@@ -267,7 +297,13 @@ impl Machine {
                     delete_settings: self.delete_settings,
                 }))
             }
-            (Action::Open, Screen::Installed(installed)) => {
+            (
+                Action::Open,
+                Screen::Installed {
+                    installed,
+                    is_running: false,
+                },
+            ) => {
                 let exe = installed.exe.clone();
                 self.open(exe)
             }
@@ -284,8 +320,12 @@ impl Machine {
         }
     }
 
-    /// The Escape key: cancels if there is something to cancel.
-    pub fn escape(&mut self) -> Option<Command> {
+    /// The Escape key: cancels if there is something to cancel. Like a button,
+    /// it does nothing until the screen could have been seen.
+    pub fn escape(&mut self, now: Instant) -> Option<Command> {
+        if now < self.settled {
+            return None;
+        }
         if self.can_cancel() {
             self.cancel();
             return None;
@@ -374,9 +414,10 @@ impl Machine {
     /// who has to start this program in another way.
     pub fn can_retry(&self) -> bool {
         match &self.screen {
-            Screen::Rejected(reason)
-            | Screen::NotRemoved(reason)
-            | Screen::InstallFailed(Failure { reason, .. }) => *reason != Reason::OtherUser,
+            Screen::Rejected(reason) | Screen::InstallFailed(Failure { reason, .. }) => {
+                *reason != Reason::OtherUser
+            }
+            Screen::NotRemoved(kept) => kept.reason != Some(Reason::OtherUser),
             Screen::Busy => true,
             _ => false,
         }
@@ -433,25 +474,52 @@ impl Machine {
         Some(Command::Open(exe))
     }
 
-    fn end_install(&mut self, result: Result<Installed, Failure>, now: Instant) -> Option<Command> {
+    fn end_install(&mut self, result: Result<Success, Failure>, now: Instant) -> Option<Command> {
         self.cancel = None;
         let is_leaving = std::mem::take(&mut self.is_leaving);
         self.exit_code = match &result {
             Ok(_) => exit_code::DONE,
             Err(failure) => failure.exit_code(),
         };
+        let mut problem = None;
         let screen = match result {
             // Also if it was cancelled too late: then this is worth knowing.
-            Ok(installed) => Screen::Installed(installed),
-            Err(failure) if failure.is_undone() => match failure.reason {
-                Reason::Cancelled if is_leaving => return Some(Command::Close),
-                Reason::Cancelled => Screen::Ready,
-                Reason::NewerInstalled(version) => Screen::Refused(version),
-                _ => Screen::InstallFailed(failure),
+            Ok(Success { installed, restart }) => {
+                self.broken = None;
+                let is_running = restart == Some(Ok(()));
+                problem = restart.and_then(Result::err);
+                Screen::Installed {
+                    installed,
+                    is_running,
+                }
+            }
+            Err(failure) if failure.is_undone() => match (failure.reason, &self.broken) {
+                (Reason::Cancelled, _) if is_leaving => return Some(Command::Close),
+                // It is as broken as it was before this attempt.
+                (Reason::Cancelled, Some(broken)) => Screen::InstallFailed(broken.clone()),
+                (reason, Some(broken)) => Screen::InstallFailed(Failure {
+                    reason,
+                    ..broken.clone()
+                }),
+                (Reason::Cancelled, None) => Screen::Ready,
+                (Reason::NewerInstalled(version), None) => Screen::Refused(version),
+                (reason, None) => Screen::InstallFailed(Failure { reason, ..failure }),
             },
-            Err(failure) => Screen::InstallFailed(failure),
+            Err(mut failure) => {
+                if let Recovery::Incomplete { backup } = &mut failure.recovery
+                    && backup.is_none()
+                {
+                    *backup = self.broken.take().and_then(|broken| match broken.recovery {
+                        Recovery::Incomplete { backup } => backup,
+                        Recovery::Complete => None,
+                    });
+                }
+                self.broken = Some(failure.clone());
+                Screen::InstallFailed(failure)
+            }
         };
         self.show(screen, now);
+        self.problem = problem;
         None
     }
 
@@ -465,15 +533,17 @@ impl Machine {
 }
 
 fn what_is_left(left: Vec<Left>) -> Screen {
-    let program = left.iter().find_map(|left| match left {
-        Left::Program(reason) => Some(reason.clone()),
-        _ => None,
-    });
-    match (program, &left[..]) {
-        (Some(reason), _) => Screen::NotRemoved(reason),
+    let mut kept = Kept::default();
+    for left in &left {
+        if let Left::Program(reason) = left {
+            kept.reason = Some(reason.clone());
+        }
+    }
+    match &left[..] {
+        _ if kept.reason.is_some() => Screen::NotRemoved(kept),
         // That was never part of the program.
-        (None, [Left::ForeignFolder(folder)]) => Screen::Removed(Some(folder.clone())),
-        (None, _) => Screen::Incomplete(left),
+        [Left::ForeignFolder(folder)] => Screen::Removed(Some(folder.clone())),
+        _ => Screen::Incomplete(left),
     }
 }
 

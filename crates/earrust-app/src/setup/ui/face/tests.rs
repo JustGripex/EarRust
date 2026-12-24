@@ -2,8 +2,8 @@ use std::time::Duration;
 
 use earrust_update::Version;
 
-use super::super::super::{Fake, Progress, UninstallOutcome};
-use super::super::state::Outcome;
+use super::super::super::{Fake, Installed, Progress, UninstallOutcome};
+use super::super::state::{Outcome, Success};
 use super::super::window::look;
 use super::*;
 use crate::strings::LANGUAGES;
@@ -108,6 +108,81 @@ fn an_update_names_both_versions_and_asks_nothing() {
 }
 
 #[test]
+fn nobody_claims_to_know_the_version_of_a_damaged_program() {
+    let shown = Shown::new(Mode::Install, "damaged");
+    let own = shown.machine.version().to_string();
+    let face = shown.face();
+    assert_eq!(labels(&face), [Some("Repair"), None]);
+    // That is the one to be installed.
+    assert_eq!(face.head.versions, Versions::One(own.into()));
+    let line = face.foot.line.expect("what is there").full();
+    assert_eq!(line, "The installed EarRust is damaged");
+}
+
+#[test]
+fn a_success_says_where_to_find_what_runs() {
+    let done = |restart| {
+        let system = Fake::new();
+        let installed = Installed {
+            exe: system.exe(),
+            version: Version::new(9, 9, 9),
+            was_running: false,
+            starts_with_windows: false,
+        };
+        Shown::on(Mode::Install, &system)
+            .press(Action::Install)
+            .end(Outcome::Install(Ok(Success { installed, restart })))
+            .face()
+    };
+    let face = done(None);
+    assert_eq!(face.head.title, english().setup_done);
+    assert_eq!(lines(&face), [english().setup_open_hint]);
+    assert_eq!(labels(&face), [Some("Open EarRust"), Some("Close")]);
+    let face = done(Some(Ok(())));
+    assert_eq!(face.head.title, english().setup_done);
+    assert_eq!(lines(&face), [english().setup_done_hint]);
+    assert_eq!(labels(&face), [Some("Close"), None]);
+
+    let blocked = Reason::Other {
+        code: Some(1260),
+        message: String::new(),
+    };
+    let face = done(Some(Err(blocked)));
+    assert_eq!(face.head.title, "EarRust is installed");
+    assert_eq!(
+        lines(&face),
+        [
+            "EarRust couldn't be started",
+            "Windows reported an error (1260)"
+        ]
+    );
+    assert_eq!(labels(&face), [Some("Open EarRust"), Some("Close")]);
+    // Nothing about a folder.
+    let face = done(Some(Err(Reason::NotWritable)));
+    assert_eq!(lines(&face), ["EarRust couldn't be started"]);
+}
+
+#[test]
+fn a_program_that_had_to_quit_for_nothing_is_not_unchanged() {
+    let kept = |not_restarted| Kept {
+        reason: Some(Reason::NotWritable),
+        not_restarted,
+    };
+    let texts = |kept| {
+        let lines = still_there(&kept, english()).into_iter();
+        lines.map(|line| line.full()).collect::<Vec<_>>()
+    };
+    assert_eq!(
+        texts(kept(None)),
+        [english().not_writable, english().uninstall_unchanged]
+    );
+    assert_eq!(
+        texts(kept(Some(Reason::NotWritable))),
+        [english().not_writable, english().setup_not_started]
+    );
+}
+
+#[test]
 fn every_reason_has_a_text() {
     let other = |code| Reason::Other {
         code,
@@ -118,7 +193,7 @@ fn every_reason_has_a_text() {
             Reason::NewerInstalled(Version::new(9, 0, 0)),
             english().setup_newer,
         ),
-        (Reason::Busy, english().update_in_progress),
+        (Reason::Busy, english().setup_busy),
         (Reason::StillRunning, english().setup_still_running),
         (Reason::NotWritable, english().not_writable),
         (Reason::DiskFull, english().setup_no_space),

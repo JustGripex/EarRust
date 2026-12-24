@@ -50,8 +50,8 @@ fn what_is_there_decides_what_is_done() {
             Fake::new().installed(&format!("{own}+other")),
             Plan::Reinstall,
         ),
-        (older().damaged(), Plan::Reinstall),
-        (Fake::new().installed("99.0.0").damaged(), Plan::Reinstall),
+        (older().damaged(), Plan::Repair),
+        (Fake::new().installed("99.0.0").damaged(), Plan::Repair),
         (
             Fake::new().installed("99.0.0"),
             Plan::Refuse {

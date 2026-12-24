@@ -138,8 +138,8 @@ impl SetupView {
         cx.notify();
     }
 
-    pub fn exit_code(&self) -> i32 {
-        self.machine.exit_code()
+    pub fn machine(&self) -> &Machine {
+        &self.machine
     }
 
     /// Passes something on to the machine and shows what comes of it.
@@ -232,7 +232,9 @@ impl SetupView {
 
     fn on_key(&mut self, event: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
         match event.keystroke.key.as_str() {
-            "escape" => self.act(window, cx, |machine, _| machine.escape()),
+            // Held down, it would first cancel and then close what comes of it.
+            "escape" if event.is_held => {}
+            "escape" => self.act(window, cx, Machine::escape),
             "tab" if event.keystroke.modifiers.shift => window.focus_prev(cx),
             "tab" => window.focus_next(cx),
             "down" => self.scroll_list(1.0),
@@ -260,7 +262,7 @@ impl SetupView {
             Screen::Loading
             | Screen::Ready
             | Screen::Refused(_)
-            | Screen::Installed(_)
+            | Screen::Installed { .. }
             | Screen::Confirm(_) => LogoPose::Logo,
             Screen::Installing(_) => LogoPose::Busy(self.machine.done(now)),
             Screen::Uninstalling(_) => LogoPose::Leaving(self.machine.done(now)),

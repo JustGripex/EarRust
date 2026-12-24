@@ -257,11 +257,22 @@ table! {
         /// Where to find it: next to the clock, or behind the arrow that shows
         /// hidden icons.
         pub setup_done_hint: &'static str,
+        /// The same as long as it does not run yet.
+        pub setup_open_hint: &'static str,
+        /// Instead of `setup_done`, above `setup_not_started`.
+        pub setup_installed: &'static str,
+        pub setup_not_started: &'static str,
+        /// Not only an update, as in `update_in_progress`.
+        pub setup_busy: &'static str,
+        /// Instead of `setup_reinstall` for a program that is damaged, and what
+        /// is said about it then.
+        pub setup_repair: &'static str,
+        pub setup_damaged: &'static str,
         pub setup_open: &'static str,
         pub close: &'static str,
         pub setup_failed: &'static str,
         /// Reasons why it did not work, one sentence each. `not_writable` and
-        /// `update_in_progress` are among them.
+        /// `setup_busy` are among them.
         pub setup_still_running: &'static str,
         pub setup_no_space: &'static str,
         /// Somebody else's password was entered for it, which would install it

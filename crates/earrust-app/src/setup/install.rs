@@ -31,8 +31,10 @@ pub enum Plan {
     Fresh,
     /// Replaces an older version.
     Update { from: Version },
-    /// Repairs the installed copy: it has this version, or is damaged.
+    /// Installs the version that is there already once more.
     Reinstall,
+    /// Replaces a damaged copy, whose version nobody can tell.
+    Repair,
     /// Nothing: a newer version is installed. It can be opened, or uninstalled
     /// first.
     Refuse { installed: Version },
@@ -124,7 +126,7 @@ fn place_for(system: &dyn System) -> io::Result<PathBuf> {
 fn plan(installed: Program, version: &Version) -> Plan {
     match installed {
         Program::Missing => Plan::Fresh,
-        Program::Damaged => Plan::Reinstall,
+        Program::Damaged => Plan::Repair,
         // Like the updater, which does not look at build metadata either.
         Program::Version(installed) => match installed.cmp_precedence(version) {
             std::cmp::Ordering::Less => Plan::Update { from: installed },

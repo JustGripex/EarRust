@@ -7,7 +7,7 @@ use std::time::Instant;
 use gpui::SharedString;
 
 use super::super::{Failure, Left, Plan, Reason, Recovery, Step};
-use super::state::{Action, Machine, Mode, Screen};
+use super::state::{Action, Kept, Machine, Mode, Screen};
 use crate::strings::{Strings, fill};
 
 /// From top to bottom. The parts change independently: one that stays the same
@@ -187,11 +187,11 @@ impl Face {
             lines: vec![Line::new(strings.about)],
             versions: Versions::One(own_version()),
         };
-        // Whatever the last attempt at opening the program has met.
+        // Whatever the last attempt at starting the program has met.
         let problem = machine
             .problem()
-            .and_then(|reason| describe(reason, strings))
-            .map(Line::new);
+            .map(|reason| not_started(reason, strings))
+            .unwrap_or_default();
 
         let (head, body, foot) = match machine.screen() {
             // Over in a moment.
@@ -199,7 +199,7 @@ impl Face {
             Screen::Ready => ready(machine, strings, welcome),
             Screen::Refused(installed) => (
                 Head {
-                    lines: problem.into_iter().collect(),
+                    lines: problem,
                     versions: Versions::One(installed.to_string().into()),
                     ..sentence(strings.setup_newer)
                 },
@@ -237,14 +237,25 @@ impl Face {
                     buttons(None, Some(cancel)),
                 )
             }
-            Screen::Installed(_) => (
-                Head {
-                    lines: vec![problem.unwrap_or_else(|| Line::new(strings.setup_done_hint))],
-                    ..sentence(strings.setup_done)
-                },
-                Body::Nothing,
-                open_or_close,
-            ),
+            Screen::Installed { is_running, .. } => {
+                let (title, lines) = match (problem, is_running) {
+                    (problem, _) if !problem.is_empty() => (strings.setup_installed, problem),
+                    (_, true) => (strings.setup_done, vec![Line::new(strings.setup_done_hint)]),
+                    (_, false) => (strings.setup_done, vec![Line::new(strings.setup_open_hint)]),
+                };
+                (
+                    Head {
+                        lines,
+                        ..sentence(title)
+                    },
+                    Body::Nothing,
+                    if *is_running {
+                        buttons(close, None)
+                    } else {
+                        open_or_close
+                    },
+                )
+            }
             Screen::InstallFailed(failure) => (
                 Head {
                     lines: explain(failure, strings),
@@ -293,18 +304,14 @@ impl Face {
                     buttons(close, None),
                 )
             }
-            Screen::NotRemoved(reason) => {
-                let reason = describe(reason, strings).map(Line::new);
-                let unchanged = Line::new(strings.uninstall_unchanged);
-                (
-                    Head {
-                        lines: reason.into_iter().chain([unchanged]).collect(),
-                        ..sentence(strings.uninstall_refused)
-                    },
-                    Body::Nothing,
-                    retry_or_close,
-                )
-            }
+            Screen::NotRemoved(kept) => (
+                Head {
+                    lines: still_there(kept, strings),
+                    ..sentence(strings.uninstall_refused)
+                },
+                Body::Nothing,
+                retry_or_close,
+            ),
             Screen::Incomplete(left) => {
                 let items = left.iter().filter_map(|left| leftover(left, strings));
                 (
@@ -318,11 +325,7 @@ impl Face {
                 Body::Nothing,
                 buttons(close, None),
             ),
-            Screen::Busy => (
-                sentence(strings.update_in_progress),
-                Body::Nothing,
-                retry_or_close,
-            ),
+            Screen::Busy => (sentence(strings.setup_busy), Body::Nothing, retry_or_close),
         };
         Self { head, body, foot }
     }
@@ -368,6 +371,11 @@ fn ready(machine: &Machine, strings: &'static Strings, welcome: Head) -> (Head, 
             welcome.versions.clone(),
             Some(installed(&machine.version().to_string())),
         ),
+        Some(Plan::Repair) => (
+            strings.setup_repair,
+            welcome.versions.clone(),
+            Some(Line::new(strings.setup_damaged)),
+        ),
         _ => (
             strings.setup_install,
             welcome.versions.clone(),
@@ -406,7 +414,7 @@ pub fn describe(reason: &Reason, strings: &'static Strings) -> Option<SharedStri
     Some(match reason {
         Reason::Cancelled => return None,
         Reason::NewerInstalled(_) => strings.setup_newer.into(),
-        Reason::Busy => strings.update_in_progress.into(),
+        Reason::Busy => strings.setup_busy.into(),
         Reason::StillRunning => strings.setup_still_running.into(),
         Reason::NotWritable => strings.not_writable.into(),
         Reason::DiskFull => strings.setup_no_space.into(),
@@ -424,6 +432,32 @@ pub fn describe(reason: &Reason, strings: &'static Strings) -> Option<SharedStri
         }
         Reason::Other { code: None, .. } => strings.setup_unexpected.into(),
     })
+}
+
+/// Why the program could not be started, in as many sentences as it takes.
+fn not_started(reason: &Reason, strings: &'static Strings) -> Vec<Line> {
+    let why = match reason {
+        // The sentence for this is about a folder that is written to.
+        Reason::NotWritable => None,
+        _ => describe(reason, strings),
+    };
+    let what = Line::new(strings.setup_not_started);
+    [what].into_iter().chain(why.map(Line::new)).collect()
+}
+
+/// About a program that could not be removed.
+fn still_there(kept: &Kept, strings: &'static Strings) -> Vec<Line> {
+    let reason = kept.reason.as_ref();
+    let mut lines: Vec<_> = reason
+        .and_then(|reason| describe(reason, strings))
+        .map(Line::new)
+        .into_iter()
+        .collect();
+    match &kept.not_restarted {
+        None => lines.push(Line::new(strings.uninstall_unchanged)),
+        Some(reason) => lines.extend(not_started(reason, strings)),
+    }
+    lines
 }
 
 fn explain(failure: &Failure, strings: &'static Strings) -> Vec<Line> {
