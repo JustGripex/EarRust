@@ -43,7 +43,7 @@
 </p>
 
 本專案的靈感來自 [EarTrumpet](https://github.com/File-New-Project/EarTrumpet)，是以 Rust
-從頭撰寫的重新實作。只有一個 `earrust.exe`（約 8 MB），可以用小巧的安裝程式安裝，也可以當作可攜式檔案直接使用。
+從頭撰寫的重新實作。只有一個 `earrust.exe`（約 9 MB），可以用小巧的安裝程式安裝，也可以當作可攜式檔案直接使用。
 
 ## ✨ 功能特色
 

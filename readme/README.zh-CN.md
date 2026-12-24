@@ -43,7 +43,7 @@
 </p>
 
 本项目受 [EarTrumpet](https://github.com/File-New-Project/EarTrumpet) 启发，是用 Rust
-从零编写的重新实现。只有一个 `earrust.exe`（约 8 MB），可以用小巧的安装程序安装，也可以作为便携文件直接使用。
+从零编写的重新实现。只有一个 `earrust.exe`（约 9 MB），可以用小巧的安装程序安装，也可以作为便携文件直接使用。
 
 ## ✨ 功能
 

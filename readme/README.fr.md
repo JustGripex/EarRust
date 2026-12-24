@@ -43,7 +43,7 @@
 </p>
 
 Une réimplémentation inspirée d’[EarTrumpet](https://github.com/File-New-Project/EarTrumpet), écrite
-de zéro en Rust. Un seul `earrust.exe` (environ 8 Mo), avec un petit programme d’installation ou
+de zéro en Rust. Un seul `earrust.exe` (environ 9 Mo), avec un petit programme d’installation ou
 sous forme de fichier portable.
 
 ## ✨ Fonctionnalités

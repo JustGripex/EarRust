@@ -43,7 +43,7 @@
 </p>
 
 EarRust to napisana od zera w języku Rust reimplementacja inspirowana programem [EarTrumpet](https://github.com/File-New-Project/EarTrumpet).
-Jeden plik `earrust.exe` (około 8 MB): z małym instalatorem albo w wersji przenośnej.
+Jeden plik `earrust.exe` (około 9 MB): z małym instalatorem albo w wersji przenośnej.
 
 ## ✨ Funkcje
 

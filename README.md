@@ -43,7 +43,7 @@
 </p>
 
 [EarTrumpet](https://github.com/File-New-Project/EarTrumpet)'ten esinlenen, Rust ile sıfırdan
-yazılan bir yeniden uygulama. Tek bir `earrust.exe` (yaklaşık 8 MB); ister küçük bir
+yazılan bir yeniden uygulama. Tek bir `earrust.exe` (yaklaşık 9 MB); ister küçük bir
 kurulumla, ister taşınabilir dosya olarak.
 
 ## ✨ Neler yapar

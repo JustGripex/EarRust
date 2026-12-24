@@ -43,7 +43,7 @@
 </p>
 
 [EarTrumpet](https://github.com/File-New-Project/EarTrumpet) に着想を得た再実装で、Rust でゼロから書かれています。
-単一の `earrust.exe`（約 8 MB）で、小さなセットアップでインストールすることも、ポータブルなファイルとして使うこともできます。
+単一の `earrust.exe`（約 9 MB）で、小さなセットアップでインストールすることも、ポータブルなファイルとして使うこともできます。
 
 ## ✨ 機能
 

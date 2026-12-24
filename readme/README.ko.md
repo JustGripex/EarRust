@@ -43,7 +43,7 @@
 </p>
 
 [EarTrumpet](https://github.com/File-New-Project/EarTrumpet)에서 영감을 받아 Rust로 처음부터 새로 작성한
-재구현 프로젝트입니다. 단일 파일 `earrust.exe`(약 8 MB)로 제공되며, 간단한 설치 프로그램으로 설치하거나
+재구현 프로젝트입니다. 단일 파일 `earrust.exe`(약 9 MB)로 제공되며, 간단한 설치 프로그램으로 설치하거나
 포터블 파일로 사용할 수 있습니다.
 
 ## ✨ 기능
