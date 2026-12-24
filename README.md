@@ -13,8 +13,10 @@
   <a href="readme/README.de.md"><picture><source media="(prefers-color-scheme: dark)" srcset="docs/images/languages/de-inactive-dark.svg"><img src="docs/images/languages/de-inactive-light.svg" alt="Deutsch" height="32"></picture></a>
   <a href="readme/README.es.md"><picture><source media="(prefers-color-scheme: dark)" srcset="docs/images/languages/es-inactive-dark.svg"><img src="docs/images/languages/es-inactive-light.svg" alt="Español" height="32"></picture></a>
   <a href="readme/README.fr.md"><picture><source media="(prefers-color-scheme: dark)" srcset="docs/images/languages/fr-inactive-dark.svg"><img src="docs/images/languages/fr-inactive-light.svg" alt="Français" height="32"></picture></a>
-  <a href="readme/README.pt-BR.md"><picture><source media="(prefers-color-scheme: dark)" srcset="docs/images/languages/pt-BR-inactive-dark.svg"><img src="docs/images/languages/pt-BR-inactive-light.svg" alt="Português (Brasil)" height="32"></picture></a>
+  <a href="readme/README.it.md"><picture><source media="(prefers-color-scheme: dark)" srcset="docs/images/languages/it-inactive-dark.svg"><img src="docs/images/languages/it-inactive-light.svg" alt="Italiano" height="32"></picture></a>
+  <a href="readme/README.pl.md"><picture><source media="(prefers-color-scheme: dark)" srcset="docs/images/languages/pl-inactive-dark.svg"><img src="docs/images/languages/pl-inactive-light.svg" alt="Polski" height="32"></picture></a>
   <br>
+  <a href="readme/README.pt-BR.md"><picture><source media="(prefers-color-scheme: dark)" srcset="docs/images/languages/pt-BR-inactive-dark.svg"><img src="docs/images/languages/pt-BR-inactive-light.svg" alt="Português (Brasil)" height="32"></picture></a>
   <a href="readme/README.ru.md"><picture><source media="(prefers-color-scheme: dark)" srcset="docs/images/languages/ru-inactive-dark.svg"><img src="docs/images/languages/ru-inactive-light.svg" alt="Русский" height="32"></picture></a>
   <a href="readme/README.uk.md"><picture><source media="(prefers-color-scheme: dark)" srcset="docs/images/languages/uk-inactive-dark.svg"><img src="docs/images/languages/uk-inactive-light.svg" alt="Українська" height="32"></picture></a>
   <a href="readme/README.ja.md"><picture><source media="(prefers-color-scheme: dark)" srcset="docs/images/languages/ja-inactive-dark.svg"><img src="docs/images/languages/ja-inactive-light.svg" alt="日本語" height="32"></picture></a>
@@ -71,7 +73,7 @@ yazılan bir yeniden uygulama. Tek bir taşınabilir `earrust.exe` (yaklaşık 8
 </tr>
 <tr>
 <!-- languages: the list in crates/earrust-app/src/strings.rs -->
-<td width="50%" valign="top"><b>12 arayüz dili</b><br>English, Deutsch, Español, Français, Português (Brasil), Türkçe, Русский, Українська, 日本語, 한국어, 简体中文 ve 繁體中文. Varsayılan olarak Windows'un dilini kullanır.</td>
+<td width="50%" valign="top"><b>14 arayüz dili</b><br>English, Deutsch, Español, Français, Italiano, Polski, Português (Brasil), Türkçe, Русский, Українська, 日本語, 한국어, 简体中文 ve 繁體中文. Varsayılan olarak Windows'un dilini kullanır.</td>
 <td width="50%" valign="top"><b>Tek dosya</b><br>Kurulum yoktur; <code>earrust.exe</code> dosyasını indirip çalıştırmak yeterlidir.</td>
 </tr>
 </table>

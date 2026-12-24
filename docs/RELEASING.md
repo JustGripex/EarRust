@@ -206,8 +206,8 @@ start. So a new version may add to them, but what is there keeps its meaning.
 
 - **`%APPDATA%\EarRust\settings.ini`**: lines of `key = value` in UTF-8. The keys are `animations`
   and `check_updates` (`on` or `off`) and `language` (`system`, `en`, `tr`, `de`, `es`, `fr`,
-  `pt-BR`, `ru`, `uk`, `ja`, `ko`, `zh-CN` or `zh-TW`). A value that an old version does not know is
-  the default for it.
+  `it`, `pl`, `pt-BR`, `ru`, `uk`, `ja`, `ko`, `zh-CN` or `zh-TW`). A value that an old version does
+  not know is the default for it.
 - **Unknown lines are kept.** A version that saves a change leaves keys and comments that it does
   not know as they are.
 - **At most 64 KiB.** Old versions neither read nor write a larger `settings.ini`.

@@ -24,6 +24,8 @@ LANGUAGES = [
     ("de", "Deutsch"),
     ("es", "Español"),
     ("fr", "Français"),
+    ("it", "Italiano"),
+    ("pl", "Polski"),
     ("pt-BR", "Português (Brasil)"),
     ("ru", "Русский"),
     ("uk", "Українська"),
@@ -37,7 +39,7 @@ LANGUAGES = [
 MAIN = "tr"
 
 # Pills in one row of the bar.
-ROW = 6
+ROW = 7
 
 HEIGHT = 32
 PADDING = 14

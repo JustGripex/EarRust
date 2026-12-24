@@ -47,6 +47,8 @@ translations! {
     de: "de", "Deutsch", [0x07];
     es: "es", "Español", [0x0a];
     fr: "fr", "Français", [0x0c];
+    it: "it", "Italiano", [0x10];
+    pl: "pl", "Polski", [0x15];
     pt_br: "pt-BR", "Português (Brasil)", [0x16];
     tr: "tr", "Türkçe", [0x1f];
     ru: "ru", "Русский", [0x19];
