@@ -110,9 +110,9 @@ a folder of its own instead of the real places:
 
 ```powershell
 cargo build --release -p earrust-app
-Copy-Item target\release\earrust.exe EarRustSetup.exe
-.\EarRustSetup.exe --sandbox C:\Temp\earrust-sandbox
-.\EarRustSetup.exe --uninstall --sandbox C:\Temp\earrust-sandbox
+Copy-Item target\release\earrust.exe target\release\EarRustSetup.exe
+target\release\EarRustSetup.exe --sandbox C:\Temp\earrust-sandbox
+target\release\EarRustSetup.exe --uninstall --sandbox C:\Temp\earrust-sandbox
 ```
 
 That folder then has a registry file and a lock of its own. Only programs that run from inside it
@@ -226,9 +226,8 @@ something fails, everything is put back as it was, and what was running is start
 
 If the user signs out or shuts down meanwhile, the window asks Windows to wait and gives a reason,
 which Windows shows after a few seconds. What can still be cancelled is taken back, the rest is
-finished. A quiet setup has no window that could give
-a reason; it asks Windows to be ended after all other programs. While Windows is shutting down no
-EarRust is started again.
+finished. A quiet setup has no window that could give a reason; it asks Windows to be ended after
+all other programs. While Windows is shutting down no EarRust is started again.
 
 A setup refuses to work, with a message of its own and exit code 1,
 
@@ -535,9 +534,9 @@ one.
 ### An interrupted setup
 
 This needs no recovery by hand. When the user signs out or shuts down during a setup, its window
-asks Windows to wait and says why. If the process is ended all the same, a complete program stays in the folder,
-the old or the new one, but the shortcut or the entry in *Installed apps* may be missing. Running
-the setup again repairs that.
+asks Windows to wait and says why. If the process is ended all the same, a complete program stays
+in the folder, the old or the new one, but the shortcut or the entry in *Installed apps* may be
+missing. Running the setup again repairs that.
 
 If the entry is missing and the program is newer than the setup at hand, that setup only says that a
 newer version is installed. Then take a current setup, or remove the program with
