@@ -48,11 +48,18 @@ impl Names {
 
     /// Like [`of`](Self::of), but the program may be missing. Its folder may
     /// not: a real path is needed for everybody to find the same lock.
+    ///
+    /// Fails when the program or its folder is a link. What a setup creates is
+    /// none, and removing what a link leads to would leave the link behind.
+    /// Links further up are followed: people move `AppData` to other drives.
     pub fn at(exe: &Path) -> io::Result<Self> {
-        if !is_free(exe) {
-            return Self::of(exe);
-        }
         let started_as = path::absolute(exe)?;
+        if is_link(&started_as) || started_as.parent().is_some_and(is_link) {
+            return Err(invalid("the program or its folder is a link"));
+        }
+        if !is_free(&started_as) {
+            return Self::of(&started_as);
+        }
         let exe = real_place(&started_as)?;
         Ok(Self::new(started_as, exe))
     }
@@ -115,12 +122,17 @@ pub(super) fn is_file(path: &Path) -> bool {
     fs::symlink_metadata(path).is_ok_and(|metadata| metadata.is_file())
 }
 
+/// Whether `path` is a symbolic link, a junction or a mounted drive.
+fn is_link(path: &Path) -> bool {
+    fs::symlink_metadata(path).is_ok_and(|metadata| metadata.is_symlink())
+}
+
 /// Whether there is certainly nothing at `path`.
 pub(super) fn is_free(path: &Path) -> bool {
     fs::symlink_metadata(path).is_err_and(|error| error.kind() == io::ErrorKind::NotFound)
 }
 
-fn invalid(why: &str) -> io::Error {
+pub(super) fn invalid(why: &str) -> io::Error {
     io::Error::new(io::ErrorKind::InvalidInput, why)
 }
 
@@ -235,12 +247,13 @@ mod tests {
     fn a_missing_program_has_the_names_it_will_have() {
         let folder = Folder::new("names-at");
         let junction = Junction::to(folder.root());
-        let exe = folder.path("sağ kulak.exe");
-        let before: Vec<_> = [exe.clone(), junction.path("sağ kulak.exe")]
+        fs::create_dir(folder.path("home")).expect("folder");
+        let exe = folder.path(r"home\sağ kulak.exe");
+        let before: Vec<_> = [exe.clone(), junction.path(r"home\sağ kulak.exe")]
             .iter()
             .map(|path| Names::at(path).expect("names"))
             .collect();
-        folder.file("sağ kulak.exe", b"new");
+        folder.file(r"home\sağ kulak.exe", b"new");
         let after = Names::of(&exe).expect("names");
         for names in &before {
             assert_eq!(names.exe, after.exe);

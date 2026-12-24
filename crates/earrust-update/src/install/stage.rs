@@ -101,22 +101,25 @@ impl Workspace {
         })
     }
 
-    /// Stages a copy of what `source` has left, and checks that the disk has
-    /// what was read. Only the contents are copied, and no other streams such
-    /// as the mark of the web.
-    pub(super) fn stage_copy(self, source: &mut dyn Read) -> Result<(Claim, Digest)> {
+    /// Stages a copy of `source`, which is a program of `size` bytes. The
+    /// digest only shows that the disk has what was read, so the size and the
+    /// version have to show that this was a whole program. Only the contents
+    /// are copied, and no other streams such as the mark of the web.
+    pub(super) fn stage_copy(self, source: &mut dyn Read, size: u64) -> Result<(Claim, Digest)> {
         let mut part = self.create_part()?;
-        let mut is_empty = true;
+        let mut copied = 0;
         let digest = digest::while_copying(source, |bytes| {
-            is_empty = false;
+            copied += bytes.len() as u64;
             self.claim.files.write(&mut part, bytes)
         })?;
-        if is_empty {
-            // Most likely a reader that was already read to its end.
-            let why = "there is nothing to install";
+        if copied != size {
+            let why = format!("read {copied} bytes of a program of {size}");
             return Err(io::Error::new(io::ErrorKind::UnexpectedEof, why).into());
         }
-        self.finish(part, &digest, |_| Ok(()))?;
+        self.finish(part, &digest, |file| {
+            program::version_of(file)?.ok_or(Error::WrongVersion)?;
+            Ok(())
+        })?;
         Ok((self.claim, digest))
     }
 

@@ -64,10 +64,11 @@ pub(super) fn install(files: &dyn Files, names: &Names, digest: &Digest) -> Resu
     }
 }
 
-/// Installs the staged file where there is no program yet.
+/// Installs the staged file where there is no program yet. If there suddenly is
+/// one, that is an error: it would be replaced without a backup.
 pub(super) fn install_first(files: &dyn Files, names: &Names, digest: &Digest) -> Result<()> {
     let new = open_verified(files, &names.new, digest)?;
-    Ok(files.rename_open(&new, &names.exe)?)
+    Ok(files.move_open(&new, &names.exe)?)
 }
 
 /// Puts the old version back over an installed one that did not start.

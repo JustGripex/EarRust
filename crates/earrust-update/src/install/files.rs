@@ -42,6 +42,8 @@ pub(super) trait Files: Debug + Send + Sync {
     fn rename(&self, from: &Path, to: &Path) -> io::Result<()>;
     /// Like `rename`, for a file from `open_guarded`.
     fn rename_open(&self, file: &File, to: &Path) -> io::Result<()>;
+    /// Like `rename_open`, but fails when there is something at `to`.
+    fn move_open(&self, file: &File, to: &Path) -> io::Result<()>;
     fn remove(&self, path: &Path) -> io::Result<()>;
     /// Creates one folder in an existing one.
     fn create_folder(&self, path: &Path) -> io::Result<()>;
@@ -111,6 +113,11 @@ impl Files for Disk {
         })
     }
 
+    fn move_open(&self, file: &File, to: &Path) -> io::Result<()> {
+        let keep = FILE_RENAME_INFO_0 { ReplaceIfExists: 0 };
+        while_in_use(|| rename_handle(file, to, FileRenameInfo, keep))
+    }
+
     fn remove(&self, path: &Path) -> io::Result<()> {
         fs::remove_file(path)
     }
@@ -137,6 +144,10 @@ pub(super) fn check_renamable(path: &Path) -> io::Result<()> {
 /// Deletes a folder if there is nothing in it, and says whether it is gone. A
 /// file that was deleted just now can keep its name for a moment, so that a
 /// folder which is not empty is given half a second.
+///
+/// An error means that the folder is empty and cannot be deleted. Windows alone
+/// does not say so: when a process works in the folder, the answer is "in use"
+/// whether it is empty or not.
 pub(super) fn remove_if_empty(files: &dyn Files, folder: &Path) -> io::Result<bool> {
     let removed = retry(
         IN_USE_ATTEMPTS,
@@ -146,9 +157,13 @@ pub(super) fn remove_if_empty(files: &dyn Files, folder: &Path) -> io::Result<bo
     match removed {
         Ok(()) => Ok(true),
         Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(true),
-        Err(error) if is_not_empty(&error) => Ok(false),
-        Err(error) => Err(error),
+        Err(error) if is_certainly_empty(folder) => Err(error),
+        Err(_) => Ok(false),
     }
+}
+
+fn is_certainly_empty(folder: &Path) -> bool {
+    fs::read_dir(folder).is_ok_and(|mut entries| entries.next().is_none())
 }
 
 fn is_not_empty(error: &io::Error) -> bool {
