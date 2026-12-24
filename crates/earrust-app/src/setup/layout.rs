@@ -1,0 +1,289 @@
+//! Where everything of an installed copy is, and what Windows is told about it.
+//!
+//! Later versions, and Windows itself, look for all of this under these names:
+//! an installed copy that a new version does not find can neither be updated
+//! nor uninstalled any more.
+
+use std::path::{Path, PathBuf};
+
+use earrust_update::{ASSET_NAME, REPOSITORY};
+
+/// The program's own folder within the one for programs. Nothing but the
+/// program is in it.
+const FOLDER: &str = "EarRust";
+const SHORTCUT: &str = "EarRust.lnk";
+/// All that a copy ever writes to the settings folder: two files, and what each
+/// of them is called while it is being written.
+const SETTINGS_FILES: [&str; 4] = [
+    "settings.ini",
+    "settings.ini.tmp",
+    "settings.ini.last-check",
+    "settings.ini.last-check.tmp",
+];
+
+/// The command line switch that Windows starts the installed program with.
+const UNINSTALL: &str = "--uninstall";
+const QUIET: &str = "--quiet";
+
+/// The folders of the current user, as Windows names them.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Folders {
+    /// `FOLDERID_UserProgramFiles`, or `Programs` in the local app data.
+    pub programs: PathBuf,
+    /// `FOLDERID_Programs`, the start menu.
+    pub start_menu: PathBuf,
+    /// The folder with `settings.ini`, which a portable copy uses as well.
+    pub settings: PathBuf,
+    /// For temporary files.
+    pub temp: PathBuf,
+    /// `Temp` in the local app data. Usually the same, but always on the volume
+    /// that the program is on.
+    pub local_temp: PathBuf,
+}
+
+impl Folders {
+    /// Where the program is installed.
+    pub fn exe(&self) -> PathBuf {
+        self.programs.join(FOLDER).join(ASSET_NAME)
+    }
+
+    pub fn shortcut(&self) -> PathBuf {
+        self.start_menu.join(SHORTCUT)
+    }
+
+    pub fn settings_files(&self) -> impl Iterator<Item = PathBuf> {
+        SETTINGS_FILES.iter().map(|name| self.settings.join(name))
+    }
+
+    /// Where a program that is uninstalling itself moves to, in order of
+    /// preference. It cannot delete itself while it runs.
+    pub fn asides(&self) -> [PathBuf; 2] {
+        let name = aside_name(std::process::id());
+        [self.temp.join(&name), self.local_temp.join(&name)]
+    }
+}
+
+fn aside_name(process: u32) -> String {
+    format!("EarRust-uninstall-{process}.exe")
+}
+
+/// Whether a file in the temporary folder is a program that has uninstalled
+/// itself. By its exact name, since that folder belongs to everybody.
+pub fn is_aside(name: &str) -> bool {
+    let process = name
+        .strip_prefix("EarRust-uninstall-")
+        .and_then(|rest| rest.strip_suffix(".exe"));
+    process.is_some_and(|it| it.parse().is_ok_and(|id| aside_name(id) == name))
+}
+
+/// The entry in the Windows list of installed programs, the registry key
+/// `HKCU\Software\Microsoft\Windows\CurrentVersion\Uninstall\EarRust`: those of
+/// its values that are not always the same.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Registration {
+    /// `DisplayVersion`.
+    pub version: String,
+    /// `InstallLocation`, the folder of the program. Empty if it is missing.
+    pub location: PathBuf,
+    /// `InstallDate`, as in `20261224`.
+    pub date: String,
+    /// `EstimatedSize`.
+    pub size_kb: u32,
+}
+
+/// The data of a registry value.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Value {
+    /// `REG_SZ`
+    Text(String),
+    /// `REG_DWORD`
+    Number(u32),
+}
+
+impl Registration {
+    /// Everything that is in the registry key.
+    pub fn values(&self) -> Vec<(&'static str, Value)> {
+        let text = |text: &str| Value::Text(text.to_owned());
+        let exe = self.location.join(ASSET_NAME);
+        let exe = exe.display();
+        let project = format!("https://github.com/{REPOSITORY}");
+        vec![
+            // Without the version, which has a column of its own.
+            ("DisplayName", text("EarRust")),
+            ("DisplayVersion", text(&self.version)),
+            ("Publisher", text("JustGripex")),
+            ("DisplayIcon", Value::Text(format!("{exe},0"))),
+            (
+                "InstallLocation",
+                Value::Text(self.location.display().to_string()),
+            ),
+            (
+                "UninstallString",
+                Value::Text(format!("\"{exe}\" {UNINSTALL}")),
+            ),
+            (
+                "QuietUninstallString",
+                Value::Text(format!("\"{exe}\" {UNINSTALL} {QUIET}")),
+            ),
+            ("InstallDate", text(&self.date)),
+            ("URLInfoAbout", text(&project)),
+            ("HelpLink", Value::Text(format!("{project}/issues"))),
+            ("URLUpdateInfo", Value::Text(format!("{project}/releases"))),
+            ("EstimatedSize", Value::Number(self.size_kb)),
+            ("NoModify", Value::Number(1)),
+            ("NoRepair", Value::Number(1)),
+        ]
+    }
+}
+
+/// The program that an entry belongs to, whether it is there or not. `None` if
+/// the entry does not say.
+pub fn installed_exe(registration: &Registration) -> Option<PathBuf> {
+    // A relative path would depend on where this process happens to be.
+    let location = &registration.location;
+    location.is_absolute().then(|| location.join(ASSET_NAME))
+}
+
+/// Rounded up, as Windows shows it.
+pub fn kilobytes(bytes: u64) -> u32 {
+    u32::try_from(bytes.div_ceil(1024)).unwrap_or(u32::MAX)
+}
+
+/// Whether two paths are written the same, as far as Windows is concerned. The
+/// disk is not asked: when in doubt, something belongs to somebody else.
+pub fn is_same_path(a: &Path, b: &Path) -> bool {
+    folded(a) == folded(b)
+}
+
+/// Whether `path` is somewhere in `folder`, compared in the same way.
+pub fn is_inside(path: &Path, folder: &Path) -> bool {
+    folded(path).starts_with(&folded(folder))
+}
+
+fn folded(path: &Path) -> Vec<String> {
+    path.components()
+        .map(|part| part.as_os_str().to_string_lossy().to_lowercase())
+        .collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_entry_in_the_list_of_programs() {
+        let registration = Registration {
+            version: "0.2.0".into(),
+            location: r"C:\Users\Zoë\AppData\Local\Programs\EarRust".into(),
+            date: "20261224".into(),
+            size_kb: 14_000,
+        };
+        let values: Vec<_> = registration
+            .values()
+            .into_iter()
+            .map(|(name, value)| match value {
+                Value::Text(text) => format!("{name}={text}"),
+                Value::Number(number) => format!("{name}:{number}"),
+            })
+            .collect();
+        assert_eq!(
+            values,
+            [
+                r"DisplayName=EarRust",
+                r"DisplayVersion=0.2.0",
+                r"Publisher=JustGripex",
+                r"DisplayIcon=C:\Users\Zoë\AppData\Local\Programs\EarRust\earrust.exe,0",
+                r"InstallLocation=C:\Users\Zoë\AppData\Local\Programs\EarRust",
+                r#"UninstallString="C:\Users\Zoë\AppData\Local\Programs\EarRust\earrust.exe" --uninstall"#,
+                r#"QuietUninstallString="C:\Users\Zoë\AppData\Local\Programs\EarRust\earrust.exe" --uninstall --quiet"#,
+                r"InstallDate=20261224",
+                r"URLInfoAbout=https://github.com/JustGripex/EarRust",
+                r"HelpLink=https://github.com/JustGripex/EarRust/issues",
+                r"URLUpdateInfo=https://github.com/JustGripex/EarRust/releases",
+                r"EstimatedSize:14000",
+                r"NoModify:1",
+                r"NoRepair:1",
+            ]
+        );
+    }
+
+    #[test]
+    fn only_a_complete_location_leads_to_a_program() {
+        let exe = |location: &str| {
+            installed_exe(&Registration {
+                location: location.into(),
+                ..Registration::default()
+            })
+        };
+        assert_eq!(exe(r"C:\Apps\"), Some(r"C:\Apps\earrust.exe".into()));
+        for location in ["", ".", "EarRust", r"\EarRust", "C:EarRust"] {
+            assert_eq!(exe(location), None, "{location}");
+        }
+    }
+
+    #[test]
+    fn paths_are_compared_like_windows_does() {
+        let same = |a: &str, b: &str| is_same_path(Path::new(a), Path::new(b));
+        assert!(same(r"C:\Über\EarRust.exe", r"c:/über\earrust.EXE"));
+        assert!(same(r"C:\Apps\", r"C:\Apps"));
+
+        let inside = |a: &str, b: &str| is_inside(Path::new(a), Path::new(b));
+        assert!(inside(r"C:\apps\EarRust\Temp\a.exe", r"C:\Apps\EarRust"));
+        assert!(!inside(r"C:\Apps\EarRust2\a.exe", r"C:\Apps\EarRust"));
+        assert!(!same(r"C:\Apps\earrust.exe", r"D:\Apps\earrust.exe"));
+        assert!(!same(
+            r"C:\Apps\earrust.exe",
+            r"C:\Apps\EarRust\earrust.exe"
+        ));
+    }
+
+    #[test]
+    fn only_our_own_leftovers_are_recognized() {
+        assert!(is_aside(&aside_name(1)));
+        assert!(is_aside(&aside_name(u32::MAX)));
+        for name in [
+            "EarRust-uninstall-.exe",
+            "EarRust-uninstall-+1.exe",
+            "EarRust-uninstall-01.exe",
+            "EarRust-uninstall-1.exe.txt",
+            "EarRust-uninstall-1a.exe",
+            "EarRust-uninstall-99999999999.exe",
+            "EarRust-uninstall-*.exe",
+            "earrust-uninstall-1.exe",
+            "EarRustSetup.exe",
+        ] {
+            assert!(!is_aside(name), "{name}");
+        }
+    }
+
+    /// The files are written elsewhere, which must not go unnoticed here.
+    #[test]
+    fn the_settings_files_are_those_that_are_written() {
+        use crate::settings::testing::Folder;
+        use crate::updates::LastCheck;
+
+        let folder = Folder::new("setup-settings");
+        let file = folder.file();
+        let settings = file.path();
+        file.write(&file.read().expect("empty")).expect("writable");
+        LastCheck::next_to(settings)
+            .write(std::time::SystemTime::now())
+            .expect("writable");
+        let known: Vec<_> = SETTINGS_FILES.map(Into::into).into();
+        let written = std::fs::read_dir(settings.parent().expect("folder")).expect("there");
+        let written: Vec<_> = written.map(|it| it.expect("entry").file_name()).collect();
+        assert_eq!(written.len(), 2);
+        assert!(
+            written.iter().all(|name| known.contains(name)),
+            "{written:?}"
+        );
+    }
+
+    #[test]
+    fn sizes_are_rounded_up() {
+        assert_eq!(kilobytes(0), 0);
+        assert_eq!(kilobytes(1), 1);
+        assert_eq!(kilobytes(2048), 2);
+        assert_eq!(kilobytes(u64::MAX), u32::MAX);
+    }
+}

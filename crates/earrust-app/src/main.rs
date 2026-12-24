@@ -12,6 +12,7 @@ mod motion;
 mod platform;
 mod preferences;
 mod settings;
+mod setup;
 mod strings;
 mod theme;
 mod tray;
