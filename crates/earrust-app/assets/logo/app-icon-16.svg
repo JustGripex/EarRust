@@ -1,0 +1,35 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="16" height="16" viewBox="0 0 16 16">
+  <defs>
+    <linearGradient id="erA16-tile" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#48515F"/>
+      <stop offset="0.5" stop-color="#303844"/>
+      <stop offset="1" stop-color="#181E28"/>
+    </linearGradient>
+    <linearGradient id="erA16-tileRim" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#555E6C"/>
+      <stop offset="1" stop-color="#0F131A"/>
+    </linearGradient>
+    <linearGradient id="erA16-tileEdge" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#FFFFFF" stop-opacity="0.56"/>
+      <stop offset="0.46" stop-color="#FFFFFF" stop-opacity="0.2"/>
+      <stop offset="0.84" stop-color="#FFFFFF" stop-opacity="0.17"/>
+      <stop offset="1" stop-color="#FFFFFF" stop-opacity="0.32"/>
+    </linearGradient>
+    <linearGradient id="erA16-pearl" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#FFFFFF"/>
+      <stop offset="0.5" stop-color="#EEF3FA"/>
+      <stop offset="1" stop-color="#C3CDDB"/>
+    </linearGradient>
+    <linearGradient id="erA16-copper" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#FFBD72"/>
+      <stop offset="0.5" stop-color="#FF863C"/>
+      <stop offset="1" stop-color="#EE511F"/>
+    </linearGradient>
+  </defs>
+  <rect x="0.5" y="0.5" width="15" height="15" rx="3.6" fill="url(#erA16-tileRim)"/>
+  <rect x="0.88" y="0.88" width="14.24" height="14.24" rx="3.22" fill="url(#erA16-tile)"/>
+  <rect x="1.1" y="1.1" width="13.8" height="13.8" rx="3" fill="none" stroke="url(#erA16-tileEdge)" stroke-width="0.44"/>
+  <rect x="2" y="5" width="3" height="6" rx="1.5" fill="url(#erA16-pearl)"/>
+  <rect x="6.5" y="2" width="3" height="12" rx="1.5" fill="url(#erA16-copper)"/>
+  <rect x="11" y="4" width="3" height="8" rx="1.5" fill="url(#erA16-pearl)"/>
+</svg>
