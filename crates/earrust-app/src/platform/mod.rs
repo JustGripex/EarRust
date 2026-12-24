@@ -8,11 +8,16 @@ pub mod run_key;
 pub mod taskbar;
 pub mod window_fx;
 
+use std::cell::Cell;
+use std::time::{Duration, Instant};
+
 use gpui::App;
 use windows::Win32::Foundation::RECT;
+use windows::Win32::Media::Audio::{PlaySoundW, SND_ALIAS, SND_ASYNC, SND_NODEFAULT};
 use windows::Win32::UI::WindowsAndMessaging::{
     SPI_GETWHEELSCROLLLINES, SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS, SystemParametersInfoW,
 };
+use windows::core::w;
 
 use crate::flyout::Rect;
 
@@ -51,4 +56,37 @@ pub fn wheel_lines() -> u32 {
         )
     };
     if read.is_ok() { lines } else { 0 }
+}
+
+/// Minimum interval between volume feedback chimes (e.g. during rapid wheel scrolling).
+const VOLUME_FEEDBACK_COOLDOWN: Duration = Duration::from_millis(120);
+
+/// Plays the native Windows default sound ("SystemDefault") asynchronously so
+/// the user can hear the current master volume level, matching the built-in
+/// Windows volume slider.
+pub fn play_volume_feedback() {
+    thread_local! {
+        static LAST_PLAYED: Cell<Option<Instant>> = const { Cell::new(None) };
+    }
+    let now = Instant::now();
+    let allowed = LAST_PLAYED.with(|last| {
+        if last
+            .get()
+            .is_some_and(|prev| now.saturating_duration_since(prev) < VOLUME_FEEDBACK_COOLDOWN)
+        {
+            false
+        } else {
+            last.set(Some(now));
+            true
+        }
+    });
+    if allowed {
+        unsafe {
+            let _ = PlaySoundW(
+                w!("SystemDefault"),
+                None,
+                SND_ALIAS | SND_ASYNC | SND_NODEFAULT,
+            );
+        }
+    }
 }

@@ -130,6 +130,7 @@ pub struct OutputControls {
     pub target: Target,
     pub on_volume: OnChange,
     pub on_mute: OnClick,
+    pub sound_feedback: bool,
     pub strings: &'static Strings,
 }
 
@@ -156,19 +157,22 @@ impl RenderOnce for OutputControls {
                 mute_label,
                 self.on_mute,
             ))
-            .child(
-                div().flex_1().min_w_0().child(
-                    Slider::new(
-                        "device-volume",
-                        SliderSize::Master,
-                        self.volume,
-                        self.focus,
-                        label,
-                        self.target,
-                        self.on_volume,
-                    )
-                    .muted(muted),
-                ),
-            )
+            .child(div().flex_1().min_w_0().child({
+                let slider = Slider::new(
+                    "device-volume",
+                    SliderSize::Master,
+                    self.volume,
+                    self.focus,
+                    label,
+                    self.target,
+                    self.on_volume,
+                )
+                .muted(muted);
+                if self.sound_feedback {
+                    slider.on_commit(|_, _| crate::platform::play_volume_feedback())
+                } else {
+                    slider
+                }
+            }))
     }
 }

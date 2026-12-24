@@ -352,7 +352,9 @@ impl FlyoutView {
     }
 
     pub(super) fn output_controls(&self, cx: &App) -> Option<AnyElement> {
-        let device = self.mixer.read(cx).default_device(Flow::Output)?;
+        let mixer = self.mixer.read(cx);
+        let device = mixer.default_device(Flow::Output)?;
+        let sound_feedback = mixer.source() == crate::engine::Source::System;
         let target = target(device);
         let controls = OutputControls {
             name: SharedString::from(device_name::split(&device.name).0.to_owned()),
@@ -362,6 +364,7 @@ impl FlyoutView {
             target: target.clone(),
             on_volume: self.change_volume(target.clone()),
             on_mute: self.toggle_mute(target),
+            sound_feedback,
             strings: self.strings,
         };
         Some(controls.into_any_element())
