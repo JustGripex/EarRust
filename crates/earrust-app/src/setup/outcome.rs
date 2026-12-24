@@ -195,7 +195,11 @@ pub enum UninstallOutcome {
 pub enum Left {
     /// The program itself. Then nothing else was removed either: it still has
     /// its shortcut, its settings and its entry in Windows, from where
-    /// uninstalling can be started again. If it was running, it does so again.
+    /// uninstalling can be started again.
+    ///
+    /// If it had to quit for this, it was started again, unless
+    /// [`Left::NotRestarted`] says otherwise. That is not tried together with
+    /// [`Left::Running`]: another copy goes on running, or may do so.
     Program(Reason),
     /// Only together with the one before: it had quit for this, and could not
     /// be started again.

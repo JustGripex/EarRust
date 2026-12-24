@@ -84,6 +84,16 @@ pub(super) fn run(
 /// Keeps the process from ending while the engine is between two steps, should
 /// Windows end the session. GPUI only gives a short time to what is returned
 /// from here, so all of it happens before that.
+///
+/// Two gaps are accepted, both a matter of moments:
+///
+/// - If the message about the end arrives while GPUI is inside an update, it
+///   cannot run this. It posts `WM_QUIT` instead and returns to Windows. If that
+///   leaves the time, [`run`] still waits for the threads, but nothing is
+///   cancelled, and the exit code is 1 even after a success.
+/// - If it arrives when `code` is set but the loop has not quit yet, there is
+///   nothing left to wait for, but GPUI ends the process with 0, whatever the
+///   code is.
 fn finish_with_session(
     window: WindowHandle<SetupView>,
     workers: Rc<Workers>,

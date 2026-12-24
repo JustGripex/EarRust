@@ -43,7 +43,9 @@ EarRust - per-app volume mixer
     --setup-page <page>   Show only a window of the setup, with a pretended
                           computer behind it: install:<preset> or
                           uninstall:<preset>, and :<state> to jump ahead, as in
-                          install:fresh or uninstall:same:removed
+                          install:fresh or uninstall:same:removed. @<height> at
+                          the end pretends that the screen is no higher than
+                          that, from 300 to 2000, as in install:fresh@465
 
     --install             Install EarRust for the current user, or update the
                           copy that is installed. A program whose file name
