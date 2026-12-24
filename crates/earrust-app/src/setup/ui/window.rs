@@ -19,7 +19,8 @@ use gpui::{
 };
 
 use super::super::{
-    Progress, Reason, System, exit_code, find_installation, inspect, install, open, uninstall,
+    Progress, Reason, System, check_user, exit_code, find_installation, inspect, install, open,
+    uninstall,
 };
 use super::Look;
 use super::state::{Command, Found, Machine, Mode, Outcome, Screen};
@@ -96,13 +97,12 @@ impl Workers {
         let thread =
             thread::spawn(move || {
                 let system = &*system;
+                // A panic in here would end the process with nothing undone, so
+                // it does no more than this.
                 let mut progress = |progress| report(Report::Progress(progress));
                 let last =
                     match command {
-                        Command::Look => Report::Found(match mode {
-                            Mode::Install => Found::Situation(inspect(system)),
-                            Mode::Uninstall => Found::Installation(find_installation(system)),
-                        }),
+                        Command::Look => Report::Found(look(system, mode)),
                         Command::Install(options, cancel) => Report::Finished(Outcome::Install(
                             install(system, options, &mut progress, &cancel),
                         )),
@@ -124,6 +124,17 @@ impl Workers {
         for thread in self.threads.take() {
             let _ = thread.join();
         }
+    }
+}
+
+/// What the first screen is about.
+pub(super) fn look(system: &dyn System, mode: Mode) -> Found {
+    if let Err(reason) = check_user(system) {
+        return Found::Nothing(reason);
+    }
+    match mode {
+        Mode::Install => Found::Situation(inspect(system)),
+        Mode::Uninstall => Found::Installation(find_installation(system)),
     }
 }
 

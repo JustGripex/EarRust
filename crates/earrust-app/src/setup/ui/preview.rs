@@ -6,8 +6,8 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use super::super::{
-    Failure, Fake, Left, Progress, Reason, Recovery, Step, System, UninstallOutcome,
-    find_installation, inspect, install, uninstall,
+    Failure, Fake, Left, Progress, Reason, Recovery, Step, System, UninstallOutcome, install,
+    uninstall,
 };
 use super::state::{Action, Command, Found, Machine, Mode, Outcome, Screen};
 use super::{Animations, Look, own_version, window};
@@ -25,8 +25,13 @@ pub struct Page {
     state: Option<State>,
 }
 
-/// Situations that no preset leads to.
-const EXTRAS: [&str; 3] = [
+/// Situations that no preset leads to. The first two are the engine's own, the
+/// others are [made up](Page::is_made_up).
+const EXTRAS: [&str; 5] = [
+    // Windows names a folder that no setup has created.
+    "foreign-folder",
+    // Windows lists it, but somebody has deleted the program.
+    "program-gone",
     // An installation that could not be undone.
     "not-undone",
     // An uninstallation that leaves everything it can.
@@ -60,8 +65,8 @@ impl State {
             Self::Working => matches!(screen, Screen::Installing(_) | Screen::Uninstalling(_)),
             Self::Done => matches!(screen, Screen::Installed(_)),
             Self::Failed => matches!(screen, Screen::InstallFailed(_)),
-            Self::Removed => matches!(screen, Screen::Removed),
-            Self::Left => matches!(screen, Screen::Incomplete(_)),
+            Self::Removed => matches!(screen, Screen::Removed(_)),
+            Self::Left => matches!(screen, Screen::Incomplete(_) | Screen::NotRemoved(_)),
         }
     }
 }
@@ -120,29 +125,40 @@ impl Page {
     }
 
     fn system(self) -> Fake {
-        Fake::named(self.preset).unwrap_or_else(|| match self.mode {
-            Mode::Install => Fake::new(),
-            Mode::Uninstall => Fake::new().installed("0.1.0"),
-        })
+        if let Some(preset) = Fake::named(self.preset) {
+            return preset;
+        }
+        let installed = || Fake::new().installed("0.1.0");
+        match (self.preset, self.mode) {
+            ("foreign-folder", _) => installed().with(|machine, _| {
+                if let Some(registration) = &mut machine.registration {
+                    registration.location = PathBuf::from(r"D:\Portable tools");
+                }
+            }),
+            ("program-gone", _) => installed().with(|machine, _| machine.programs.clear()),
+            (_, Mode::Install) => Fake::new(),
+            (_, Mode::Uninstall) => installed(),
+        }
+    }
+
+    /// Whether the screen is shown without the engine leading there.
+    fn is_made_up(self) -> bool {
+        ["not-undone", "leftovers", "long-path"].contains(&self.preset)
     }
 
     /// At the beginning, or wherever the window should start.
     fn machine(self, system: &Fake) -> Machine {
         let now = Instant::now();
         let mut machine = Machine::new(self.mode, own_version(), now);
-        if self.state.is_none() && !EXTRAS.contains(&self.preset) {
+        if self.state.is_none() && !self.is_made_up() {
             return machine;
         }
-        let found = match self.mode {
-            Mode::Install => {
-                let mut situation = inspect(system);
-                if self.preset == "long-path" {
-                    situation.exe = PathBuf::from(LONG_PATH);
-                }
-                Found::Situation(situation)
-            }
-            Mode::Uninstall => Found::Installation(find_installation(system)),
-        };
+        let mut found = window::look(system, self.mode);
+        if self.preset == "long-path"
+            && let Found::Situation(situation) = &mut found
+        {
+            situation.exe = PathBuf::from(LONG_PATH);
+        }
         machine.found(found, now);
         if self.preset == "long-path" {
             return machine;
@@ -222,6 +238,8 @@ mod tests {
             "uninstall:same:working",
             "uninstall:same:removed",
             "uninstall:not-removable:left",
+            "uninstall:foreign-folder:removed",
+            "uninstall:program-gone:removed",
         ] {
             assert!(Page::parse(text).is_ok(), "{text}: {:?}", Page::parse(text));
         }
@@ -247,6 +265,8 @@ mod tests {
             "install:fresh:removed",
             "uninstall:fresh:removed",
             "uninstall:not-removable:removed",
+            "install:other-user:done",
+            "uninstall:other-user:removed",
         ] {
             assert!(Page::parse(text).is_err(), "{text}");
         }

@@ -2,8 +2,9 @@ use std::time::Duration;
 
 use earrust_update::Version;
 
-use super::super::super::{Fake, Progress, UninstallOutcome, find_installation, inspect};
-use super::super::state::{Found, Mode, Outcome};
+use super::super::super::{Fake, Progress, UninstallOutcome};
+use super::super::state::Outcome;
+use super::super::window::look;
 use super::*;
 use crate::strings::LANGUAGES;
 
@@ -18,14 +19,13 @@ struct Shown {
 
 impl Shown {
     fn new(mode: Mode, preset: &str) -> Self {
+        Self::on(mode, &Fake::named(preset).expect("a preset"))
+    }
+
+    fn on(mode: Mode, system: &Fake) -> Self {
         let now = Instant::now();
-        let system = Fake::named(preset).expect("a preset");
         let mut machine = Machine::new(mode, Version::new(9, 9, 9), now);
-        let found = match mode {
-            Mode::Install => Found::Situation(inspect(&system)),
-            Mode::Uninstall => Found::Installation(find_installation(&system)),
-        };
-        machine.found(found, now);
+        machine.found(look(system, mode), now);
         Self { machine, now }
     }
 
@@ -122,6 +122,7 @@ fn every_reason_has_a_text() {
         (Reason::StillRunning, english().setup_still_running),
         (Reason::NotWritable, english().not_writable),
         (Reason::DiskFull, english().setup_no_space),
+        (Reason::OtherUser, english().setup_other_user),
         (other(Some(1392)), "Windows reported an error (1392)"),
         (
             other(Some(-2_147_467_259)),
@@ -159,7 +160,6 @@ fn everything_that_can_be_left_has_a_text() {
     let reason = || Reason::NotWritable;
     let folder = || PathBuf::from(r"C:\Programs\EarRust");
     let all = [
-        (Left::Program(reason()), "The program itself"),
         (Left::Running, "The running EarRust, until you quit it"),
         (
             Left::Startup(reason()),
@@ -183,9 +183,14 @@ fn everything_that_can_be_left_has_a_text() {
             Left::Registration(reason()),
             "The entry in the list of installed apps",
         ),
+        (
+            Left::ForeignFolder(folder()),
+            r"The folder C:\Programs\EarRust was left as it is",
+        ),
     ];
     for (left, text) in &all {
-        assert_eq!(leftover(left, english()).full(), *text);
+        let line = leftover(left, english()).expect("a text");
+        assert_eq!(line.full(), *text);
     }
     let left = all.map(|(left, _)| left).to_vec();
     let Body::List(items) = Shown::left(left.clone()).face().body else {
@@ -195,12 +200,55 @@ fn everything_that_can_be_left_has_a_text() {
 }
 
 #[test]
-fn trying_again_is_only_offered_while_the_program_is_there() {
-    let face = Shown::left(vec![Left::Program(Reason::NotWritable)]).face();
+fn a_program_that_is_still_there_is_said_to_be() {
+    let left = vec![Left::Running, Left::Program(Reason::NotWritable)];
+    let face = Shown::left(left).face();
+    assert_eq!(face.head.title, english().uninstall_refused);
+    assert_eq!(
+        lines(&face),
+        [english().not_writable, english().uninstall_unchanged]
+    );
+    assert_eq!(face.body, Body::Nothing);
     assert_eq!(labels(&face), [Some("Try again"), Some("Close")]);
-    assert_eq!(lines(&face), [english().not_writable]);
     let face = Shown::left(vec![Left::Running]).face();
     assert_eq!(labels(&face), [Some("Close"), None]);
+}
+
+#[test]
+fn the_wrong_user_is_told_what_to_do_and_can_only_close() {
+    for (mode, title) in [
+        (Mode::Install, english().setup_failed),
+        (Mode::Uninstall, english().uninstall_refused),
+    ] {
+        let face = Shown::new(mode, "other-user").face();
+        assert_eq!(face.head.title, title);
+        assert_eq!(lines(&face), [english().setup_other_user]);
+        assert_eq!(labels(&face), [Some("Close"), None]);
+    }
+}
+
+#[test]
+fn a_folder_that_is_not_ours_gets_a_calm_word() {
+    let face = Shown::left(vec![Left::ForeignFolder(r"D:\Tools".into())]).face();
+    assert_eq!(face.head.title, english().uninstall_done);
+    assert_eq!(
+        lines(&face),
+        [
+            english().uninstall_kept,
+            r"The folder D:\Tools was left as it is"
+        ]
+    );
+    assert_eq!(labels(&face), [Some("Close"), None]);
+}
+
+#[test]
+fn a_program_that_is_gone_is_asked_about_without_a_version() {
+    let system = Fake::new().installed("0.1.0");
+    let system = system.with(|machine, _| machine.programs.clear());
+    let face = Shown::on(Mode::Uninstall, &system).face();
+    assert_eq!(face.head.title, english().uninstall_question);
+    assert_eq!(face.head.versions, Versions::None);
+    assert_eq!(labels(&face), [Some("Uninstall"), Some("Cancel")]);
 }
 
 #[test]

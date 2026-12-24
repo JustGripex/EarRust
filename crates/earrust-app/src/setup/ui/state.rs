@@ -52,6 +52,8 @@ pub enum Command {
 /// The answer to [`Command::Look`].
 #[derive(Debug)]
 pub enum Found {
+    /// Nothing can be done for this reason, whatever there is.
+    Nothing(Reason),
     Situation(Situation),
     Installation(io::Result<Option<Installation>>),
 }
@@ -70,14 +72,19 @@ pub enum Screen {
     Ready,
     /// A newer version is installed.
     Refused(Version),
+    /// Neither of the two can even begin.
+    Rejected(Reason),
     Installing(Progress),
     Installed(Installed),
     InstallFailed(Failure),
     /// Asks whether to uninstall.
     Confirm(Installation),
     Uninstalling(Progress),
-    Removed,
-    /// Never empty.
+    /// Except perhaps for a folder that never was ours.
+    Removed(Option<PathBuf>),
+    /// The program is still installed, and so is everything around it.
+    NotRemoved(Reason),
+    /// The program is gone, but not all of this. Never empty.
     Incomplete(Vec<Left>),
     NotInstalled,
     /// Something else keeps an uninstallation from starting.
@@ -211,15 +218,13 @@ impl Machine {
             }
             Found::Installation(Ok(Some(installation))) => Screen::Confirm(installation),
             Found::Installation(Ok(None)) => Screen::NotInstalled,
-            // As the uninstallation itself would put it.
-            Found::Installation(Err(error)) => {
-                Screen::Incomplete(vec![Left::Program(error.into())])
-            }
+            Found::Installation(Err(error)) => Screen::Rejected(error.into()),
+            Found::Nothing(reason) => Screen::Rejected(reason),
         };
         self.exit_code = match &screen {
             Screen::Refused(_) => exit_code::NEWER_INSTALLED,
             Screen::NotInstalled => UninstallOutcome::NotInstalled.exit_code(),
-            Screen::Incomplete(left) => UninstallOutcome::Incomplete(left.clone()).exit_code(),
+            Screen::Rejected(_) => exit_code::FAILED,
             _ => exit_code::CANCELLED,
         };
         self.show(screen, now);
@@ -244,12 +249,19 @@ impl Machine {
         if now < self.settled {
             return None;
         }
+        if action == Action::Retry && !self.can_retry() {
+            return None;
+        }
         match (action, &self.screen) {
+            (Action::Retry, Screen::Rejected(_)) => {
+                self.show(Screen::Loading, now);
+                Some(Command::Look)
+            }
             (Action::Install, Screen::Ready) | (Action::Retry, Screen::InstallFailed(_)) => {
                 Some(self.install(now))
             }
             (Action::Uninstall, Screen::Confirm(_))
-            | (Action::Retry, Screen::Incomplete(_) | Screen::Busy) => {
+            | (Action::Retry, Screen::NotRemoved(_) | Screen::Busy) => {
                 self.work(Screen::Uninstalling, now);
                 Some(Command::Uninstall(UninstallOptions {
                     delete_settings: self.delete_settings,
@@ -329,8 +341,8 @@ impl Machine {
             Outcome::Uninstall(outcome) => {
                 self.exit_code = outcome.exit_code();
                 let screen = match outcome {
-                    UninstallOutcome::Done => Screen::Removed,
-                    UninstallOutcome::Incomplete(left) => Screen::Incomplete(left),
+                    UninstallOutcome::Done => Screen::Removed(None),
+                    UninstallOutcome::Incomplete(left) => what_is_left(left),
                     UninstallOutcome::NotInstalled => Screen::NotInstalled,
                     UninstallOutcome::Busy => Screen::Busy,
                 };
@@ -355,6 +367,18 @@ impl Machine {
             progress.fraction
         } else {
             progress.fraction.min(elapsed.div_duration_f32(self.hold))
+        }
+    }
+
+    /// Whether the same can end differently next time. Not for the wrong user,
+    /// who has to start this program in another way.
+    pub fn can_retry(&self) -> bool {
+        match &self.screen {
+            Screen::Rejected(reason)
+            | Screen::NotRemoved(reason)
+            | Screen::InstallFailed(Failure { reason, .. }) => *reason != Reason::OtherUser,
+            Screen::Busy => true,
+            _ => false,
         }
     }
 
@@ -437,6 +461,19 @@ impl Machine {
         self.since = now;
         self.settled = now + SETTLE;
         self.problem = None;
+    }
+}
+
+fn what_is_left(left: Vec<Left>) -> Screen {
+    let program = left.iter().find_map(|left| match left {
+        Left::Program(reason) => Some(reason.clone()),
+        _ => None,
+    });
+    match (program, &left[..]) {
+        (Some(reason), _) => Screen::NotRemoved(reason),
+        // That was never part of the program.
+        (None, [Left::ForeignFolder(folder)]) => Screen::Removed(Some(folder.clone())),
+        (None, _) => Screen::Incomplete(left),
     }
 }
 

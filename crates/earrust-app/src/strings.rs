@@ -254,6 +254,9 @@ table! {
         /// `update_in_progress` are among them.
         pub setup_still_running: &'static str,
         pub setup_no_space: &'static str,
+        /// Somebody else's password was entered for it, which would install it
+        /// for them. The quoted words are those of Windows.
+        pub setup_other_user: &'static str,
         /// {} is a number.
         pub setup_error: &'static str,
         pub setup_unexpected: &'static str,
@@ -267,11 +270,15 @@ table! {
         pub uninstall_working: &'static str,
         pub uninstall_done: &'static str,
         pub uninstall_kept: &'static str,
+        /// {} is a folder that is not one of ours, although Windows said so.
+        pub uninstall_foreign: &'static str,
+        /// The title above the next one, when nothing was done at all.
+        pub uninstall_refused: &'static str,
+        pub uninstall_unchanged: &'static str,
         pub uninstall_failed: &'static str,
         /// Above a list of the texts below that begin with `left`.
         pub uninstall_left: &'static str,
         pub not_installed: &'static str,
-        pub left_program: &'static str,
         /// Its file is gone, but it goes on until then.
         pub left_running: &'static str,
         pub left_startup: &'static str,

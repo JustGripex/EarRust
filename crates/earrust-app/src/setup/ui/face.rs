@@ -7,7 +7,7 @@ use std::time::Instant;
 use gpui::SharedString;
 
 use super::super::{Failure, Left, Plan, Reason, Recovery, Step};
-use super::state::{Action, Machine, Screen};
+use super::state::{Action, Machine, Mode, Screen};
 use crate::strings::{Strings, fill};
 
 /// From top to bottom. The parts change independently: one that stays the same
@@ -161,6 +161,11 @@ impl Face {
             secondary,
             line: None,
         };
+        let retry_or_close = if machine.can_retry() {
+            buttons(retry, close)
+        } else {
+            buttons(close, None)
+        };
         let open_or_close = buttons(button(Action::Open, strings.setup_open), close);
         let sentence = |title: &'static str| Head {
             title: title.into(),
@@ -191,6 +196,20 @@ impl Face {
                 },
                 Body::Nothing,
                 open_or_close,
+            ),
+            Screen::Rejected(reason) => (
+                Head {
+                    lines: describe(reason, strings)
+                        .map(Line::new)
+                        .into_iter()
+                        .collect(),
+                    ..sentence(match machine.mode() {
+                        Mode::Install => strings.setup_failed,
+                        Mode::Uninstall => strings.uninstall_refused,
+                    })
+                },
+                Body::Nothing,
+                retry_or_close,
             ),
             Screen::Installing(progress) => {
                 let title = match progress.step {
@@ -223,7 +242,7 @@ impl Face {
                     ..sentence(strings.setup_failed)
                 },
                 Body::Nothing,
-                buttons(retry, close),
+                retry_or_close,
             ),
             Screen::Confirm(installation) => {
                 let version = installation.version.as_ref();
@@ -251,35 +270,38 @@ impl Face {
                 Body::Progress(machine.done(now)),
                 Foot::default(),
             ),
-            Screen::Removed => {
+            Screen::Removed(foreign) => {
                 let kept = (!machine.delete_settings()).then(|| Line::new(strings.uninstall_kept));
+                let foreign = foreign
+                    .as_ref()
+                    .map(|folder| Line::with_path(strings.uninstall_foreign, folder));
                 (
                     Head {
-                        lines: kept.into_iter().collect(),
+                        lines: kept.into_iter().chain(foreign).collect(),
                         ..sentence(strings.uninstall_done)
                     },
                     Body::Nothing,
                     buttons(close, None),
                 )
             }
-            Screen::Incomplete(left) => {
-                // Only that says why there is anything to try again.
-                let program = left.iter().find_map(|left| match left {
-                    Left::Program(reason) => Some(describe(reason, strings)),
-                    _ => None,
-                });
-                let foot = match program {
-                    Some(_) => buttons(retry, close),
-                    None => buttons(close, None),
-                };
-                let reason = program.flatten().map(Line::new);
+            Screen::NotRemoved(reason) => {
+                let reason = describe(reason, strings).map(Line::new);
+                let unchanged = Line::new(strings.uninstall_unchanged);
                 (
                     Head {
-                        lines: reason.into_iter().collect(),
-                        ..sentence(strings.uninstall_failed)
+                        lines: reason.into_iter().chain([unchanged]).collect(),
+                        ..sentence(strings.uninstall_refused)
                     },
-                    Body::List(left.iter().map(|left| leftover(left, strings)).collect()),
-                    foot,
+                    Body::Nothing,
+                    retry_or_close,
+                )
+            }
+            Screen::Incomplete(left) => {
+                let items = left.iter().filter_map(|left| leftover(left, strings));
+                (
+                    sentence(strings.uninstall_failed),
+                    Body::List(items.collect()),
+                    buttons(close, None),
                 )
             }
             Screen::NotInstalled => (
@@ -290,7 +312,7 @@ impl Face {
             Screen::Busy => (
                 sentence(strings.update_in_progress),
                 Body::Nothing,
-                buttons(retry, close),
+                retry_or_close,
             ),
         };
         Self { head, body, foot }
@@ -379,6 +401,7 @@ pub fn describe(reason: &Reason, strings: &'static Strings) -> Option<SharedStri
         Reason::StillRunning => strings.setup_still_running.into(),
         Reason::NotWritable => strings.not_writable.into(),
         Reason::DiskFull => strings.setup_no_space.into(),
+        Reason::OtherUser => strings.setup_other_user.into(),
         Reason::Other {
             code: Some(code), ..
         } => {
@@ -410,10 +433,11 @@ fn explain(failure: &Failure, strings: &'static Strings) -> Vec<Line> {
     lines
 }
 
-/// What could not be removed, in plain words.
-pub fn leftover(left: &Left, strings: &'static Strings) -> Line {
-    match left {
-        Left::Program(_) => Line::new(strings.left_program),
+/// What could not be removed, in plain words. `None` for the program itself,
+/// which has a screen of its own.
+pub fn leftover(left: &Left, strings: &'static Strings) -> Option<Line> {
+    Some(match left {
+        Left::Program(_) => return None,
         Left::Running => Line::new(strings.left_running),
         Left::Startup(_) => Line::new(strings.left_startup),
         Left::Shortcut(_) => Line::new(strings.left_shortcut),
@@ -426,7 +450,8 @@ pub fn leftover(left: &Left, strings: &'static Strings) -> Line {
         Left::FolderWithFiles(folder) => Line::with_path(strings.left_own_files, folder),
         Left::EmptyFolder(folder) => Line::with_path(strings.left_folder, folder),
         Left::Registration(_) => Line::new(strings.left_entry),
-    }
+        Left::ForeignFolder(folder) => Line::with_path(strings.uninstall_foreign, folder),
+    })
 }
 
 #[cfg(test)]

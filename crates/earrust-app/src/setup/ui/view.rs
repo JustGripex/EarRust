@@ -261,8 +261,12 @@ impl SetupView {
             | Screen::Confirm(_) => LogoPose::Logo,
             Screen::Installing(_) => LogoPose::Busy(self.machine.done(now)),
             Screen::Uninstalling(_) => LogoPose::Leaving(self.machine.done(now)),
-            Screen::Removed | Screen::NotInstalled => LogoPose::Dots,
-            Screen::InstallFailed(_) | Screen::Incomplete(_) | Screen::Busy => LogoPose::Low,
+            Screen::Removed(_) | Screen::NotInstalled => LogoPose::Dots,
+            Screen::Rejected(_)
+            | Screen::InstallFailed(_)
+            | Screen::NotRemoved(_)
+            | Screen::Incomplete(_)
+            | Screen::Busy => LogoPose::Low,
         }
     }
 

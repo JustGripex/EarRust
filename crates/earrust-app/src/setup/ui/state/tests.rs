@@ -36,6 +36,10 @@ fn failure(reason: Reason) -> Failure {
     }
 }
 
+fn incomplete(left: &[Left]) -> Outcome {
+    Outcome::Uninstall(UninstallOutcome::Incomplete(left.to_vec()))
+}
+
 /// A machine with a clock of its own, which only goes when it is told to.
 struct Bench {
     machine: Machine,
@@ -156,8 +160,7 @@ fn what_is_found_decides_about_the_first_screen() {
     bench
         .machine
         .found(Found::Installation(Err(error)), bench.now);
-    let left = vec![Left::Program(Reason::NotWritable)];
-    assert_eq!(*bench.screen(), Screen::Incomplete(left));
+    assert_eq!(*bench.screen(), Screen::Rejected(Reason::NotWritable));
     assert_eq!(bench.code(), exit_code::FAILED);
 }
 
@@ -256,7 +259,7 @@ fn the_exit_code_is_that_of_the_last_attempt() {
 
     let left = || vec![Left::Running];
     for (outcome, screen) in [
-        (UninstallOutcome::Done, Screen::Removed),
+        (UninstallOutcome::Done, Screen::Removed(None)),
         (
             UninstallOutcome::Incomplete(left()),
             Screen::Incomplete(left()),
@@ -508,4 +511,77 @@ fn late_reports_change_nothing() {
         bench.machine.situation().map(|it| &it.plan),
         Some(&Plan::Fresh)
     );
+}
+
+#[test]
+fn the_wrong_user_is_told_at_once_and_cannot_try_again() {
+    for mode in [Mode::Install, Mode::Uninstall] {
+        let mut bench = Bench::new(mode);
+        let found = Found::Nothing(Reason::OtherUser);
+        bench.machine.found(found, bench.now);
+        assert_eq!(*bench.screen(), Screen::Rejected(Reason::OtherUser));
+        assert_eq!(bench.code(), exit_code::FAILED);
+        for action in [Action::Retry, Action::Install, Action::Uninstall] {
+            assert!(bench.press(action).is_none(), "{action:?}");
+        }
+        assert!(matches!(bench.press(Action::Close), Some(Command::Close)));
+    }
+    // Should it only turn out later.
+    let mut bench = Bench::installing();
+    bench.fail(Reason::OtherUser);
+    assert!(matches!(bench.screen(), Screen::InstallFailed(_)));
+    assert!(bench.press(Action::Retry).is_none());
+    let mut bench = Bench::uninstalling();
+    bench.end(incomplete(&[Left::Program(Reason::OtherUser)]));
+    assert_eq!(*bench.screen(), Screen::NotRemoved(Reason::OtherUser));
+    assert!(bench.press(Action::Retry).is_none());
+}
+
+#[test]
+fn trying_again_before_the_beginning_looks_again() {
+    let mut bench = Bench::new(Mode::Uninstall);
+    let found = Found::Nothing(Reason::NotWritable);
+    bench.machine.found(found, bench.now);
+    assert!(matches!(bench.press(Action::Retry), Some(Command::Look)));
+    assert_eq!(*bench.screen(), Screen::Loading);
+    let found = Found::Installation(Ok(None));
+    bench.machine.found(found, bench.now);
+    assert_eq!(*bench.screen(), Screen::NotInstalled);
+    assert_eq!(bench.code(), exit_code::DONE);
+}
+
+#[test]
+fn a_folder_that_is_not_ours_does_not_count_as_left() {
+    let foreign = || Left::ForeignFolder(r"D:\Tools".into());
+    let mut bench = Bench::uninstalling();
+    bench.end(incomplete(&[foreign()]));
+    assert_eq!(*bench.screen(), Screen::Removed(Some(r"D:\Tools".into())));
+    assert_eq!(bench.code(), exit_code::DONE);
+
+    let mut bench = Bench::uninstalling();
+    let left = [Left::Running, foreign()];
+    bench.end(incomplete(&left));
+    assert_eq!(*bench.screen(), Screen::Incomplete(left.to_vec()));
+}
+
+#[test]
+fn only_a_program_that_is_still_there_can_be_removed_once_more() {
+    let mut bench = Bench::uninstalling();
+    bench.end(incomplete(&[
+        Left::Running,
+        Left::Program(Reason::NotWritable),
+    ]));
+    assert_eq!(*bench.screen(), Screen::NotRemoved(Reason::NotWritable));
+    assert_eq!(bench.code(), exit_code::FAILED);
+    assert!(matches!(
+        bench.press(Action::Retry),
+        Some(Command::Uninstall(_))
+    ));
+    bench.end(Outcome::Uninstall(UninstallOutcome::Done));
+    assert_eq!(*bench.screen(), Screen::Removed(None));
+    assert_eq!(bench.code(), exit_code::DONE);
+
+    let mut bench = Bench::uninstalling();
+    bench.end(incomplete(&[Left::Shortcut(Reason::NotWritable)]));
+    assert!(bench.press(Action::Retry).is_none());
 }
