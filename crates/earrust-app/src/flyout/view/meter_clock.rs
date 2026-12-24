@@ -2,6 +2,8 @@
 
 use std::time::{Duration, Instant};
 
+use crate::flyout::nap::TIMER_SLACK;
+
 /// Meters do not get smoother above this rate, only more expensive.
 const INTERVAL: Duration = Duration::from_millis(15);
 /// Without animations they only keep up to date, and in silence there is
@@ -31,18 +33,40 @@ impl MeterClock {
 
     /// The time to advance the meters by if a step is due.
     pub(super) fn due(&self, reduce_motion: bool, now: Instant) -> Option<Duration> {
-        let is_silent = now.saturating_duration_since(self.last_moved) >= SILENCE;
-        let interval = if reduce_motion || (is_silent && !self.pulsing) {
+        let interval = self.interval(reduce_motion, now);
+        let elapsed = self
+            .last_step
+            .map_or(interval, |last| now.saturating_duration_since(last));
+        // Whenever a nap ends is a good time in silence. Waiting for the exact
+        // one would mean to follow the display until then.
+        let early = if self.is_silent(now) && interval == CALM_INTERVAL {
+            TIMER_SLACK
+        } else {
+            Duration::ZERO
+        };
+        (elapsed + early >= interval).then_some(elapsed)
+    }
+
+    /// How long the next step can wait.
+    pub(super) fn until_step(&self, reduce_motion: bool, now: Instant) -> Duration {
+        self.last_step.map_or(Duration::ZERO, |last| {
+            (last + self.interval(reduce_motion, now)).saturating_duration_since(now)
+        })
+    }
+
+    fn interval(&self, reduce_motion: bool, now: Instant) -> Duration {
+        let is_silent = self.is_silent(now);
+        if reduce_motion || (is_silent && !self.pulsing) {
             CALM_INTERVAL
         } else if is_silent {
             PULSE_INTERVAL
         } else {
             INTERVAL
-        };
-        let elapsed = self
-            .last_step
-            .map_or(interval, |last| now.saturating_duration_since(last));
-        (elapsed >= interval).then_some(elapsed)
+        }
+    }
+
+    fn is_silent(&self, now: Instant) -> bool {
+        now.saturating_duration_since(self.last_moved) >= SILENCE
     }
 
     pub(super) fn set_pulsing(&mut self, pulsing: bool) {
@@ -60,6 +84,7 @@ impl MeterClock {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::flyout::nap::nap;
 
     #[test]
     fn steps_come_at_the_pace_of_what_there_is_to_see() {
@@ -103,5 +128,42 @@ mod tests {
         );
         clock.set_pulsing(false);
         assert_eq!(clock.due(false, at(2033)), None);
+    }
+
+    #[test]
+    fn a_step_is_due_when_it_cannot_wait_any_longer() {
+        let start = Instant::now();
+        let at = |ms| start + Duration::from_millis(ms);
+        let mut clock = MeterClock::new(start);
+        assert_eq!(clock.until_step(false, start), Duration::ZERO);
+        // With sound, and long after the last one.
+        for step in [0, 5000] {
+            clock.stepped(false, at(step));
+            for (pulsing, reduce_motion) in
+                [(false, false), (true, false), (false, true), (true, true)]
+            {
+                clock.set_pulsing(pulsing);
+                for now in (step..step + 60).map(at) {
+                    let left = clock.until_step(reduce_motion, now);
+                    assert!(clock.due(reduce_motion, now + left).is_some());
+                    assert!(!left.is_zero() || clock.due(reduce_motion, now).is_some());
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn a_nap_in_silence_ends_with_a_step() {
+        let start = Instant::now();
+        let at = |ms| start + Duration::from_millis(ms);
+        let mut clock = MeterClock::new(start);
+        clock.stepped(false, at(5000));
+        let nap = nap(clock.until_step(false, at(5000))).expect("long enough");
+        assert!(clock.due(false, at(5000) + nap).is_some());
+        assert_eq!(clock.due(false, at(5020)), None);
+        // What can be seen keeps its pace.
+        clock.set_pulsing(true);
+        assert_eq!(clock.due(false, at(5032)), None);
+        assert!(clock.due(false, at(5033)).is_some());
     }
 }

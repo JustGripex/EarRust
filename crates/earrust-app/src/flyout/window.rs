@@ -18,6 +18,7 @@ use gpui::{
 
 use super::click_guard::ClickGuard;
 use super::layout::Layout;
+use super::nap::nap;
 use super::position::{Anchor, Rect};
 use super::view::{FlyoutEvent, FlyoutView};
 use crate::engine::Mixer;
@@ -61,7 +62,10 @@ pub struct Flyout {
     /// Whether the last frame has left the window where it is going to stay.
     at_rest: bool,
     signals: Sender<Signal>,
-    subscription: Option<Subscription>,
+    /// Ends a nap of the loop, see [`Next::Nap`].
+    alarm: Sender<()>,
+    alarms: Receiver<()>,
+    subscriptions: Vec<Subscription>,
 }
 
 /// Native state for one display frame.
@@ -71,8 +75,17 @@ struct Frame {
     rect: Rect,
     opacity: f32,
     theme: Option<Theme>,
-    /// Set if this frame asked to be told about the next one.
-    next: Option<Receiver<()>>,
+    next: Next,
+}
+
+/// What to wait for after a frame.
+enum Next {
+    /// The answer to an earlier request.
+    Outstanding,
+    /// The display frame this one asked to be told about.
+    Display(Receiver<()>),
+    /// Nothing moves: this long, or until something changes.
+    Nap(Duration),
 }
 
 impl Flyout {
@@ -87,8 +100,12 @@ impl Flyout {
         let (signals, receiver) = async_channel::unbounded();
         cx.spawn(async move |this, cx| run(this, receiver, cx).await)
             .detach();
-        cx.observe_global::<Theme>(|this, _| this.theme_changed = true)
-            .detach();
+        cx.observe_global::<Theme>(|this, _| {
+            this.theme_changed = true;
+            this.wake_up();
+        })
+        .detach();
+        let (alarm, alarms) = async_channel::bounded(1);
         Self {
             mixer,
             pinned,
@@ -103,7 +120,9 @@ impl Flyout {
             theme_changed: false,
             at_rest: false,
             signals,
-            subscription: None,
+            alarm,
+            alarms,
+            subscriptions: Vec::new(),
         }
     }
 
@@ -154,6 +173,7 @@ impl Flyout {
         if self.anchor.is_some() {
             self.anchor = Some(self.find_anchor());
             self.at_rest = false;
+            self.wake_up();
         }
     }
 
@@ -177,6 +197,13 @@ impl Flyout {
         let _ = self.signals.try_send(signal);
     }
 
+    /// Ends the nap of the loop. Whatever makes [`Self::is_idle`] false, other
+    /// than time going by, has to do this.
+    fn wake_up(&self) {
+        // Full if it has been woken already.
+        let _ = self.alarm.try_send(());
+    }
+
     fn retarget(&mut self, cx: &Context<Self>) {
         let reduce_motion = cx.global::<Theme>().reduce_motion;
         let (target, duration, easing) = if self.wanted {
@@ -192,6 +219,7 @@ impl Flyout {
         self.openness
             .animate_to(target, duration, easing, Instant::now());
         self.at_rest = false;
+        self.wake_up();
     }
 
     fn on_view_event(&mut self, event: &FlyoutEvent, cx: &mut Context<Self>) {
@@ -226,18 +254,23 @@ impl Flyout {
             return Ok(None);
         }
         let anchor = self.anchor.context("the flyout has not been placed")?;
-        let mut next = None;
+        let mut next = Next::Outstanding;
         self.at_rest = self.wanted && !self.openness.is_running(now);
+        let may_nap = self.at_rest && next_frame == NextFrame::IfNeeded;
         let this = cx.weak_entity();
         let height = window.update(cx, |view, window, cx| {
-            if next_frame != NextFrame::AlreadyAsked {
+            view.set_max_height(anchor.max_height(), cx);
+            let height = view.frame(now, cx);
+            let pause = view.pause(now, cx).filter(|_| may_nap);
+            if let Some(nap) = pause.and_then(nap) {
+                next = Next::Nap(nap);
+            } else if next_frame != NextFrame::AlreadyAsked {
                 let (sender, receiver) = async_channel::bounded(1);
-                next = Some(receiver);
+                next = Next::Display(receiver);
                 let may_skip = next_frame == NextFrame::IfNeeded;
                 call_back(this, may_skip, sender, window);
             }
-            view.set_max_height(anchor.max_height(), cx);
-            view.frame(now, cx)
+            height
         })?;
         let theme = *cx.global::<Theme>();
         let openness = self.openness.value(now);
@@ -423,7 +456,7 @@ async fn show(this: &WeakEntity<Flyout>, cx: &mut AsyncApp) -> Result<()> {
     // Also on errors: never leave a window behind.
     let _ = window.update(cx, |_, window, _| window.remove_window());
     let _ = this.update(cx, |this, _| {
-        this.subscription = None;
+        this.subscriptions.clear();
         this.anchor = None;
     });
     result
@@ -445,8 +478,12 @@ async fn drive(
     this.update(cx, |this, cx| {
         this.theme_changed = false;
         let view = window.entity(cx)?;
-        this.subscription =
-            Some(cx.subscribe(&view, |this, _, event, cx| this.on_view_event(event, cx)));
+        this.subscriptions = vec![
+            cx.subscribe(&view, |this, _, event, cx| this.on_view_event(event, cx)),
+            cx.observe(&view, |this, _, _| this.wake_up()),
+            // The window has been closed by someone else.
+            cx.observe_release(&view, |this, _, _| this.wake_up()),
+        ];
         // Whatever creating the window took is not part of the animation.
         this.openness = Tween::at(0.0, Instant::now());
         this.retarget(cx);
@@ -454,6 +491,7 @@ async fn drive(
         anyhow::Ok(())
     })??;
 
+    let alarms = this.read_with(cx, |this, _| this.alarms.clone())?;
     let mut focus_guard = None;
     let mut opacity = 0.0;
     let mut next: Option<Receiver<()>> = None;
@@ -495,9 +533,21 @@ async fn drive(
                 }
             },
         }
-        next = frame.next.or(next);
-        let Some(signal) = &next else { break };
         let timer = cx.background_executor().clone();
+        match frame.next {
+            Next::Outstanding => {}
+            Next::Display(receiver) => next = Some(receiver),
+            Next::Nap(nap) => {
+                let _ = alarms.recv().with_timeout(nap, &timer).await;
+                // The window is gone, for instance after Alt+F4.
+                if window.update(cx, |_, _, _| ()).is_err() {
+                    this.update(cx, |this, cx| this.close(cx))?;
+                    break;
+                }
+                continue;
+            }
+        }
+        let Some(signal) = &next else { break };
         match signal.recv().with_timeout(FRAME_TIMEOUT, &timer).await {
             Ok(Ok(())) => next = None,
             // Nothing is drawn while the window is cloaked, e.g. on another

@@ -5,6 +5,7 @@ mod click_guard;
 mod device_name;
 mod layout;
 mod moves;
+mod nap;
 mod picker;
 mod pointer_guard;
 mod position;

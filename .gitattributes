@@ -1,0 +1,3 @@
+# Byte for byte what the crate on crates.io contains, except for the changes
+# described in vendor/README.md.
+/vendor/gpui_platform_windows/** -text
