@@ -115,9 +115,10 @@ peuvent fonctionner côte à côte.
 
 ## 🔧 Paramètres
 
-Les paramètres sont enregistrés sous forme de lignes `key = value` dans `%APPDATA%\EarRust\settings.ini` : `animations`,
-`language` et `check_updates`. Le fichier n’est écrit que lorsqu’un paramètre est modifié ; les lignes non
-reconnues sont conservées telles quelles. « Démarrer avec Windows » se trouve sur la page des paramètres.
+Les paramètres sont enregistrés sous forme de lignes `key = value` dans `%APPDATA%\EarRust\settings.ini` :
+`animations`, `spectrum`, `volume_sound`, `language` et `check_updates`. Le fichier n’est écrit que lorsqu’un
+paramètre est modifié ; les lignes non reconnues sont conservées telles quelles. « Démarrer avec Windows » se
+trouve sur la page des paramètres.
 
 ## 🔄 Mises à jour
 

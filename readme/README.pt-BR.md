@@ -116,8 +116,9 @@ executadas lado a lado.
 ## 🔧 Configurações
 
 As configurações são salvas como linhas `key = value` em `%APPDATA%\EarRust\settings.ini`: `animations`,
-`language` e `check_updates`. O arquivo só é gravado quando uma configuração é alterada; as linhas não
-reconhecidas são mantidas como estão. “Iniciar com o Windows” fica na página de configurações.
+`spectrum`, `volume_sound`, `language` e `check_updates`. O arquivo só é gravado quando uma configuração é
+alterada; as linhas não reconhecidas são mantidas como estão. “Iniciar com o Windows” fica na página de
+configurações.
 
 ## 🔄 Atualizações
 

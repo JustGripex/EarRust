@@ -116,7 +116,7 @@ Windows 11 向けに作られており、Windows 10 では試していません�
 ## 🔧 設定
 
 設定は `%APPDATA%\EarRust\settings.ini` に `key = value` 形式の行として保存されます。項目は `animations`、
-`language`、`check_updates` です。ファイルに書き込むのは設定が変更されたときだけで、
+`spectrum`、`volume_sound`、`language`、`check_updates` です。ファイルに書き込むのは設定が変更されたときだけで、
 認識できない行はそのまま残ります。「サインイン時に自動的に起動」は設定ページにあります。
 
 ## 🔄 更新

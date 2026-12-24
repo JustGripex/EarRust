@@ -116,8 +116,8 @@ Windows SmartScreen 可能會顯示警告。
 ## 🔧 設定
 
 設定以 `key = value` 的格式逐行儲存在 `%APPDATA%\EarRust\settings.ini` 中，包括 `animations`、
-`language` 與 `check_updates`
-三項。只有在變更設定時才會寫入這個檔案；無法辨識的行會原封不動地保留。「登入 Windows 時啟動」位於設定頁面。
+`spectrum`、`volume_sound`、`language` 與 `check_updates`
+五項。只有在變更設定時才會寫入這個檔案；無法辨識的行會原封不動地保留。「登入 Windows 時啟動」位於設定頁面。
 
 ## 🔄 更新
 

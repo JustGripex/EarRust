@@ -939,13 +939,27 @@ fn file_name(path: &Path) -> Option<String> {
     path.file_name().map(|name| name.to_string_lossy().to_lowercase())
 }
 
+/// Whether `name` is that of a copy of the program called `own`. During an
+/// update the old version still runs for a moment after its file has been set
+/// aside, as `earrust.exe.update-old` or with a digit from 2 to 9 behind that.
+fn is_copy(name: &str, own: &str) -> bool {
+    let Some(rest) = name.strip_prefix(own) else {
+        return false;
+    };
+    rest.is_empty()
+        || rest
+            .strip_prefix(".update-old")
+            .is_some_and(|digit| matches!(digit.as_bytes(), [] | [b'2'..=b'9']))
+}
+
 /// Whether a session belongs in the app list. Our own process does not, whether
 /// or not its path can be read, and neither does another copy of our program,
 /// wherever it is: they have sessions only for listening to a device. System
 /// sounds on inputs do not either; Windows lists them there without meaning.
 fn is_listed(flow: Flow, pid: u32, exe_path: Option<&Path>, is_system_sounds: bool, own: &OwnProgram) -> bool {
     let name = exe_path.and_then(file_name);
-    let is_own = pid == own.pid || (name.is_some() && name == own.file_name);
+    let is_copy = name.zip(own.file_name.as_deref()).is_some_and(|(name, own)| is_copy(&name, own));
+    let is_own = pid == own.pid || is_copy;
     !is_own && !(is_system_sounds && flow == Flow::Input)
 }
 
@@ -1042,10 +1056,27 @@ mod tests {
         };
         assert!(!app(42, Some(r"C:\Apps\earrust.exe")));
         assert!(!app(42, None), "the path cannot always be read");
-        for path in [r"C:\Apps\earrust.exe", r"D:\dev\target\debug\earrust.exe", r"C:\Apps\EarRust.EXE"] {
+        for path in [
+            r"C:\Apps\earrust.exe",
+            r"D:\dev\target\debug\earrust.exe",
+            r"C:\Apps\EarRust.EXE",
+            // Set aside by an update.
+            r"C:\Apps\earrust.exe.update-old",
+            r"C:\Apps\EarRust.exe.update-old2",
+            r"C:\Apps\earrust.exe.update-old9",
+        ] {
             assert!(!app(7, Some(path)), "{path}");
         }
-        for path in [r"C:\Apps\player.exe", r"C:\earrust.exe\player.exe", r"C:\Apps\earrust.exe.update-old"] {
+        for path in [
+            r"C:\Apps\player.exe",
+            r"C:\earrust.exe\player.exe",
+            r"C:\Apps\player.exe.update-old",
+            r"C:\Apps\my-earrust.exe",
+            r"C:\Apps\earrust.exe.update-old1",
+            r"C:\Apps\earrust.exe.update-old22",
+            r"C:\Apps\earrust.exe.update-older",
+            r"C:\Apps\earrust.exe.exe",
+        ] {
             assert!(app(7, Some(path)), "{path}");
         }
         assert!(app(7, None));

@@ -116,8 +116,9 @@ działać obok siebie.
 ## 🔧 Ustawienia
 
 Ustawienia są zapisywane jako wiersze `key = value` w pliku `%APPDATA%\EarRust\settings.ini`: `animations`,
-`language` i `check_updates`. Plik jest zapisywany tylko po zmianie ustawienia; nierozpoznane wiersze
-pozostają bez zmian. Opcja „Uruchamiaj z systemem Windows” znajduje się na stronie ustawień.
+`spectrum`, `volume_sound`, `language` i `check_updates`. Plik jest zapisywany tylko po zmianie ustawienia;
+nierozpoznane wiersze pozostają bez zmian. Opcja „Uruchamiaj z systemem Windows” znajduje się na stronie
+ustawień.
 
 ## 🔄 Aktualizacje
 

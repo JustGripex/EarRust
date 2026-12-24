@@ -29,7 +29,7 @@ pub static STRINGS: Strings = Strings {
     spectrum: "Спектр в реальном времени",
     spectrum_hint: "Показывает, какие частоты звучат",
     volume_sound: "Звук при изменении громкости",
-    volume_sound_hint: "Даёт услышать новую громкость",
+    volume_sound_hint: "Новую громкость сразу слышно",
     language: "Язык",
     language_system: "Как в системе",
     autostart: "Запускать вместе с Windows",

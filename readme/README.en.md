@@ -115,9 +115,9 @@ by side.
 
 ## 🔧 Settings
 
-The settings are stored as `key = value` lines in `%APPDATA%\EarRust\settings.ini`: `animations`,
-`language` and `check_updates`. The file is written only when a setting is changed; lines that are not
-recognized are kept as they are. "Start with Windows" is on the settings page.
+The settings are stored as `key = value` lines in `%APPDATA%\EarRust\settings.ini`: `animations`, `spectrum`,
+`volume_sound`, `language` and `check_updates`. The file is written only when a setting is changed; lines that
+are not recognized are kept as they are. "Start with Windows" is on the settings page.
 
 ## 🔄 Updates
 
