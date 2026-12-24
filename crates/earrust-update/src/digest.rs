@@ -55,12 +55,23 @@ impl fmt::Debug for Digest {
 
 /// Hashes everything `reader` has left.
 pub(crate) fn of_reader(reader: &mut dyn Read) -> Result<Digest> {
+    while_copying(reader, |_| Ok(()))
+}
+
+/// Hands everything `reader` has left to `write`, and hashes it as it was read.
+pub(crate) fn while_copying(
+    reader: &mut dyn Read,
+    mut write: impl FnMut(&[u8]) -> io::Result<()>,
+) -> Result<Digest> {
     let hasher = Hasher::new()?;
     let mut buffer = vec![0; CHUNK];
     loop {
         match reader.read(&mut buffer) {
             Ok(0) => return hasher.finish(),
-            Ok(count) => hasher.update(&buffer[..count])?,
+            Ok(count) => {
+                hasher.update(&buffer[..count])?;
+                write(&buffer[..count])?;
+            }
             Err(error) if error.kind() == io::ErrorKind::Interrupted => {}
             Err(error) => return Err(error.into()),
         }

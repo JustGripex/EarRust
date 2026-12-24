@@ -634,3 +634,81 @@ fn both_sides_can_be_moved_to_another_thread() {
     is_send::<Predecessor>();
     is_send::<Successor>();
 }
+
+/// Removes itself to the path after it and lives until there is a file "stop"
+/// next to that.
+const REMOVING: &str = "role: removing itself";
+
+/// Not a test of its own, like [`role`].
+#[test]
+fn removing_role() {
+    let args: Vec<_> = std::env::args().collect();
+    let Some(at) = args.iter().position(|arg| arg == REMOVING) else {
+        return;
+    };
+    let exe = std::env::current_exe().expect("own path");
+    let aside = PathBuf::from(&args[at + 1]);
+    let result = super::remove(&exe, &aside);
+    let gone = !exe.parent().expect("folder").exists();
+    let text = format!("{result:?}, folder gone: {gone} end");
+    fs::write(aside.with_file_name("report"), text).expect("writable");
+    let start = Instant::now();
+    while !aside.with_file_name("stop").exists() && start.elapsed().as_secs() < 30 {
+        thread::sleep(Duration::from_millis(20));
+    }
+}
+
+#[test]
+fn a_running_program_removes_itself_and_its_folder() {
+    let folder = Folder::new("remove-running");
+    let temp = Folder::new("remove-aside");
+    let home = folder.path("EarRust");
+    fs::create_dir(&home).expect("folder");
+    let own = own_program();
+    let exe = home.join(PROGRAM);
+    fs::write(&exe, &own).expect("writable");
+    let aside = temp.path("aside.exe");
+
+    let test = "install::process_tests::removing_role";
+    let mut args = ["--exact", test, "--test-threads=1", "--", REMOVING]
+        .map(OsString::from)
+        .to_vec();
+    args.push(aside.clone().into());
+    let mut running = Running::start(&exe, &args);
+    let report = read_when_there(&temp.path("report"));
+    assert_eq!(report, "Ok([]), folder gone: true end");
+    assert!(running.is_alive());
+    assert!(!home.exists());
+    assert_eq!(fs::read(&aside).expect("readable"), own);
+    assert!(fs::remove_file(&aside).is_err(), "it still runs from there");
+    // With its folder gone, there can be a new setup at once.
+    let placed = super::place(&exe, &mut newer()).expect("placed");
+    placed.swap().expect("swapped").commit();
+    assert!(running.is_alive());
+
+    temp.file("stop", b"");
+    assert!(running.0.wait().expect("ended").success());
+    fs::remove_file(&aside).expect("no longer in use");
+}
+
+#[test]
+fn a_running_program_is_set_up_over_and_put_back() {
+    let folder = Folder::new("place-running");
+    let old = ping();
+    let exe = folder.file(PROGRAM, &old);
+    let mut running = Running::ping(&exe);
+    thread::sleep(Duration::from_millis(100));
+    let swap = || super::place(&exe, &mut newer()).expect("placed").swap();
+    swap().expect("swapped").undo().expect("undone");
+    assert_eq!(fs::read(&exe).expect("readable"), old);
+    assert_eq!(folder.list(), [PROGRAM]);
+
+    swap().expect("swapped").commit();
+    assert!(running.is_alive());
+    assert_eq!(fs::read(&exe).expect("readable"), newer());
+    // Still in use, and left to the next clean-up.
+    assert!(folder.path(&format!("{PROGRAM}.update-old")).exists());
+    drop(running);
+    clean_up(&exe);
+    assert_eq!(folder.list(), [PROGRAM]);
+}

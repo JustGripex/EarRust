@@ -222,6 +222,11 @@ impl Files for Faulty {
         Disk.create(path)
     }
 
+    fn write(&self, file: &mut File, bytes: &[u8]) -> io::Result<()> {
+        self.step()?;
+        Disk.write(file, bytes)
+    }
+
     fn sync(&self, file: &File) -> io::Result<()> {
         self.step()?;
         Disk.sync(file)
@@ -255,5 +260,15 @@ impl Files for Faulty {
     fn remove(&self, path: &Path) -> io::Result<()> {
         self.step()?;
         Disk.remove(path)
+    }
+
+    fn create_folder(&self, path: &Path) -> io::Result<()> {
+        self.step()?;
+        Disk.create_folder(path)
+    }
+
+    fn remove_folder(&self, path: &Path) -> io::Result<()> {
+        self.step()?;
+        Disk.remove_folder(path)
     }
 }

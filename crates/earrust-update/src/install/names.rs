@@ -46,6 +46,17 @@ impl Names {
         Ok(Self::new(started_as, exe))
     }
 
+    /// Like [`of`](Self::of), but the program may be missing. Its folder may
+    /// not: a real path is needed for everybody to find the same lock.
+    pub fn at(exe: &Path) -> io::Result<Self> {
+        if !is_free(exe) {
+            return Self::of(exe);
+        }
+        let started_as = path::absolute(exe)?;
+        let exe = real_place(&started_as)?;
+        Ok(Self::new(started_as, exe))
+    }
+
     /// The names for a program that may be missing, found by one of its
     /// backups. Fails when the backup is not one of `exe`.
     pub fn by_backup(exe: &Path, backup: &Path) -> io::Result<Self> {
@@ -135,6 +146,20 @@ fn real_path(path: &Path) -> io::Result<PathBuf> {
     }
 }
 
+/// The real path of a file that need not exist, in a folder that does.
+pub(super) fn real_place(path: &Path) -> io::Result<PathBuf> {
+    let path = path::absolute(path)?;
+    let (Some(folder), Some(name)) = (path.parent(), path.file_name()) else {
+        return Err(invalid("this is not the path of a file"));
+    };
+    match fs::canonicalize(folder) {
+        Ok(real) => Ok(plain(real.join(name))),
+        // As in `real_path`.
+        Err(_) if folder.is_dir() => Ok(path),
+        Err(error) => Err(error),
+    }
+}
+
 /// Removes the `\\?\` that `canonicalize` adds, except from long paths, which
 /// need it.
 fn plain(path: PathBuf) -> PathBuf {
@@ -204,6 +229,26 @@ mod tests {
         let folder = Folder::new("names-missing");
         assert!(Names::of(&folder.path("missing.exe")).is_err());
         assert!(Names::of(folder.root()).is_err());
+    }
+
+    #[test]
+    fn a_missing_program_has_the_names_it_will_have() {
+        let folder = Folder::new("names-at");
+        let junction = Junction::to(folder.root());
+        let exe = folder.path("sağ kulak.exe");
+        let before: Vec<_> = [exe.clone(), junction.path("sağ kulak.exe")]
+            .iter()
+            .map(|path| Names::at(path).expect("names"))
+            .collect();
+        folder.file("sağ kulak.exe", b"new");
+        let after = Names::of(&exe).expect("names");
+        for names in &before {
+            assert_eq!(names.exe, after.exe);
+            assert_eq!(names.lock, after.lock);
+        }
+        assert!(Names::at(&folder.path("missing").join("a.exe")).is_err());
+        assert!(Names::at(folder.root()).is_err());
+        assert!(Names::at(Path::new(r"C:\")).is_err());
     }
 
     #[test]

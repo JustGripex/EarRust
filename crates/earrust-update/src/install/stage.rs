@@ -1,7 +1,9 @@
 //! From an open download to a verified file that is ready to be installed.
 
 use std::fs::File;
+use std::io::{self, Read};
 use std::path::Path;
+use std::sync::Arc;
 
 use semver::Version;
 
@@ -10,7 +12,7 @@ use super::files::{Disk, Files};
 use super::lock::Lock;
 use super::names::{Names, is_file};
 use super::swap;
-use crate::digest::Digest;
+use crate::digest::{self, Digest};
 use crate::{Error, Result, program};
 
 /// The right to change the files of one program. Unfinished files are deleted
@@ -18,12 +20,12 @@ use crate::{Error, Result, program};
 #[derive(Debug)]
 pub(super) struct Claim {
     pub names: Names,
-    pub files: Box<dyn Files>,
+    pub files: Arc<dyn Files>,
     _lock: Lock,
 }
 
 impl Claim {
-    pub fn new(names: Names, files: Box<dyn Files>) -> Result<Self> {
+    pub fn new(names: Names, files: Arc<dyn Files>) -> Result<Self> {
         let lock = Lock::acquire(&names)?;
         Ok(Self {
             names,
@@ -56,7 +58,11 @@ impl Workspace {
     }
 
     pub(super) fn open_with(exe: &Path, files: Box<dyn Files>) -> Result<Self> {
-        let claim = Claim::new(Names::of(exe)?, files)?;
+        Self::claim(Names::of(exe)?, files.into())
+    }
+
+    pub(super) fn claim(names: Names, files: Arc<dyn Files>) -> Result<Self> {
+        let claim = Claim::new(names, files)?;
         for stale in [&claim.names.part, &claim.names.new] {
             if is_file(stale) {
                 claim.files.remove(stale)?;
@@ -79,24 +85,56 @@ impl Workspace {
         digest: &Digest,
         version: &Version,
     ) -> Result<Staged> {
-        let Self { claim } = self;
-        let synced = claim.files.sync(&part);
-        drop(part);
-        synced?;
-        let mut file = swap::open_verified(&*claim.files, &claim.names.part, digest)?;
-        if file.metadata()?.len() != size {
-            return Err(Error::DigestMismatch);
-        }
-        if program::version_of(&mut file)?.as_ref() != Some(version) {
-            return Err(Error::WrongVersion);
-        }
-        claim.files.rename_open(&file, &claim.names.new)?;
-        drop(file);
+        self.finish(part, digest, |file| {
+            if file.metadata()?.len() != size {
+                return Err(Error::DigestMismatch);
+            }
+            if program::version_of(file)?.as_ref() != Some(version) {
+                return Err(Error::WrongVersion);
+            }
+            Ok(())
+        })?;
         Ok(Staged {
-            claim,
+            claim: self.claim,
             digest: *digest,
             version: version.clone(),
         })
+    }
+
+    /// Stages a copy of what `source` has left, and checks that the disk has
+    /// what was read. Only the contents are copied, and no other streams such
+    /// as the mark of the web.
+    pub(super) fn stage_copy(self, source: &mut dyn Read) -> Result<(Claim, Digest)> {
+        let mut part = self.create_part()?;
+        let mut is_empty = true;
+        let digest = digest::while_copying(source, |bytes| {
+            is_empty = false;
+            self.claim.files.write(&mut part, bytes)
+        })?;
+        if is_empty {
+            // Most likely a reader that was already read to its end.
+            let why = "there is nothing to install";
+            return Err(io::Error::new(io::ErrorKind::UnexpectedEof, why).into());
+        }
+        self.finish(part, &digest, |_| Ok(()))?;
+        Ok((self.claim, digest))
+    }
+
+    /// Brings the part to the disk, verifies it there and gives it the name
+    /// from which it is installed.
+    fn finish(
+        &self,
+        part: File,
+        digest: &Digest,
+        check: impl FnOnce(&mut File) -> Result<()>,
+    ) -> Result<()> {
+        let Claim { names, files, .. } = &self.claim;
+        let synced = files.sync(&part);
+        drop(part);
+        synced?;
+        let mut file = swap::open_verified(&**files, &names.part, digest)?;
+        check(&mut file)?;
+        Ok(files.rename_open(&file, &names.new)?)
     }
 }
 

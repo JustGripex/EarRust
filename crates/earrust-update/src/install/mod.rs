@@ -2,15 +2,19 @@
 //!
 //! All files are next to the program: see [`names`]. The exchange itself is in
 //! [`swap`], and what is left of an interrupted one goes away in [`clean_up`].
+//! A setup shares all of that, the lock included: see [`mod@place`].
 
 mod files;
 mod launch;
 mod lock;
 mod names;
+mod place;
 mod stage;
 mod startup;
 mod swap;
 
+#[cfg(test)]
+mod place_tests;
 #[cfg(test)]
 mod process_tests;
 #[cfg(test)]
@@ -20,6 +24,7 @@ mod tests;
 
 use std::ffi::OsString;
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 use std::time::Duration;
 
 use crate::{Cancel, Error, Result};
@@ -29,6 +34,7 @@ use names::Names;
 use stage::Claim;
 
 pub use launch::{Predecessor, QUIT_BY_USER, Successor};
+pub use place::{Placed, Swapped, place, remove};
 pub use stage::Staged;
 pub(crate) use stage::Workspace;
 pub use startup::clean_up;
@@ -105,7 +111,7 @@ pub fn put_back(exe: &Path, backup: &Path) -> Result<()> {
         return Ok(());
     }
     let again = || -> Result<()> {
-        let claim = Claim::new(Names::by_backup(exe, backup)?, Box::new(Disk))?;
+        let claim = Claim::new(Names::by_backup(exe, backup)?, Arc::new(Disk))?;
         swap::undo(&*claim.files, &claim.names, backup.to_path_buf())
     };
     again().map_err(|_| Error::RollbackFailed {

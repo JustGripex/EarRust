@@ -64,6 +64,12 @@ pub(super) fn install(files: &dyn Files, names: &Names, digest: &Digest) -> Resu
     }
 }
 
+/// Installs the staged file where there is no program yet.
+pub(super) fn install_first(files: &dyn Files, names: &Names, digest: &Digest) -> Result<()> {
+    let new = open_verified(files, &names.new, digest)?;
+    Ok(files.rename_open(&new, &names.exe)?)
+}
+
 /// Puts the old version back over an installed one that did not start.
 pub(super) fn undo(files: &dyn Files, names: &Names, backup: PathBuf) -> Result<()> {
     // Patiently, unlike when installing: the new version was running until just
@@ -87,7 +93,7 @@ pub(super) fn undo(files: &dyn Files, names: &Names, backup: PathBuf) -> Result<
 }
 
 /// The file of a process that just ended stays locked for a moment.
-fn remove_patiently(files: &dyn Files, path: &Path) -> io::Result<()> {
+pub(super) fn remove_patiently(files: &dyn Files, path: &Path) -> io::Result<()> {
     let deadline = Instant::now() + REMOVE_PATIENCE;
     while is_file(path) {
         match files.remove(path) {

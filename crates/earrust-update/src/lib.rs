@@ -50,6 +50,26 @@
 //! # }
 //! ```
 
+//! A setup puts the program in its place with [`place`] and an uninstall takes
+//! it away with [`remove`]. Both hold the lock of the updater, so that none of
+//! them runs while another one does.
+//!
+//! ```no_run
+//! use std::fs::File;
+//! use std::path::Path;
+//!
+//! # fn register() -> std::io::Result<()> { Ok(()) }
+//! # fn set_up(target: &Path) -> earrust_update::Result<()> {
+//! let mut own_file = File::open(std::env::current_exe()?)?;
+//! let swapped = earrust_update::place(target, &mut own_file)?.swap()?;
+//! match register() {
+//!     Ok(()) => swapped.commit(),
+//!     Err(_) => swapped.undo()?,
+//! }
+//! # Ok(())
+//! # }
+//! ```
+
 #![cfg(windows)]
 
 mod cancel;
@@ -72,8 +92,8 @@ pub use cancel::Cancel;
 pub use endpoint::{ASSET_NAME, Endpoint, REPOSITORY};
 pub use error::{Error, Result};
 pub use install::{
-    HANDOVER_FLAG, Installed, Predecessor, QUIT_BY_USER, Staged, Successor, can_install, clean_up,
-    put_back,
+    HANDOVER_FLAG, Installed, Placed, Predecessor, QUIT_BY_USER, Staged, Successor, Swapped,
+    can_install, clean_up, place, put_back, remove,
 };
 pub use program::embedded_version;
 pub use release::Release;
