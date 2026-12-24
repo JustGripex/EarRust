@@ -224,8 +224,9 @@ as soon as it is in place, after a first installation as well. If none was runni
 until the user chooses *Open EarRust* in the window; a quiet setup starts nothing in that case. If
 something fails, everything is put back as it was, and what was running is started again.
 
-If the user signs out or shuts down meanwhile, Windows waits for the window and shows its reason. What
-can still be cancelled is taken back, the rest is finished. A quiet setup has no window that could give
+If the user signs out or shuts down meanwhile, the window asks Windows to wait and gives a reason,
+which Windows shows after a few seconds. What can still be cancelled is taken back, the rest is
+finished. A quiet setup has no window that could give
 a reason; it asks Windows to be ended after all other programs. While Windows is shutting down no
 EarRust is started again.
 
