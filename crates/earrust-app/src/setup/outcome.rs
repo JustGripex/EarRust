@@ -37,6 +37,10 @@ pub enum Reason {
     /// A running EarRust was asked to quit and has not. Trying again makes
     /// sense, for example after the user has quit it.
     StillRunning,
+    /// The program or its folder is a link to another place. Nothing was touched,
+    /// because replacing or deleting it would only do that to the link; moving
+    /// the folder back to where it was helps.
+    Linked,
     /// This user may not change something there.
     NotWritable,
     DiskFull,
@@ -162,6 +166,7 @@ impl Reason {
             Self::Busy => exit_code::BUSY,
             Self::NewerInstalled(_) => exit_code::NEWER_INSTALLED,
             Self::StillRunning
+            | Self::Linked
             | Self::NotWritable
             | Self::DiskFull
             | Self::OtherUser
@@ -178,8 +183,8 @@ pub enum UninstallOutcome {
     /// it, EarRust is still installed with everything that belongs to it, and
     /// uninstalling can be repeated. Otherwise it is gone apart from that.
     Incomplete(Vec<Left>),
-    /// Windows does not list EarRust. Nothing was touched; a portable copy is
-    /// not an installed one.
+    /// Windows does not list EarRust, and it is not in the usual place either.
+    /// Nothing was touched; a portable copy is not an installed one.
     NotInstalled,
     /// Another setup is running. Nothing was touched.
     Busy,
@@ -190,8 +195,11 @@ pub enum UninstallOutcome {
 pub enum Left {
     /// The program itself. Then nothing else was removed either: it still has
     /// its shortcut, its settings and its entry in Windows, from where
-    /// uninstalling can be started again. It was asked to quit, though.
+    /// uninstalling can be started again. If it was running, it does so again.
     Program(Reason),
+    /// Only together with the one before: it had quit for this, and could not
+    /// be started again.
+    NotRestarted(Reason),
     /// It is still running, although its file is gone, until the user quits it
     /// or signs out. Or it may be: a copy runs that says nothing about itself.
     Running,
@@ -289,6 +297,7 @@ mod tests {
             (Reason::Busy, 1618),
             (Reason::NewerInstalled(Version::new(9, 0, 0)), 1638),
             (Reason::StillRunning, 1),
+            (Reason::Linked, 1),
             (Reason::NotWritable, 1),
             (Reason::DiskFull, 1),
             (Reason::OtherUser, 1),
@@ -317,6 +326,11 @@ mod tests {
             (
                 incomplete(&[Left::Running, Left::Program(Reason::NotWritable)]),
                 1,
+                false,
+            ),
+            (
+                incomplete(&[Left::Program(Reason::Busy), Left::NotRestarted(os(2))]),
+                1618,
                 false,
             ),
             // The program was updating itself.

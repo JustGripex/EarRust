@@ -411,6 +411,7 @@ pub fn describe(reason: &Reason, strings: &'static Strings) -> Option<SharedStri
         Reason::NotWritable => strings.not_writable.into(),
         Reason::DiskFull => strings.setup_no_space.into(),
         Reason::OtherUser => strings.setup_other_user.into(),
+        Reason::Linked => strings.setup_linked.into(),
         Reason::Other {
             code: Some(code), ..
         } => {
@@ -446,7 +447,7 @@ fn explain(failure: &Failure, strings: &'static Strings) -> Vec<Line> {
 /// which has a screen of its own.
 pub fn leftover(left: &Left, strings: &'static Strings) -> Option<Line> {
     Some(match left {
-        Left::Program(_) => return None,
+        Left::Program(_) | Left::NotRestarted(_) => return None,
         Left::Running => Line::new(strings.left_running),
         Left::Startup(_) => Line::new(strings.left_startup),
         Left::Shortcut(_) => Line::new(strings.left_shortcut),

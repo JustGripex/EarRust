@@ -106,6 +106,7 @@ pub static STRINGS: Strings = Strings {
     setup_still_running: "EarRust 仍在執行。請結束後再試一次。",
     setup_no_space: "磁碟機空間不足",
     setup_other_user: "請勿使用「以系統管理員身分執行」，並以將使用 EarRust 的使用者登入後再執行安裝程式。",
+    setup_linked: "EarRust 資料夾是指向其他位置的連結。請將資料夾移回原處後再試一次。",
     setup_error: "Windows 回報了錯誤 ({})",
     setup_unexpected: "發生未預期的錯誤",
     setup_not_undone: "部分變更未能復原",

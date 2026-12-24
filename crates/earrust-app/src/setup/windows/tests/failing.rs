@@ -47,6 +47,12 @@ impl System for Late<'_> {
     fn is_users_desktop(&self) -> io::Result<bool> {
         self.system.is_users_desktop()
     }
+    fn is_same_place(&self, a: &Path, b: &Path) -> bool {
+        self.system.is_same_place(a, b)
+    }
+    fn is_linked(&self, exe: &Path) -> bool {
+        self.system.is_linked(exe)
+    }
     fn program(&self, exe: &Path) -> io::Result<Program> {
         self.system.program(exe)
     }
@@ -55,6 +61,9 @@ impl System for Late<'_> {
     }
     fn place(&self, target: &Path, copied: &mut dyn FnMut(f32)) -> Result<Box<dyn Placed>> {
         self.system.place(target, copied)
+    }
+    fn put_back(&self, target: &Path, backup: &Path) -> Result<()> {
+        self.system.put_back(target, backup)
     }
     fn remove_program(&self, target: &Path, aside: &Path) -> Result<Removed> {
         self.system.remove_program(target, aside)

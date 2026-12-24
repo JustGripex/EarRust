@@ -162,6 +162,7 @@ pub fn install(
         was_running: false,
         patience: PATIENCE,
         recovery: Recovery::Complete,
+        backup: None,
     };
     let result = match &lock {
         Ok(_) => transaction.run(options),
@@ -205,8 +206,10 @@ struct Transaction<'a, 'b> {
     was_running: bool,
     /// How long running copies still have.
     patience: Duration,
-    /// Not complete if a step has failed and could not take itself back.
     recovery: Recovery,
+    /// Where the old program is, if exchanging it has failed and could not take
+    /// itself back.
+    backup: Option<PathBuf>,
 }
 
 impl Transaction<'_, '_> {
@@ -215,6 +218,9 @@ impl Transaction<'_, '_> {
         let version = system.own_version();
         let exe = place_for(system)?;
         self.exe.clone_from(&exe);
+        if system.is_linked(&exe) {
+            return Err(Reason::Linked);
+        }
         self.refuse_newer(&exe, &version)?;
 
         // Before anything is stopped: a full disk is no reason to close
@@ -238,8 +244,8 @@ impl Transaction<'_, '_> {
         self.check_cancel()?;
         let swapped = placed.swap().map_err(|error| {
             let message = error.to_string();
-            if matches!(error, Error::RollbackFailed { .. }) {
-                self.recovery.fail(error);
+            if let Error::RollbackFailed { backup } = error {
+                self.backup = Some(backup);
                 Reason::Other {
                     code: None,
                     message,
@@ -394,7 +400,7 @@ impl Transaction<'_, '_> {
         if !self.undo.is_empty() {
             self.reporter.undoing();
         }
-        let mut stopped = Vec::new();
+        let mut stopped: Vec<Box<dyn Running>> = Vec::new();
         while let Some(step) = self.undo.pop() {
             let undone = match step {
                 Undo::Start(copy) => {
@@ -408,9 +414,19 @@ impl Transaction<'_, '_> {
                 }
                 Undo::Startup(saved) => as_undone(system.restore_startup(&saved)),
             };
-            if let Err(error) = undone {
-                self.recovery.fail(error);
+            match undone {
+                Ok(()) => {}
+                Err(Error::RollbackFailed { backup }) => self.backup = Some(backup),
+                Err(error) => self.recovery.fail(error),
             }
+        }
+        if let Some(backup) = self.backup.take()
+            && system.put_back(&self.exe, &backup).is_err()
+        {
+            // Whatever is in its place now is not started below: it would
+            // delete the backup.
+            self.recovery.fail(Error::RollbackFailed { backup });
+            stopped.retain(|copy| copy.exe().is_some_and(|it| !is_next_to(it, &self.exe)));
         }
         // Not before the old program is back.
         if let Err(error) = self.start_again(&stopped) {

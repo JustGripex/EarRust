@@ -106,6 +106,7 @@ pub static STRINGS: Strings = Strings {
     setup_still_running: "O EarRust ainda está aberto. Saia dele e tente de novo.",
     setup_no_space: "Não há espaço suficiente na unidade",
     setup_other_user: "Execute a instalação sem “Executar como administrador”, na conta de quem vai usar o EarRust.",
+    setup_linked: "A pasta do EarRust é um link para outro local. Mova a pasta de volta e tente de novo.",
     setup_error: "O Windows informou um erro ({})",
     setup_unexpected: "Ocorreu um erro inesperado",
     setup_not_undone: "Nem todas as alterações puderam ser desfeitas",
