@@ -1,0 +1,210 @@
+<div align="center">
+
+<img src="../crates/earrust-app/assets/logo/app-icon.svg" width="112" height="112" alt="EarRust">
+
+# EarRust
+
+**Windows용 앱별 볼륨 믹서**
+
+<!-- languages:start · written by docs/images/languages/generate.py -->
+<p align="center">
+  <a href="../README.md"><picture><source media="(prefers-color-scheme: dark)" srcset="../docs/images/languages/tr-inactive-dark.svg"><img src="../docs/images/languages/tr-inactive-light.svg" alt="Türkçe" height="32"></picture></a>
+  <a href="README.en.md"><picture><source media="(prefers-color-scheme: dark)" srcset="../docs/images/languages/en-inactive-dark.svg"><img src="../docs/images/languages/en-inactive-light.svg" alt="English" height="32"></picture></a>
+  <a href="README.de.md"><picture><source media="(prefers-color-scheme: dark)" srcset="../docs/images/languages/de-inactive-dark.svg"><img src="../docs/images/languages/de-inactive-light.svg" alt="Deutsch" height="32"></picture></a>
+  <a href="README.es.md"><picture><source media="(prefers-color-scheme: dark)" srcset="../docs/images/languages/es-inactive-dark.svg"><img src="../docs/images/languages/es-inactive-light.svg" alt="Español" height="32"></picture></a>
+  <a href="README.fr.md"><picture><source media="(prefers-color-scheme: dark)" srcset="../docs/images/languages/fr-inactive-dark.svg"><img src="../docs/images/languages/fr-inactive-light.svg" alt="Français" height="32"></picture></a>
+  <a href="README.pt-BR.md"><picture><source media="(prefers-color-scheme: dark)" srcset="../docs/images/languages/pt-BR-inactive-dark.svg"><img src="../docs/images/languages/pt-BR-inactive-light.svg" alt="Português (Brasil)" height="32"></picture></a>
+  <br>
+  <a href="README.ru.md"><picture><source media="(prefers-color-scheme: dark)" srcset="../docs/images/languages/ru-inactive-dark.svg"><img src="../docs/images/languages/ru-inactive-light.svg" alt="Русский" height="32"></picture></a>
+  <a href="README.uk.md"><picture><source media="(prefers-color-scheme: dark)" srcset="../docs/images/languages/uk-inactive-dark.svg"><img src="../docs/images/languages/uk-inactive-light.svg" alt="Українська" height="32"></picture></a>
+  <a href="README.ja.md"><picture><source media="(prefers-color-scheme: dark)" srcset="../docs/images/languages/ja-inactive-dark.svg"><img src="../docs/images/languages/ja-inactive-light.svg" alt="日本語" height="32"></picture></a>
+  <a href="#earrust"><picture><source media="(prefers-color-scheme: dark)" srcset="../docs/images/languages/ko-active-dark.svg"><img src="../docs/images/languages/ko-active-light.svg" alt="한국어" height="32"></picture></a>
+  <a href="README.zh-CN.md"><picture><source media="(prefers-color-scheme: dark)" srcset="../docs/images/languages/zh-CN-inactive-dark.svg"><img src="../docs/images/languages/zh-CN-inactive-light.svg" alt="简体中文" height="32"></picture></a>
+  <a href="README.zh-TW.md"><picture><source media="(prefers-color-scheme: dark)" srcset="../docs/images/languages/zh-TW-inactive-dark.svg"><img src="../docs/images/languages/zh-TW-inactive-light.svg" alt="繁體中文" height="32"></picture></a>
+</p>
+<!-- languages:end -->
+
+[![최신 릴리스](https://img.shields.io/github/v/release/JustGripex/EarRust?label=%EC%B5%9C%EC%8B%A0%20%EB%A6%B4%EB%A6%AC%EC%8A%A4&color=2f80ed)](https://github.com/JustGripex/EarRust/releases/latest)
+[![CI](https://github.com/JustGripex/EarRust/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/JustGripex/EarRust/actions/workflows/ci.yml)
+[![플랫폼: Windows 11](https://img.shields.io/badge/%ED%94%8C%EB%9E%AB%ED%8F%BC-Windows%2011-0078D4)](#-다운로드)
+[![라이선스: AGPL-3.0-or-later](https://img.shields.io/badge/%EB%9D%BC%EC%9D%B4%EC%84%A0%EC%8A%A4-AGPL--3.0--or--later-A42E2B?logo=gnu&logoColor=white)](../LICENSE)
+
+[기능](#-기능) · [다운로드](#-다운로드) · [설정](#-설정) · [업데이트](#-업데이트) · [성능](#-성능) · [소스에서 빌드하기](#-소스에서-빌드하기)
+
+</div>
+
+<p align="center">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="../docs/images/flyout-en-dark.png">
+    <img src="../docs/images/flyout-en-light.png" width="372" alt="EarRust 패널. 맨 위에는 볼륨이 64%인 출력 장치와 실시간 스펙트럼이 있고, 그 아래에는 Discord가 사용 중인 마이크가 있다. 앱 목록에는 시스템 소리, Discord, Microsoft Edge, Spotify, 음소거된 Visual Studio Code가 있고, 맨 아래에는 헤드폰으로 출력되는 Steam이 있다.">
+  </picture>
+</p>
+
+[EarTrumpet](https://github.com/File-New-Project/EarTrumpet)에서 영감을 받아 Rust로 처음부터 새로 작성한
+재구현 프로젝트입니다. 설치가 필요 없는 단일 포터블 파일 `earrust.exe`(약 8 MB)로 제공됩니다.
+
+## ✨ 기능
+
+<table>
+<tr>
+<td width="50%" valign="top"><picture><source media="(prefers-color-scheme: dark)" srcset="../docs/images/features/devices-ko-dark.svg"><img src="../docs/images/features/devices-ko-light.svg" width="372" alt="EarRust의 출력 카드를 그린 그림. 장치 목록이 열리고 Headphones가 기본 출력 장치가 된다."></picture><br><b>클릭 한 번으로 출력과 입력 선택</b><br>카드 위쪽의 장치를 클릭하면 장치 목록이 열리고, 선택한 장치가 Windows의 기본 장치가 됩니다.</td>
+<td width="50%" valign="top"><picture><source media="(prefers-color-scheme: dark)" srcset="../docs/images/features/routing-ko-dark.svg"><img src="../docs/images/features/routing-ko-light.svg" width="372" alt="EarRust의 앱 목록을 그린 그림. Discord는 헤드폰으로 보내지고 다른 앱은 스피커에 그대로 남아 있다."></picture><br><b>앱 소리를 다른 장치로 보내기</b><br>앱 행의 버튼을 클릭하거나 행을 마우스 오른쪽 버튼으로 클릭하면 그 아래에 출력 장치 목록이 열립니다. 클릭 한 번으로 앱의 소리를 해당 장치로 보내고, "기본 출력 장치 사용"으로 되돌릴 수 있습니다.</td>
+</tr>
+<tr>
+<td width="50%" valign="top"><picture><source media="(prefers-color-scheme: dark)" srcset="../docs/images/features/spectrum-ko-dark.svg"><img src="../docs/images/features/spectrum-ko-light.svg" width="372" alt="EarRust를 그린 그림. 볼륨 옆에 실시간 스펙트럼이 있고, 재생 중인 모든 앱에 레벨 미터가 있다."></picture><br><b>실시간 스펙트럼</b><br>출력 카드에 재생 중인 소리의 주파수 분포가 표시됩니다.</td>
+<td width="50%" valign="top"><picture><source media="(prefers-color-scheme: dark)" srcset="../docs/images/features/theme-ko-dark.svg"><img src="../docs/images/features/theme-ko-light.svg" width="372" alt="EarRust를 그린 그림. 라이트, 다크, 다른 테마 컬러, 고대비로 바뀐다."></picture><br><b>Windows 테마에 맞춤</b><br>라이트/다크 모드, 테마 컬러, 대비 테마, 텍스트 크기의 변경 사항이 실시간으로 반영됩니다.</td>
+</tr>
+<tr>
+<td width="50%" valign="top"><picture><source media="(prefers-color-scheme: dark)" srcset="../docs/images/features/settings-ko-dark.svg"><img src="../docs/images/features/settings-ko-light.svg" width="372" alt="EarRust의 설정 페이지를 그린 그림. 언어 목록이 열리고 언어가 선택된다."></picture><br><b>패널 안에서 바로 설정</b><br>"애니메이션", "로그인할 때 자동으로 시작", "언어", "자동으로 업데이트 확인"이 한 페이지에 모여 있습니다.</td>
+<td width="50%" valign="top"><picture><source media="(prefers-color-scheme: dark)" srcset="../docs/images/features/update-ko-dark.svg"><img src="../docs/images/features/update-ko-light.svg" width="372" alt="EarRust의 업데이트 카드를 그린 그림. 새 버전이 발견되어 다운로드되고 다시 시작할 준비가 된다."></picture><br><b>자체 업데이트</b><br>GitHub Releases에서 새 버전을 다운로드하고 검증한 다음 스스로를 교체합니다.</td>
+</tr>
+</table>
+
+<table>
+<tr>
+<td width="50%" valign="top"><b>알림 영역에서 대기</b><br>아이콘을 클릭하면 패널이 열리고, 아이콘 위에서 마우스 휠을 돌리면 마스터 볼륨이 바뀝니다.</td>
+<td width="50%" valign="top"><b>앱별 볼륨</b><br>모든 앱에 슬라이더, 음소거 버튼, 실시간 레벨 미터가 있습니다.</td>
+</tr>
+<tr>
+<td width="50%" valign="top"><b>녹음 중인 앱 표시</b><br>입력 카드에 마이크를 사용 중인 앱이 표시됩니다(정보 표시 전용).</td>
+<td width="50%" valign="top"><b>애니메이션</b><br>기본적으로 켜져 있으며 설정에서 끌 수 있습니다.</td>
+</tr>
+<tr>
+<!-- languages: the list in crates/earrust-app/src/strings.rs -->
+<td width="50%" valign="top"><b>12개 인터페이스 언어</b><br>English, Deutsch, Español, Français, Português (Brasil), Türkçe, Русский, Українська, 日本語, 한국어, 简体中文, 繁體中文. 기본적으로 Windows의 언어를 사용합니다.</td>
+<td width="50%" valign="top"><b>단일 파일</b><br>설치할 것이 없습니다. <code>earrust.exe</code>를 다운로드하여 실행하면 됩니다.</td>
+</tr>
+</table>
+
+<sub>표의 그림은 앱 자체의 텍스트와 색상을 바탕으로 스크립트가 만든 것입니다. 맨 위의 스크린샷은 실제 화면으로, 가짜 장치와 앱을 보여 주는 <code>--demo</code> 모드의 영어 인터페이스입니다.</sub>
+
+## 📦 다운로드
+
+[최신 릴리스 페이지](https://github.com/JustGripex/EarRust/releases/latest)에서 `earrust.exe`를 다운로드하여
+실행하세요. 설치 프로그램은 없습니다. 업데이트할 때 파일이 그 자리에서 교체되고 "로그인할 때 자동으로 시작"도
+해당 경로를 기억하므로, 파일을 계속 둘 수 있는 폴더에 넣으세요. Windows 11용으로 작성되었으며
+Windows 10에서는 사용해 보지 않았습니다. 파일에 서명이 없으므로 처음 실행할 때 Windows SmartScreen 경고가
+표시될 수 있습니다.
+
+모든 릴리스에는 `earrust.exe.sha256` 파일이 함께 제공됩니다. 다운로드한 파일의 해시를 이 파일과 비교하려면 다음 명령을 사용하세요.
+
+```powershell
+(Get-FileHash earrust.exe -Algorithm SHA256).Hash
+```
+
+## 🧪 실제 장치를 건드리지 않고 사용해 보기
+
+```powershell
+.\earrust.exe --demo --show
+```
+
+| 옵션 | 기능 |
+| --- | --- |
+| `--demo` | 가짜 장치와 앱으로 실행 |
+| `--read-only` | 실제 장치를 표시하되 아무것도 변경하지 않음 |
+| `--show` | 패널을 바로 열기 |
+| `--settings` | 설정 페이지 열기 |
+| `--theme light\|dark`, `--accent #rrggbb`, `--high-contrast`, `--text-scale 2` | 모양 고정 |
+| `--reduce-motion` | 애니메이션 끄기 |
+| `--lang tr`, `--lang de`, `--lang zh-CN` … | 언어 고정 |
+
+이러한 옵션으로 시작한 EarRust는 평소에 실행하는 EarRust와 별개로 취급되며, 둘을 나란히 실행할 수
+있습니다.
+
+## 🔧 설정
+
+설정은 `%APPDATA%\EarRust\settings.ini`에 `key = value` 형식의 줄로 저장됩니다. 항목은 `animations`,
+`language`, `check_updates`입니다. 파일은 설정을 변경할 때만 기록되며, 인식할 수 없는 줄은
+그대로 유지됩니다. "로그인할 때 자동으로 시작"은 설정 페이지에 있습니다.
+
+## 🔄 업데이트
+
+EarRust는 [이 저장소의 릴리스](https://github.com/JustGripex/EarRust/releases)를 확인합니다.
+새 버전이 있으면 다운로드하여 SHA-256 해시와 파일 자체의 버전 정보를 검증한 다음, 기존 파일이 있던
+자리에 넣습니다. 새 버전이 제대로 시작되지 않으면 이전 파일로 돌아갑니다.
+자동 확인은 설정에서 끌 수 있습니다.
+
+릴리스를 게시하는 절차와 앞으로 절대 변경해서는 안 되는 규칙은
+[docs/RELEASING.md](../docs/RELEASING.md)에 있습니다.
+
+## ⚡ 성능
+
+Ryzen 5 5600X와 143 Hz 디스플레이에서 측정했으며, CPU 값은 코어 하나를 기준으로 한 백분율입니다.
+
+| 상태 | CPU | 메모리 |
+| --- | --- | --- |
+| 알림 영역에서 대기, 패널 닫힘 | 0% | 17–20 MB |
+| 패널 열림, 무음 | 약 1.3% | 약 79 MB |
+| 패널 열림, 스펙트럼 움직임(`--demo`) | 약 5.8% | 약 56 MB |
+
+레벨이 바뀌면 창 전체가 아니라 바뀐 부분만 다시 그리며, 처리할 작업이 없는 디스플레이 프레임은
+건너뜁니다.
+
+## 🔨 소스에서 빌드하기
+
+빌드하고 실행하려면:
+
+```powershell
+cargo run --release -p earrust-app
+```
+
+[위의 옵션](#-실제-장치를-건드리지-않고-사용해-보기)은 `--` 뒤에 지정합니다.
+예: `cargo run --release -p earrust-app -- --demo --show`
+
+개발할 때:
+
+```powershell
+cargo build
+cargo test
+cargo clippy --workspace --all-targets -- -D warnings
+```
+
+GitHub Actions는 푸시할 때마다 동일한 clippy 및 테스트 단계를 실행합니다.
+
+## 💻 명령줄
+
+```powershell
+cargo run -p earrust-cli -- list
+cargo run -p earrust-cli -- app-volume discord 40
+cargo run -p earrust-cli -- watch 30
+```
+
+모든 명령을 보려면 인수 없이 도구를 실행하세요.
+
+## 🧩 아키텍처
+
+모든 COM 개체는 `AudioEngine`이 소유한 단일 스레드에 존재합니다. 인터페이스 계층은
+단순한 데이터(`Snapshot`, `AudioEvent`)를 통해서만 엔진과 통신하므로, 코어를 건드리지 않고 UI 라이브러리를
+교체할 수 있습니다. 스펙트럼은 별도의 전용 스레드에서 출력 장치의 루프백 스트림을 바탕으로 계산되며,
+마이크 스트림은 절대 열지 않습니다.
+
+## 📊 상태
+
+| 계층 | 크레이트 | 상태 |
+| --- | --- | --- |
+| 오디오 엔진(WASAPI) | `crates/earrust-core` | 작동함 |
+| 스펙트럼(루프백 + FFT) | `crates/earrust-spectrum` | 작동함 |
+| Windows 테마 감지 | `crates/earrust-theme` | 작동함 |
+| 앱 아이콘 및 이름 | `crates/earrust-icons` | 작동함 |
+| 업데이트(GitHub Releases) | `crates/earrust-update` | 작동함, 실제 업데이트로는 아직 테스트하지 않음 |
+| 알림 영역 앱(GPUI) | `crates/earrust-app` | 작동함, 실제로 사용하며 테스트 중 |
+| 명령줄 도구 | `crates/earrust-cli` | 작동함 |
+
+## 🙏 감사의 말
+
+문서화되지 않은 Windows 오디오 정책 인터페이스의 레이아웃과 로그 볼륨 곡선은
+MIT 라이선스로 배포되는 [EarTrumpet](https://github.com/File-New-Project/EarTrumpet) 프로젝트의 것을 바탕으로 수정했습니다.
+
+## 📄 라이선스
+
+Copyright (C) 2026 JustGripex
+
+EarRust는 자유 소프트웨어입니다. 자유 소프트웨어 재단(Free Software Foundation)이 발표한 GNU Affero General
+Public License 버전 3 또는 (선택에 따라) 그 이후 버전의 조건에 따라 재배포하거나 수정할 수 있습니다.
+이 프로그램은 어떠한 보증도 없이 배포됩니다. 자세한 내용은
+[LICENSE](../LICENSE)를 참조하세요.
+
+<div align="center">
+<br>
+<sub>EarRust · Windows용 앱별 볼륨 믹서 · © 2026 JustGripex</sub>
+</div>

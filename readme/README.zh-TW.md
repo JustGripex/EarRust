@@ -1,0 +1,210 @@
+<div align="center">
+
+<img src="../crates/earrust-app/assets/logo/app-icon.svg" width="112" height="112" alt="EarRust">
+
+# EarRust
+
+**適用於 Windows 的混音程式，可個別調整每個應用程式的音量**
+
+<!-- languages:start · written by docs/images/languages/generate.py -->
+<p align="center">
+  <a href="../README.md"><picture><source media="(prefers-color-scheme: dark)" srcset="../docs/images/languages/tr-inactive-dark.svg"><img src="../docs/images/languages/tr-inactive-light.svg" alt="Türkçe" height="32"></picture></a>
+  <a href="README.en.md"><picture><source media="(prefers-color-scheme: dark)" srcset="../docs/images/languages/en-inactive-dark.svg"><img src="../docs/images/languages/en-inactive-light.svg" alt="English" height="32"></picture></a>
+  <a href="README.de.md"><picture><source media="(prefers-color-scheme: dark)" srcset="../docs/images/languages/de-inactive-dark.svg"><img src="../docs/images/languages/de-inactive-light.svg" alt="Deutsch" height="32"></picture></a>
+  <a href="README.es.md"><picture><source media="(prefers-color-scheme: dark)" srcset="../docs/images/languages/es-inactive-dark.svg"><img src="../docs/images/languages/es-inactive-light.svg" alt="Español" height="32"></picture></a>
+  <a href="README.fr.md"><picture><source media="(prefers-color-scheme: dark)" srcset="../docs/images/languages/fr-inactive-dark.svg"><img src="../docs/images/languages/fr-inactive-light.svg" alt="Français" height="32"></picture></a>
+  <a href="README.pt-BR.md"><picture><source media="(prefers-color-scheme: dark)" srcset="../docs/images/languages/pt-BR-inactive-dark.svg"><img src="../docs/images/languages/pt-BR-inactive-light.svg" alt="Português (Brasil)" height="32"></picture></a>
+  <br>
+  <a href="README.ru.md"><picture><source media="(prefers-color-scheme: dark)" srcset="../docs/images/languages/ru-inactive-dark.svg"><img src="../docs/images/languages/ru-inactive-light.svg" alt="Русский" height="32"></picture></a>
+  <a href="README.uk.md"><picture><source media="(prefers-color-scheme: dark)" srcset="../docs/images/languages/uk-inactive-dark.svg"><img src="../docs/images/languages/uk-inactive-light.svg" alt="Українська" height="32"></picture></a>
+  <a href="README.ja.md"><picture><source media="(prefers-color-scheme: dark)" srcset="../docs/images/languages/ja-inactive-dark.svg"><img src="../docs/images/languages/ja-inactive-light.svg" alt="日本語" height="32"></picture></a>
+  <a href="README.ko.md"><picture><source media="(prefers-color-scheme: dark)" srcset="../docs/images/languages/ko-inactive-dark.svg"><img src="../docs/images/languages/ko-inactive-light.svg" alt="한국어" height="32"></picture></a>
+  <a href="README.zh-CN.md"><picture><source media="(prefers-color-scheme: dark)" srcset="../docs/images/languages/zh-CN-inactive-dark.svg"><img src="../docs/images/languages/zh-CN-inactive-light.svg" alt="简体中文" height="32"></picture></a>
+  <a href="#earrust"><picture><source media="(prefers-color-scheme: dark)" srcset="../docs/images/languages/zh-TW-active-dark.svg"><img src="../docs/images/languages/zh-TW-active-light.svg" alt="繁體中文" height="32"></picture></a>
+</p>
+<!-- languages:end -->
+
+[![最新版本](https://img.shields.io/github/v/release/JustGripex/EarRust?label=%E6%9C%80%E6%96%B0%E7%89%88%E6%9C%AC&color=2f80ed)](https://github.com/JustGripex/EarRust/releases/latest)
+[![CI](https://github.com/JustGripex/EarRust/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/JustGripex/EarRust/actions/workflows/ci.yml)
+[![平台：Windows 11](https://img.shields.io/badge/%E5%B9%B3%E5%8F%B0-Windows%2011-0078D4)](#-下載)
+[![授權：AGPL-3.0-or-later](https://img.shields.io/badge/%E6%8E%88%E6%AC%8A-AGPL--3.0--or--later-A42E2B?logo=gnu&logoColor=white)](../LICENSE)
+
+[功能特色](#-功能特色) · [下載](#-下載) · [設定](#-設定) · [更新](#-更新) · [效能](#-效能) · [從原始碼建置](#-從原始碼建置)
+
+</div>
+
+<p align="center">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="../docs/images/flyout-en-dark.png">
+    <img src="../docs/images/flyout-en-light.png" width="372" alt="EarRust 面板。最上方是音量 64% 的輸出裝置與即時頻譜，下方是 Discord 正在使用的麥克風。應用程式清單列出系統音效、Discord、Microsoft Edge、Spotify，以及已靜音的 Visual Studio Code，最底下則是輸出到耳機的 Steam。">
+  </picture>
+</p>
+
+本專案的靈感來自 [EarTrumpet](https://github.com/File-New-Project/EarTrumpet)，是以 Rust
+從頭撰寫的重新實作。只有一個可攜式的 `earrust.exe`（約 8 MB），不需要安裝。
+
+## ✨ 功能特色
+
+<table>
+<tr>
+<td width="50%" valign="top"><picture><source media="(prefers-color-scheme: dark)" srcset="../docs/images/features/devices-zh-TW-dark.svg"><img src="../docs/images/features/devices-zh-TW-light.svg" width="372" alt="EarRust 輸出卡片的示意圖：裝置清單展開，Headphones 成為預設輸出裝置。"></picture><br><b>按一下就能選擇輸出與輸入</b><br>按一下卡片上方的裝置，就會開啟裝置清單；選取的裝置會成為 Windows 的預設裝置。</td>
+<td width="50%" valign="top"><picture><source media="(prefers-color-scheme: dark)" srcset="../docs/images/features/routing-zh-TW-dark.svg"><img src="../docs/images/features/routing-zh-TW-light.svg" width="372" alt="EarRust 應用程式清單的示意圖：Discord 改為輸出到耳機，其他應用程式仍使用喇叭。"></picture><br><b>將應用程式輸出到其他裝置</b><br>按列中的按鈕或按一下滑鼠右鍵，就會在該列下方開啟輸出裝置清單；按一下即可將應用程式的聲音送到該裝置，選擇「跟隨預設裝置」則會恢復原狀。</td>
+</tr>
+<tr>
+<td width="50%" valign="top"><picture><source media="(prefers-color-scheme: dark)" srcset="../docs/images/features/spectrum-zh-TW-dark.svg"><img src="../docs/images/features/spectrum-zh-TW-light.svg" width="372" alt="EarRust 的示意圖：音量旁顯示即時頻譜，每個正在播放的應用程式都有音量指示器。"></picture><br><b>即時頻譜</b><br>輸出卡片會顯示目前播放聲音的頻率分布。</td>
+<td width="50%" valign="top"><picture><source media="(prefers-color-scheme: dark)" srcset="../docs/images/features/theme-zh-TW-dark.svg"><img src="../docs/images/features/theme-zh-TW-light.svg" width="372" alt="EarRust 的示意圖：在淺色、深色、另一種輔色與高對比之間切換。"></picture><br><b>跟隨 Windows 佈景主題</b><br>即時跟隨淺色/深色模式、輔色、對比佈景主題與文字大小。</td>
+</tr>
+<tr>
+<td width="50%" valign="top"><picture><source media="(prefers-color-scheme: dark)" srcset="../docs/images/features/settings-zh-TW-dark.svg"><img src="../docs/images/features/settings-zh-TW-light.svg" width="372" alt="EarRust 設定頁面的示意圖：語言清單展開，並選取其中一種語言。"></picture><br><b>設定就在面板裡</b><br>動畫效果、登入 Windows 時啟動、語言與自動檢查更新都集中在同一頁。</td>
+<td width="50%" valign="top"><picture><source media="(prefers-color-scheme: dark)" srcset="../docs/images/features/update-zh-TW-dark.svg"><img src="../docs/images/features/update-zh-TW-light.svg" width="372" alt="EarRust 更新卡片的示意圖：找到新版本，下載完成，等待重新啟動。"></picture><br><b>自行更新</b><br>從 GitHub Releases 下載新版本，驗證後取代自身。</td>
+</tr>
+</table>
+
+<table>
+<tr>
+<td width="50%" valign="top"><b>常駐於通知區域</b><br>按一下圖示即可開啟面板；在圖示上捲動滑鼠滾輪可調整主音量。</td>
+<td width="50%" valign="top"><b>個別應用程式音量</b><br>每個應用程式都有音量滑桿、靜音按鈕與即時音量指示器。</td>
+</tr>
+<tr>
+<td width="50%" valign="top"><b>誰在錄音</b><br>輸入卡片會顯示正在使用麥克風的應用程式（僅供參考）。</td>
+<td width="50%" valign="top"><b>動畫效果</b><br>預設為開啟，可在設定中關閉。</td>
+</tr>
+<tr>
+<!-- languages: the list in crates/earrust-app/src/strings.rs -->
+<td width="50%" valign="top"><b>12 種介面語言</b><br>English、Deutsch、Español、Français、Português (Brasil)、Türkçe、Русский、Українська、日本語、한국어、简体中文與繁體中文。預設使用 Windows 的語言。</td>
+<td width="50%" valign="top"><b>單一檔案</b><br>不需要安裝；下載 <code>earrust.exe</code> 後直接執行即可。</td>
+</tr>
+</table>
+
+<sub>表格中的圖片是由指令碼依據應用程式本身的文字與顏色產生的示意圖。最上方的螢幕擷取畫面則是真實的：英文介面，在 <code>--demo</code> 模式下拍攝，此模式會顯示虛構的裝置與應用程式。</sub>
+
+## 📦 下載
+
+請從[最新版本的頁面](https://github.com/JustGripex/EarRust/releases/latest)下載 `earrust.exe`
+並執行。沒有安裝程式；請將檔案放在可以長期存放的資料夾，因為更新時會在原位置取代該檔案，「登入 Windows 時啟動」也會記住這個路徑。EarRust 是針對
+Windows 11 撰寫，並未在
+Windows 10 上試用過。檔案沒有數位簽章，因此第一次執行時
+Windows SmartScreen 可能會顯示警告。
+
+每個版本都附有 `earrust.exe.sha256` 檔案。若要將下載檔案的雜湊值與它比對，請執行：
+
+```powershell
+(Get-FileHash earrust.exe -Algorithm SHA256).Hash
+```
+
+## 🧪 在不影響實際裝置的情況下試用
+
+```powershell
+.\earrust.exe --demo --show
+```
+
+| 選項 | 作用 |
+| --- | --- |
+| `--demo` | 使用虛構的裝置與應用程式執行 |
+| `--read-only` | 顯示實際裝置，但不做任何變更 |
+| `--show` | 立即開啟面板 |
+| `--settings` | 開啟設定頁面 |
+| `--theme light\|dark`, `--accent #rrggbb`, `--high-contrast`, `--text-scale 2` | 固定外觀 |
+| `--reduce-motion` | 關閉動畫效果 |
+| `--lang tr`, `--lang de`, `--lang zh-CN` … | 固定語言 |
+
+以這些選項啟動的 EarRust
+與平常執行的那一份各自獨立，兩者可以同時執行。
+
+## 🔧 設定
+
+設定以 `key = value` 的格式逐行儲存在 `%APPDATA%\EarRust\settings.ini` 中，包括 `animations`、
+`language` 與 `check_updates`
+三項。只有在變更設定時才會寫入這個檔案；無法辨識的行會原封不動地保留。「登入 Windows 時啟動」位於設定頁面。
+
+## 🔄 更新
+
+EarRust 會檢查[這個儲存庫的發行版本](https://github.com/JustGripex/EarRust/releases)。如果有較新的版本，就會下載並驗證其 SHA-256
+雜湊值與檔案本身的版本資訊，再將新檔案放到 EarRust
+自身所在的位置。如果新版本未能正常啟動，舊檔案會還原回來。自動檢查可以在 EarRust
+的設定中關閉。
+
+發行新版本的步驟，以及今後絕不能再變更的規則，請參閱
+[docs/RELEASING.md](../docs/RELEASING.md)。
+
+## ⚡ 效能
+
+在配備 Ryzen 5 5600X 與 143 Hz 螢幕的電腦上測得；數值為占用單一核心的百分比：
+
+| 狀態 | CPU | 記憶體 |
+| --- | --- | --- |
+| 在通知區域，面板關閉 | 0% | 17–20 MB |
+| 面板開啟，沒有聲音 | 約 1.3% | 約 79 MB |
+| 面板開啟，頻譜跳動（`--demo`） | 約 5.8% | 約 56 MB |
+
+音量指示器變動時，EarRust
+只會重繪有變化的部分，而不是整個視窗；沒有工作要做的顯示影格會直接略過。
+
+## 🔨 從原始碼建置
+
+建置並執行：
+
+```powershell
+cargo run --release -p earrust-app
+```
+
+[上述選項](#-在不影響實際裝置的情況下試用)要寫在 `--`
+之後，例如 `cargo run --release -p earrust-app -- --demo --show`。
+
+開發時：
+
+```powershell
+cargo build
+cargo test
+cargo clippy --workspace --all-targets -- -D warnings
+```
+
+每次推送時，GitHub Actions 都會執行相同的 clippy 與測試步驟。
+
+## 💻 命令列
+
+```powershell
+cargo run -p earrust-cli -- list
+cargo run -p earrust-cli -- app-volume discord 40
+cargo run -p earrust-cli -- watch 30
+```
+
+不加引數執行這個工具，即可查看所有命令。
+
+## 🧩 架構
+
+所有 COM 物件都存在於同一個執行緒上，該執行緒由 `AudioEngine`
+擁有。介面層只透過單純的資料（`Snapshot`、`AudioEvent`）與引擎溝通，因此更換 UI
+函式庫時不必更動核心。頻譜在專屬的執行緒上計算，資料來自輸出裝置的 loopback
+串流；麥克風串流則從不開啟。
+
+## 📊 狀態
+
+| 層級 | Crate | 狀態 |
+| --- | --- | --- |
+| 音訊引擎 (WASAPI) | `crates/earrust-core` | 可運作 |
+| 頻譜 (loopback + FFT) | `crates/earrust-spectrum` | 可運作 |
+| Windows 佈景主題偵測 | `crates/earrust-theme` | 可運作 |
+| 應用程式圖示與名稱 | `crates/earrust-icons` | 可運作 |
+| 更新 (GitHub Releases) | `crates/earrust-update` | 可運作，尚未以真正的更新測試過 |
+| 通知區域應用程式 (GPUI) | `crates/earrust-app` | 可運作，正在實際使用中測試 |
+| 命令列工具 | `crates/earrust-cli` | 可運作 |
+
+## 🙏 致謝
+
+未列入官方文件的 Windows 音訊原則介面配置，以及對數音量曲線，皆改編自採用 MIT
+授權的 [EarTrumpet](https://github.com/File-New-Project/EarTrumpet) 專案。
+
+## 📄 授權條款
+
+Copyright (C) 2026 JustGripex
+
+EarRust 是自由軟體：你可以依據自由軟體基金會（Free Software Foundation）發布的 GNU Affero
+通用公共授權條款（第 3 版，或由你選擇的任何後續版本），重新散布及/或修改本程式。散布 EarRust
+時不提供任何擔保。詳情請參閱
+[LICENSE](../LICENSE)。
+
+<div align="center">
+<br>
+<sub>EarRust · 適用於 Windows 的混音程式，可個別調整每個應用程式的音量 · © 2026 JustGripex</sub>
+</div>

@@ -1,26 +1,86 @@
+<div align="center">
+
+<img src="crates/earrust-app/assets/logo/app-icon.svg" width="112" height="112" alt="EarRust">
+
 # EarRust
 
-Windows için uygulama bazlı ses karıştırıcı. [EarTrumpet](https://github.com/File-New-Project/EarTrumpet)'ten
-esinlenen, Rust ile sıfırdan yazılan bir yeniden uygulama. Tek bir taşınabilir `earrust.exe`
-(yaklaşık 8 MB), kurulum gerektirmez.
+**Windows için uygulama bazlı ses karıştırıcı**
 
-## Neler yapar
+<!-- languages:start · written by docs/images/languages/generate.py -->
+<p align="center">
+  <a href="#earrust"><picture><source media="(prefers-color-scheme: dark)" srcset="docs/images/languages/tr-active-dark.svg"><img src="docs/images/languages/tr-active-light.svg" alt="Türkçe" height="32"></picture></a>
+  <a href="readme/README.en.md"><picture><source media="(prefers-color-scheme: dark)" srcset="docs/images/languages/en-inactive-dark.svg"><img src="docs/images/languages/en-inactive-light.svg" alt="English" height="32"></picture></a>
+  <a href="readme/README.de.md"><picture><source media="(prefers-color-scheme: dark)" srcset="docs/images/languages/de-inactive-dark.svg"><img src="docs/images/languages/de-inactive-light.svg" alt="Deutsch" height="32"></picture></a>
+  <a href="readme/README.es.md"><picture><source media="(prefers-color-scheme: dark)" srcset="docs/images/languages/es-inactive-dark.svg"><img src="docs/images/languages/es-inactive-light.svg" alt="Español" height="32"></picture></a>
+  <a href="readme/README.fr.md"><picture><source media="(prefers-color-scheme: dark)" srcset="docs/images/languages/fr-inactive-dark.svg"><img src="docs/images/languages/fr-inactive-light.svg" alt="Français" height="32"></picture></a>
+  <a href="readme/README.pt-BR.md"><picture><source media="(prefers-color-scheme: dark)" srcset="docs/images/languages/pt-BR-inactive-dark.svg"><img src="docs/images/languages/pt-BR-inactive-light.svg" alt="Português (Brasil)" height="32"></picture></a>
+  <br>
+  <a href="readme/README.ru.md"><picture><source media="(prefers-color-scheme: dark)" srcset="docs/images/languages/ru-inactive-dark.svg"><img src="docs/images/languages/ru-inactive-light.svg" alt="Русский" height="32"></picture></a>
+  <a href="readme/README.uk.md"><picture><source media="(prefers-color-scheme: dark)" srcset="docs/images/languages/uk-inactive-dark.svg"><img src="docs/images/languages/uk-inactive-light.svg" alt="Українська" height="32"></picture></a>
+  <a href="readme/README.ja.md"><picture><source media="(prefers-color-scheme: dark)" srcset="docs/images/languages/ja-inactive-dark.svg"><img src="docs/images/languages/ja-inactive-light.svg" alt="日本語" height="32"></picture></a>
+  <a href="readme/README.ko.md"><picture><source media="(prefers-color-scheme: dark)" srcset="docs/images/languages/ko-inactive-dark.svg"><img src="docs/images/languages/ko-inactive-light.svg" alt="한국어" height="32"></picture></a>
+  <a href="readme/README.zh-CN.md"><picture><source media="(prefers-color-scheme: dark)" srcset="docs/images/languages/zh-CN-inactive-dark.svg"><img src="docs/images/languages/zh-CN-inactive-light.svg" alt="简体中文" height="32"></picture></a>
+  <a href="readme/README.zh-TW.md"><picture><source media="(prefers-color-scheme: dark)" srcset="docs/images/languages/zh-TW-inactive-dark.svg"><img src="docs/images/languages/zh-TW-inactive-light.svg" alt="繁體中文" height="32"></picture></a>
+</p>
+<!-- languages:end -->
 
-- **Tepside bekler.** Simgeye tıklayınca panel açılır; simgenin üzerinde tekerlek ana sesi değiştirir.
-- **Çıkış ve giriş tek tıkla seçilir.** Kartın üstündeki cihaza tıklayınca cihaz listesi açılır,
-  seçilen cihaz Windows'un varsayılanı olur.
-- **Uygulama bazında ses.** Her uygulama için kaydırıcı, sessize alma ve canlı seviye göstergesi.
-- **Uygulamayı başka cihaza yönlendirme.** Satırdaki düğme ya da sağ tık, çıkış cihazlarının
-  listesini satırın altında açar; tek tıkla uygulamanın sesi o cihaza gider, "Varsayılanı izle"
-  ile geri döner.
-- **Canlı spektrum.** Çıkış kartı, o an çalan sesin frekans dağılımını gösterir.
-- **Kim kayıt yapıyor.** Giriş kartı mikrofonu kullanan uygulamaları gösterir (yalnızca bilgi).
-- **Windows temasına uyar.** Açık/koyu mod, vurgu rengi, karşıtlık temaları ve metin boyutu canlı izlenir.
-- **Animasyonlar** varsayılan olarak açıktır, ayarlardan kapatılabilir.
-- **Kendini günceller.** Yeni sürümü GitHub Releases'ten indirir, doğrular ve kendini değiştirir.
-- **Türkçe ve İngilizce.** Varsayılan olarak Windows'un dilini kullanır.
+[![Son sürüm](https://img.shields.io/github/v/release/JustGripex/EarRust?label=son%20s%C3%BCr%C3%BCm&color=2f80ed)](https://github.com/JustGripex/EarRust/releases/latest)
+[![CI](https://github.com/JustGripex/EarRust/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/JustGripex/EarRust/actions/workflows/ci.yml)
+[![Platform: Windows 11](https://img.shields.io/badge/platform-Windows%2011-0078D4)](#indirme)
+[![Lisans: AGPL-3.0-or-later](https://img.shields.io/badge/lisans-AGPL--3.0--or--later-A42E2B?logo=gnu&logoColor=white)](LICENSE)
 
-## İndirme
+[Neler yapar](#-neler-yapar) · [İndirme](#indirme) · [Ayarlar](#-ayarlar) · [Güncelleme](#-güncelleme) · [Performans](#-performans) · [Kaynaktan derleme](#-kaynaktan-derleme)
+
+</div>
+
+<p align="center">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="docs/images/flyout-tr-dark.png">
+    <img src="docs/images/flyout-tr-light.png" width="372" alt="EarRust paneli. Üstte sesi %64 olan çıkış cihazı ve canlı spektrum, altında Discord'un kullandığı mikrofon. Uygulama listesinde Sistem Sesleri, Discord, Microsoft Edge, Spotify ve sessize alınmış Visual Studio Code; en altta kulaklığa yönlendirilmiş Steam.">
+  </picture>
+</p>
+
+[EarTrumpet](https://github.com/File-New-Project/EarTrumpet)'ten esinlenen, Rust ile sıfırdan
+yazılan bir yeniden uygulama. Tek bir taşınabilir `earrust.exe` (yaklaşık 8 MB), kurulum gerektirmez.
+
+## ✨ Neler yapar
+
+<table>
+<tr>
+<td width="50%" valign="top"><picture><source media="(prefers-color-scheme: dark)" srcset="docs/images/features/devices-tr-dark.svg"><img src="docs/images/features/devices-tr-light.svg" width="372" alt="EarRust&#x27;ın çıkış kartının çizimi: cihaz listesi açılıyor ve Headphones varsayılan çıkış oluyor."></picture><br><b>Çıkış ve giriş tek tıkla seçilir</b><br>Kartın üstündeki cihaza tıklayınca cihaz listesi açılır, seçilen cihaz Windows'un varsayılanı olur.</td>
+<td width="50%" valign="top"><picture><source media="(prefers-color-scheme: dark)" srcset="docs/images/features/routing-tr-dark.svg"><img src="docs/images/features/routing-tr-light.svg" width="372" alt="EarRust&#x27;ın uygulama listesinin çizimi: Discord kulaklığa gönderiliyor, diğer uygulamalar hoparlörde kalıyor."></picture><br><b>Uygulamayı başka cihaza yönlendirme</b><br>Satırdaki düğme ya da sağ tık, çıkış cihazlarının listesini satırın altında açar; tek tıkla uygulamanın sesi o cihaza gider, "Varsayılanı izle" ile geri döner.</td>
+</tr>
+<tr>
+<td width="50%" valign="top"><picture><source media="(prefers-color-scheme: dark)" srcset="docs/images/features/spectrum-tr-dark.svg"><img src="docs/images/features/spectrum-tr-light.svg" width="372" alt="EarRust çizimi: ses düzeyinin yanında canlı spektrum ve çalan her uygulamada bir seviye göstergesi."></picture><br><b>Canlı spektrum</b><br>Çıkış kartı, o an çalan sesin frekans dağılımını gösterir.</td>
+<td width="50%" valign="top"><picture><source media="(prefers-color-scheme: dark)" srcset="docs/images/features/theme-tr-dark.svg"><img src="docs/images/features/theme-tr-light.svg" width="372" alt="EarRust çizimi: açık tema, koyu tema, başka bir vurgu rengi ve yüksek karşıtlık arasında geçiş."></picture><br><b>Windows temasına uyar</b><br>Açık/koyu mod, vurgu rengi, karşıtlık temaları ve metin boyutu canlı izlenir.</td>
+</tr>
+<tr>
+<td width="50%" valign="top"><picture><source media="(prefers-color-scheme: dark)" srcset="docs/images/features/settings-tr-dark.svg"><img src="docs/images/features/settings-tr-light.svg" width="372" alt="EarRust&#x27;ın ayarlar sayfasının çizimi: dil listesi açılıyor ve bir dil seçiliyor."></picture><br><b>Ayarlar panelin içinde</b><br>Animasyonlar, Windows ile başlatma, dil ve otomatik güncelleme denetimi tek sayfadadır.</td>
+<td width="50%" valign="top"><picture><source media="(prefers-color-scheme: dark)" srcset="docs/images/features/update-tr-dark.svg"><img src="docs/images/features/update-tr-light.svg" width="372" alt="EarRust&#x27;ın güncelleme kartının çizimi: yeni sürüm bulunuyor, indiriliyor ve yeniden başlatmaya hazır hâle geliyor."></picture><br><b>Kendini günceller</b><br>Yeni sürümü GitHub Releases'ten indirir, doğrular ve kendini değiştirir.</td>
+</tr>
+</table>
+
+<table>
+<tr>
+<td width="50%" valign="top"><b>Tepside bekler</b><br>Simgeye tıklayınca panel açılır; simgenin üzerinde tekerlek ana sesi değiştirir.</td>
+<td width="50%" valign="top"><b>Uygulama bazında ses</b><br>Her uygulama için kaydırıcı, sessize alma ve canlı seviye göstergesi.</td>
+</tr>
+<tr>
+<td width="50%" valign="top"><b>Kim kayıt yapıyor</b><br>Giriş kartı mikrofonu kullanan uygulamaları gösterir (yalnızca bilgi).</td>
+<td width="50%" valign="top"><b>Animasyonlar</b><br>Varsayılan olarak açıktır, ayarlardan kapatılabilir.</td>
+</tr>
+<tr>
+<!-- languages: the list in crates/earrust-app/src/strings.rs -->
+<td width="50%" valign="top"><b>12 arayüz dili</b><br>English, Deutsch, Español, Français, Português (Brasil), Türkçe, Русский, Українська, 日本語, 한국어, 简体中文 ve 繁體中文. Varsayılan olarak Windows'un dilini kullanır.</td>
+<td width="50%" valign="top"><b>Tek dosya</b><br>Kurulum yoktur; <code>earrust.exe</code> dosyasını indirip çalıştırmak yeterlidir.</td>
+</tr>
+</table>
+
+<sub>Tablodaki görseller, bir betiğin uygulamanın kendi metinlerinden ve renklerinden ürettiği çizimlerdir. En üstteki ekran görüntüsü gerçektir; uydurma cihazlar ve uygulamalar gösteren <code>--demo</code> kipinde alındı.</sub>
+
+<a id="indirme"></a>
+
+## 📦 İndirme
 
 [Son sürümün sayfasından](https://github.com/JustGripex/EarRust/releases/latest) `earrust.exe`
 dosyasını indirip çalıştırın. Kurulum yoktur; dosyayı kalıcı duracağı bir klasöre koyun, çünkü
@@ -28,31 +88,18 @@ güncellemeler dosyayı olduğu yerde değiştirir ve "Windows ile başlat" o yo
 için yazıldı; Windows 10'da denenmedi. Dosya imzalı değildir, bu yüzden ilk çalıştırmada Windows
 SmartScreen uyarı gösterebilir.
 
-Her sürümün yanında `earrust.exe.sha256` dosyası bulunur:
+Her sürümün yanında `earrust.exe.sha256` dosyası bulunur. İndirdiğiniz dosyanın özetini onunla
+karşılaştırmak için:
 
 ```powershell
 (Get-FileHash earrust.exe -Algorithm SHA256).Hash
 ```
 
-## Durum
-
-| Katman | Crate | Durum |
-| --- | --- | --- |
-| Ses motoru (WASAPI) | `crates/earrust-core` | Çalışıyor |
-| Spektrum (loopback + FFT) | `crates/earrust-spectrum` | Çalışıyor |
-| Windows tema algılama | `crates/earrust-theme` | Çalışıyor |
-| Uygulama simgeleri ve adları | `crates/earrust-icons` | Çalışıyor |
-| Güncelleme (GitHub Releases) | `crates/earrust-update` | Çalışıyor, gerçek bir güncellemeyle henüz sınanmadı |
-| Tepsi uygulaması (GPUI) | `crates/earrust-app` | Çalışıyor, gerçek kullanımda sınanıyor |
-| Komut satırı aracı | `crates/earrust-cli` | Çalışıyor |
-
-## Kaynaktan çalıştırma
+## 🧪 Gerçek cihazlara dokunmadan deneme
 
 ```powershell
-cargo run --release -p earrust-app
+.\earrust.exe --demo --show
 ```
-
-Gerçek cihazlara dokunmadan denemek için:
 
 | Seçenek | Ne yapar |
 | --- | --- |
@@ -62,17 +109,17 @@ Gerçek cihazlara dokunmadan denemek için:
 | `--settings` | Ayarlar sayfasını açar |
 | `--theme light\|dark`, `--accent #rrggbb`, `--high-contrast`, `--text-scale 2` | Görünümü sabitler |
 | `--reduce-motion` | Animasyonları kapatır |
-| `--lang tr\|en` | Dili sabitler |
+| `--lang tr`, `--lang de`, `--lang zh-CN` … | Dili sabitler |
 
 Bu seçeneklerle başlayan kopya, asıl çalışan EarRust'tan ayrı sayılır; ikisi yan yana çalışabilir.
 
-## Ayarlar
+## 🔧 Ayarlar
 
 Ayarlar `%APPDATA%\EarRust\settings.ini` dosyasında `anahtar = değer` satırları olarak durur:
 `animations`, `language` ve `check_updates`. Dosya yalnızca bir ayar değiştirildiğinde yazılır;
 tanınmayan satırlar olduğu gibi korunur. "Windows ile başlat" seçeneği ayarlar sayfasındadır.
 
-## Güncelleme
+## 🔄 Güncelleme
 
 EarRust [bu deponun sürümlerini](https://github.com/JustGripex/EarRust/releases) denetler. Daha yeni
 bir sürüm varsa indirir, SHA-256 özetini ve dosyanın kendi sürüm bilgisini doğrular, sonra kendi
@@ -82,7 +129,7 @@ kapatılabilir.
 Sürüm yayımlama adımları ve bir daha değiştirilmemesi gereken kurallar
 [docs/RELEASING.md](docs/RELEASING.md) dosyasındadır.
 
-## Performans
+## ⚡ Performans
 
 Ryzen 5 5600X, 143 Hz ekranda ölçüldü; bir çekirdeğin yüzdesi:
 
@@ -95,7 +142,18 @@ Ryzen 5 5600X, 143 Hz ekranda ölçüldü; bir çekirdeğin yüzdesi:
 Seviyeler değişirken pencerenin tamamı değil, yalnızca değişen parçalar yeniden çizilir; yapacak iş
 olmayan ekran kareleri atlanır.
 
-## Derleme
+## 🔨 Kaynaktan derleme
+
+Derleyip çalıştırmak için:
+
+```powershell
+cargo run --release -p earrust-app
+```
+
+[Yukarıdaki seçenekler](#-gerçek-cihazlara-dokunmadan-deneme) `--` işaretinden sonra yazılır:
+`cargo run --release -p earrust-app -- --demo --show`.
+
+Geliştirirken:
 
 ```powershell
 cargo build
@@ -105,7 +163,7 @@ cargo clippy --workspace --all-targets -- -D warnings
 
 Her gönderimde GitHub Actions aynı clippy ve test adımlarını çalıştırır.
 
-## Komut satırı
+## 💻 Komut satırı
 
 ```powershell
 cargo run -p earrust-cli -- list
@@ -115,19 +173,31 @@ cargo run -p earrust-cli -- watch 30
 
 Tüm komutlar için aracı argümansız çalıştırın.
 
-## Mimari
+## 🧩 Mimari
 
 Tüm COM nesneleri `AudioEngine`'in sahip olduğu tek bir iş parçacığında yaşar. Arayüz katmanı
 motorla yalnızca düz veri (`Snapshot`, `AudioEvent`) üzerinden konuşur; bu sayede arayüz
 kütüphanesi çekirdeğe dokunmadan değiştirilebilir. Spektrum kendi iş parçacığında, çıkış cihazının
 loopback akışından hesaplanır; mikrofon akışı hiç açılmaz.
 
-## Teşekkür
+## 📊 Durum
+
+| Katman | Crate | Durum |
+| --- | --- | --- |
+| Ses motoru (WASAPI) | `crates/earrust-core` | Çalışıyor |
+| Spektrum (loopback + FFT) | `crates/earrust-spectrum` | Çalışıyor |
+| Windows tema algılama | `crates/earrust-theme` | Çalışıyor |
+| Uygulama simgeleri ve adları | `crates/earrust-icons` | Çalışıyor |
+| Güncelleme (GitHub Releases) | `crates/earrust-update` | Çalışıyor, gerçek bir güncellemeyle henüz sınanmadı |
+| Tepsi uygulaması (GPUI) | `crates/earrust-app` | Çalışıyor, gerçek kullanımda sınanıyor |
+| Komut satırı aracı | `crates/earrust-cli` | Çalışıyor |
+
+## 🙏 Teşekkür
 
 Belgelenmemiş Windows ses politikası arayüzlerinin düzeni ve logaritmik ses eğrisi, MIT lisanslı
-EarTrumpet projesinden uyarlanmıştır.
+[EarTrumpet](https://github.com/File-New-Project/EarTrumpet) projesinden uyarlanmıştır.
 
-## Lisans
+## 📄 Lisans
 
 Copyright (C) 2026 JustGripex
 
@@ -135,3 +205,8 @@ EarRust özgür bir yazılımdır: Free Software Foundation tarafından yayımla
 Lisansı'nın 3. sürümü ya da (tercihinize bağlı olarak) daha sonraki bir sürümü koşulları altında
 yeniden dağıtabilir ve değiştirebilirsiniz. Program HİÇBİR GARANTİ olmaksızın dağıtılmaktadır.
 Ayrıntılar için [LICENSE](LICENSE) dosyasına bakın.
+
+<div align="center">
+<br>
+<sub>EarRust · Windows için uygulama bazlı ses karıştırıcı · © 2026 JustGripex</sub>
+</div>

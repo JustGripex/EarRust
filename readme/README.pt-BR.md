@@ -1,0 +1,210 @@
+<div align="center">
+
+<img src="../crates/earrust-app/assets/logo/app-icon.svg" width="112" height="112" alt="EarRust">
+
+# EarRust
+
+**Mixer de volume por aplicativo para Windows**
+
+<!-- languages:start · written by docs/images/languages/generate.py -->
+<p align="center">
+  <a href="../README.md"><picture><source media="(prefers-color-scheme: dark)" srcset="../docs/images/languages/tr-inactive-dark.svg"><img src="../docs/images/languages/tr-inactive-light.svg" alt="Türkçe" height="32"></picture></a>
+  <a href="README.en.md"><picture><source media="(prefers-color-scheme: dark)" srcset="../docs/images/languages/en-inactive-dark.svg"><img src="../docs/images/languages/en-inactive-light.svg" alt="English" height="32"></picture></a>
+  <a href="README.de.md"><picture><source media="(prefers-color-scheme: dark)" srcset="../docs/images/languages/de-inactive-dark.svg"><img src="../docs/images/languages/de-inactive-light.svg" alt="Deutsch" height="32"></picture></a>
+  <a href="README.es.md"><picture><source media="(prefers-color-scheme: dark)" srcset="../docs/images/languages/es-inactive-dark.svg"><img src="../docs/images/languages/es-inactive-light.svg" alt="Español" height="32"></picture></a>
+  <a href="README.fr.md"><picture><source media="(prefers-color-scheme: dark)" srcset="../docs/images/languages/fr-inactive-dark.svg"><img src="../docs/images/languages/fr-inactive-light.svg" alt="Français" height="32"></picture></a>
+  <a href="#earrust"><picture><source media="(prefers-color-scheme: dark)" srcset="../docs/images/languages/pt-BR-active-dark.svg"><img src="../docs/images/languages/pt-BR-active-light.svg" alt="Português (Brasil)" height="32"></picture></a>
+  <br>
+  <a href="README.ru.md"><picture><source media="(prefers-color-scheme: dark)" srcset="../docs/images/languages/ru-inactive-dark.svg"><img src="../docs/images/languages/ru-inactive-light.svg" alt="Русский" height="32"></picture></a>
+  <a href="README.uk.md"><picture><source media="(prefers-color-scheme: dark)" srcset="../docs/images/languages/uk-inactive-dark.svg"><img src="../docs/images/languages/uk-inactive-light.svg" alt="Українська" height="32"></picture></a>
+  <a href="README.ja.md"><picture><source media="(prefers-color-scheme: dark)" srcset="../docs/images/languages/ja-inactive-dark.svg"><img src="../docs/images/languages/ja-inactive-light.svg" alt="日本語" height="32"></picture></a>
+  <a href="README.ko.md"><picture><source media="(prefers-color-scheme: dark)" srcset="../docs/images/languages/ko-inactive-dark.svg"><img src="../docs/images/languages/ko-inactive-light.svg" alt="한국어" height="32"></picture></a>
+  <a href="README.zh-CN.md"><picture><source media="(prefers-color-scheme: dark)" srcset="../docs/images/languages/zh-CN-inactive-dark.svg"><img src="../docs/images/languages/zh-CN-inactive-light.svg" alt="简体中文" height="32"></picture></a>
+  <a href="README.zh-TW.md"><picture><source media="(prefers-color-scheme: dark)" srcset="../docs/images/languages/zh-TW-inactive-dark.svg"><img src="../docs/images/languages/zh-TW-inactive-light.svg" alt="繁體中文" height="32"></picture></a>
+</p>
+<!-- languages:end -->
+
+[![Última versão](https://img.shields.io/github/v/release/JustGripex/EarRust?label=%C3%BAltima%20vers%C3%A3o&color=2f80ed)](https://github.com/JustGripex/EarRust/releases/latest)
+[![CI](https://github.com/JustGripex/EarRust/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/JustGripex/EarRust/actions/workflows/ci.yml)
+[![Plataforma: Windows 11](https://img.shields.io/badge/plataforma-Windows%2011-0078D4)](#-download)
+[![Licença: AGPL-3.0-or-later](https://img.shields.io/badge/licen%C3%A7a-AGPL--3.0--or--later-A42E2B?logo=gnu&logoColor=white)](../LICENSE)
+
+[Recursos](#-recursos) · [Download](#-download) · [Configurações](#-configurações) · [Atualizações](#-atualizações) · [Desempenho](#-desempenho) · [Compilar a partir do código-fonte](#-compilar-a-partir-do-código-fonte)
+
+</div>
+
+<p align="center">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="../docs/images/flyout-en-dark.png">
+    <img src="../docs/images/flyout-en-light.png" width="372" alt="O painel do EarRust. No topo, o dispositivo de saída em 64% com um espectro em tempo real; abaixo, o microfone que o Discord está usando. A lista de aplicativos mostra Sons do sistema, Discord, Microsoft Edge, Spotify e o Visual Studio Code sem som; no final, o Steam, direcionado para os fones de ouvido.">
+  </picture>
+</p>
+
+Uma reimplementação inspirada no [EarTrumpet](https://github.com/File-New-Project/EarTrumpet), escrita
+do zero em Rust. Um único `earrust.exe` portátil (cerca de 8 MB) que dispensa instalação.
+
+## ✨ Recursos
+
+<table>
+<tr>
+<td width="50%" valign="top"><picture><source media="(prefers-color-scheme: dark)" srcset="../docs/images/features/devices-pt-BR-dark.svg"><img src="../docs/images/features/devices-pt-BR-light.svg" width="372" alt="Desenho do cartão de saída do EarRust: a lista de dispositivos se abre e Headphones passa a ser a saída padrão."></picture><br><b>Escolha a saída e a entrada com um clique</b><br>Um clique no dispositivo no topo de um cartão abre a lista de dispositivos; o que você escolher passa a ser o padrão do Windows.</td>
+<td width="50%" valign="top"><picture><source media="(prefers-color-scheme: dark)" srcset="../docs/images/features/routing-pt-BR-dark.svg"><img src="../docs/images/features/routing-pt-BR-light.svg" width="372" alt="Desenho da lista de aplicativos do EarRust: o Discord é enviado para os fones de ouvido enquanto os outros aplicativos continuam nos alto-falantes."></picture><br><b>Envie um aplicativo para outro dispositivo</b><br>O botão na linha, ou um clique com o botão direito, abre a lista de dispositivos de saída abaixo da linha; um clique envia o som do aplicativo para aquele dispositivo, e “Usar a saída padrão” o traz de volta.</td>
+</tr>
+<tr>
+<td width="50%" valign="top"><picture><source media="(prefers-color-scheme: dark)" srcset="../docs/images/features/spectrum-pt-BR-dark.svg"><img src="../docs/images/features/spectrum-pt-BR-light.svg" width="372" alt="Desenho do EarRust com um espectro em tempo real ao lado do volume e um medidor de nível em cada aplicativo que está reproduzindo som."></picture><br><b>Espectro em tempo real</b><br>O cartão de saída mostra as frequências do som que está tocando.</td>
+<td width="50%" valign="top"><picture><source media="(prefers-color-scheme: dark)" srcset="../docs/images/features/theme-pt-BR-dark.svg"><img src="../docs/images/features/theme-pt-BR-light.svg" width="372" alt="Desenho do EarRust alternando entre o modo claro, o modo escuro, outra cor de destaque e o alto contraste."></picture><br><b>Acompanha o tema do Windows</b><br>O modo claro ou escuro, a cor de destaque, os temas de contraste e o tamanho do texto são acompanhados em tempo real.</td>
+</tr>
+<tr>
+<td width="50%" valign="top"><picture><source media="(prefers-color-scheme: dark)" srcset="../docs/images/features/settings-pt-BR-dark.svg"><img src="../docs/images/features/settings-pt-BR-light.svg" width="372" alt="Desenho da página de configurações do EarRust: a lista de idiomas se abre e um idioma é escolhido."></picture><br><b>Configurações dentro do painel</b><br>As animações, a inicialização com o Windows, o idioma e a verificação automática de atualizações ficam em uma única página.</td>
+<td width="50%" valign="top"><picture><source media="(prefers-color-scheme: dark)" srcset="../docs/images/features/update-pt-BR-dark.svg"><img src="../docs/images/features/update-pt-BR-light.svg" width="372" alt="Desenho do cartão de atualização do EarRust: uma nova versão é encontrada, baixada e fica pronta para reiniciar."></picture><br><b>Atualiza a si mesmo</b><br>Baixa a nova versão do GitHub Releases, verifica-a e substitui a si mesmo.</td>
+</tr>
+</table>
+
+<table>
+<tr>
+<td width="50%" valign="top"><b>Aguarda na área de notificação</b><br>Um clique no ícone abre o painel; a roda do mouse sobre o ícone altera o volume principal.</td>
+<td width="50%" valign="top"><b>Volume por aplicativo</b><br>Um controle deslizante, um botão de mudo e um medidor de nível em tempo real para cada aplicativo.</td>
+</tr>
+<tr>
+<td width="50%" valign="top"><b>Quem está gravando</b><br>O cartão de entrada mostra os aplicativos que estão usando o microfone (apenas para informação).</td>
+<td width="50%" valign="top"><b>Animações</b><br>Ativadas por padrão; podem ser desativadas nas configurações.</td>
+</tr>
+<tr>
+<!-- languages: the list in crates/earrust-app/src/strings.rs -->
+<td width="50%" valign="top"><b>12 idiomas de interface</b><br>English, Deutsch, Español, Français, Português (Brasil), Türkçe, Русский, Українська, 日本語, 한국어, 简体中文 e 繁體中文. Usa o idioma do Windows por padrão.</td>
+<td width="50%" valign="top"><b>Um único arquivo</b><br>Não há nada para instalar; baixe o <code>earrust.exe</code> e execute-o.</td>
+</tr>
+</table>
+
+<sub>As imagens da tabela são desenhos que um script gera a partir dos textos e das cores do próprio aplicativo. A captura de tela no topo é real: a interface em inglês no modo <code>--demo</code>, que mostra dispositivos e aplicativos fictícios.</sub>
+
+## 📦 Download
+
+Baixe o `earrust.exe` na [página da última versão](https://github.com/JustGripex/EarRust/releases/latest)
+e execute-o. Não há instalador; coloque o arquivo em uma pasta onde ele possa ficar, porque as
+atualizações o substituem no mesmo lugar e “Iniciar com o Windows” guarda esse caminho. Escrito para o
+Windows 11; não foi testado no Windows 10. O arquivo não é assinado, por isso o Windows SmartScreen pode
+exibir um aviso na primeira vez que você o executar.
+
+Cada versão vem com um arquivo `earrust.exe.sha256`. Para comparar o hash do seu download com ele:
+
+```powershell
+(Get-FileHash earrust.exe -Algorithm SHA256).Hash
+```
+
+## 🧪 Testar sem mexer nos dispositivos reais
+
+```powershell
+.\earrust.exe --demo --show
+```
+
+| Opção | O que faz |
+| --- | --- |
+| `--demo` | Funciona com dispositivos e aplicativos fictícios |
+| `--read-only` | Mostra os dispositivos reais, não altera nada |
+| `--show` | Abre o painel imediatamente |
+| `--settings` | Abre a página de configurações |
+| `--theme light\|dark`, `--accent #rrggbb`, `--high-contrast`, `--text-scale 2` | Fixam a aparência |
+| `--reduce-motion` | Desativa as animações |
+| `--lang tr`, `--lang de`, `--lang zh-CN` … | Fixa o idioma |
+
+Uma cópia iniciada com essas opções é independente do EarRust que você usa normalmente; as duas podem ser
+executadas lado a lado.
+
+## 🔧 Configurações
+
+As configurações são salvas como linhas `key = value` em `%APPDATA%\EarRust\settings.ini`: `animations`,
+`language` e `check_updates`. O arquivo só é gravado quando uma configuração é alterada; as linhas não
+reconhecidas são mantidas como estão. “Iniciar com o Windows” fica na página de configurações.
+
+## 🔄 Atualizações
+
+O EarRust verifica [as versões deste repositório](https://github.com/JustGripex/EarRust/releases). Se
+houver uma mais recente, ele a baixa, confere o hash SHA-256 e as informações de versão do próprio
+arquivo e então a coloca em seu próprio lugar. Se a nova versão não iniciar corretamente, o arquivo
+antigo volta. A verificação automática pode ser desativada nas configurações.
+
+Os passos para publicar uma versão, e as regras que nunca mais devem mudar, estão em
+[docs/RELEASING.md](../docs/RELEASING.md).
+
+## ⚡ Desempenho
+
+Medido em um Ryzen 5 5600X com um monitor de 143 Hz; porcentagem de um núcleo:
+
+| Estado | CPU | Memória |
+| --- | --- | --- |
+| Na área de notificação, painel fechado | 0% | 17–20 MB |
+| Painel aberto, sem som | cerca de 1,3% | cerca de 79 MB |
+| Painel aberto, espectro em movimento (`--demo`) | cerca de 5,8% | cerca de 56 MB |
+
+Quando os níveis mudam, só as partes que mudam são redesenhadas, não a janela inteira; os quadros da tela
+em que não há nada a fazer são ignorados.
+
+## 🔨 Compilar a partir do código-fonte
+
+Para compilar e executar:
+
+```powershell
+cargo run --release -p earrust-app
+```
+
+[As opções acima](#-testar-sem-mexer-nos-dispositivos-reais) vão depois de `--`:
+`cargo run --release -p earrust-app -- --demo --show`.
+
+Durante o desenvolvimento:
+
+```powershell
+cargo build
+cargo test
+cargo clippy --workspace --all-targets -- -D warnings
+```
+
+O GitHub Actions executa as mesmas etapas de clippy e de testes a cada push.
+
+## 💻 Linha de comando
+
+```powershell
+cargo run -p earrust-cli -- list
+cargo run -p earrust-cli -- app-volume discord 40
+cargo run -p earrust-cli -- watch 30
+```
+
+Execute a ferramenta sem argumentos para ver todos os comandos.
+
+## 🧩 Arquitetura
+
+Todos os objetos COM vivem em uma única thread que pertence ao `AudioEngine`. A camada de interface
+conversa com o motor apenas por meio de dados simples (`Snapshot`, `AudioEvent`), de modo que a biblioteca
+de interface pode ser substituída sem mexer no núcleo. O espectro é calculado em uma thread própria a partir
+do fluxo de loopback do dispositivo de saída; um fluxo de microfone nunca é aberto.
+
+## 📊 Status
+
+| Camada | Crate | Status |
+| --- | --- | --- |
+| Motor de áudio (WASAPI) | `crates/earrust-core` | Funciona |
+| Espectro (loopback + FFT) | `crates/earrust-spectrum` | Funciona |
+| Detecção do tema do Windows | `crates/earrust-theme` | Funciona |
+| Ícones e nomes dos aplicativos | `crates/earrust-icons` | Funciona |
+| Atualizações (GitHub Releases) | `crates/earrust-update` | Funciona, ainda não testado com uma atualização real |
+| Aplicativo da área de notificação (GPUI) | `crates/earrust-app` | Funciona, em teste no uso real |
+| Ferramenta de linha de comando | `crates/earrust-cli` | Funciona |
+
+## 🙏 Agradecimentos
+
+O layout das interfaces não documentadas de política de áudio do Windows e a curva logarítmica de volume
+foram adaptados do projeto [EarTrumpet](https://github.com/File-New-Project/EarTrumpet), licenciado sob a MIT.
+
+## 📄 Licença
+
+Copyright (C) 2026 JustGripex
+
+O EarRust é um software livre: você pode redistribuí-lo e/ou modificá-lo sob os termos da Licença Pública
+Geral GNU Affero, conforme publicada pela Free Software Foundation, na versão 3 da Licença ou (a seu
+critério) em qualquer versão posterior. O programa é distribuído SEM NENHUMA GARANTIA. Consulte
+[LICENSE](../LICENSE) para mais detalhes.
+
+<div align="center">
+<br>
+<sub>EarRust · Mixer de volume por aplicativo para Windows · © 2026 JustGripex</sub>
+</div>
