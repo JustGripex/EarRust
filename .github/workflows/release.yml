@@ -1,4 +1,5 @@
-# Builds earrust.exe for a pushed `v*` tag and publishes it as a GitHub release.
+# Builds earrust.exe for a pushed `v*` tag and publishes it as a GitHub release,
+# together with EarRustSetup.exe, which is the same file under another name.
 # docs/RELEASING.md describes the procedure and what the updater relies on.
 name: Release
 
@@ -135,15 +136,25 @@ jobs:
           foreach ($problem in $problems) { Write-Output "::error::earrust.exe $problem" }
           if ($problems.Count -gt 0) { exit 1 }
 
-      # Written by hand because sha256sum on Windows marks binary files with `*`.
-      - name: Write the checksum
+      # The program opens its setup window when its file name starts with
+      # `EarRustSetup`, so the setup is a copy and nothing else. It is made here,
+      # after the checks above, which therefore hold for both.
+      - name: Copy the setup
         shell: bash
         run: |
           mkdir dist
-          cp target/release/earrust.exe dist/
-          hash=$(sha256sum < dist/earrust.exe | cut -d ' ' -f 1)
-          printf '%s  earrust.exe\n' "$hash" > dist/earrust.exe.sha256
-          cat dist/earrust.exe.sha256
+          cp target/release/earrust.exe dist/earrust.exe
+          cp dist/earrust.exe dist/EarRustSetup.exe
+
+      # Written by hand because sha256sum on Windows marks binary files with `*`.
+      - name: Write the checksums
+        shell: bash
+        run: |
+          for file in earrust.exe EarRustSetup.exe; do
+            hash=$(sha256sum < "dist/$file" | cut -d ' ' -f 1)
+            printf '%s  %s\n' "$hash" "$file" > "dist/$file.sha256"
+            cat "dist/$file.sha256"
+          done
 
       - uses: actions/upload-artifact@v7
         with:
@@ -177,7 +188,9 @@ jobs:
           name: release
 
       - name: Check the files
-        run: sha256sum --check --strict earrust.exe.sha256
+        run: |
+          sha256sum --check --strict earrust.exe.sha256 EarRustSetup.exe.sha256
+          cmp earrust.exe EarRustSetup.exe
 
       # The draft is invisible to the updater until its assets are complete and
       # checked. `gh release create` alone would also upload to a draft first,
@@ -189,6 +202,9 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           set -u
+          # In the order of jq's sort_by below: capitals before small letters.
+          files=(EarRustSetup.exe EarRustSetup.exe.sha256 earrust.exe earrust.exe.sha256)
+
           releases() {
             gh api --paginate "repos/$GH_REPO/releases?per_page=100" --jq "$1"
           }
@@ -218,14 +234,14 @@ jobs:
             done
           }
           trap discard_draft EXIT
-          gh release create "$TAG" earrust.exe earrust.exe.sha256 "${flags[@]}"
+          gh release create "$TAG" "${files[@]}" "${flags[@]}"
 
-          expected=$(for file in earrust.exe earrust.exe.sha256; do
-            echo "$file uploaded sha256:$(sha256sum < "$file" | cut -d ' ' -f 1)"
+          expected=$(for file in "${files[@]}"; do
+            echo "$file uploaded $(stat -c %s "$file") sha256:$(sha256sum < "$file" | cut -d ' ' -f 1)"
           done)
           for attempt in 1 2 3 4 5; do
             actual=$(releases '.[] | select(.draft and .tag_name == env.TAG) | .assets | sort_by(.name)[]
-              | "\(.name) \(.state) \(.digest)"')
+              | "\(.name) \(.state) \(.size) \(.digest)"')
             if [ "$actual" = "$expected" ]; then break; fi
             if [ "$attempt" = 5 ]; then
               echo "::error::GitHub's record of the uploaded files differs from ours."
