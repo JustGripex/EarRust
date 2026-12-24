@@ -5,6 +5,7 @@ use std::path::PathBuf;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::mpsc::{self, Receiver, Sender};
 use std::thread::JoinHandle;
+use std::time::{Duration, Instant};
 
 use windows::Win32::Devices::FunctionDiscovery::PKEY_Device_FriendlyName;
 use windows::Win32::Foundation::{E_INVALIDARG, PROPERTYKEY, S_OK};
@@ -12,8 +13,8 @@ use windows::Win32::Media::Audio::Endpoints::{
     IAudioEndpointVolume, IAudioEndpointVolumeCallback, IAudioMeterInformation,
 };
 use windows::Win32::Media::Audio::{
-    AudioSessionStateActive, AudioSessionStateExpired, DEVICE_STATE_ACTIVE, EDataFlow, ERole, EndpointFormFactor,
-    IAudioSessionControl, IAudioSessionControl2, IAudioSessionEvents, IAudioSessionManager2,
+    AudioSessionState, AudioSessionStateActive, AudioSessionStateExpired, DEVICE_STATE_ACTIVE, EDataFlow, ERole,
+    EndpointFormFactor, IAudioSessionControl, IAudioSessionControl2, IAudioSessionEvents, IAudioSessionManager2,
     IAudioSessionNotification, IMMDevice, IMMDeviceEnumerator, IMMEndpoint, IMMNotificationClient,
     ISimpleAudioVolume, MMDeviceEnumerator, PKEY_AudioEndpoint_FormFactor, eAll, eCapture,
     eCommunications, eMultimedia, eRender,
@@ -218,6 +219,7 @@ struct Engine {
     input_defaults: Defaults,
     /// Created on first use; `None` until then or when the OS does not offer it.
     routing: Option<AppRouting>,
+    state_check: StateCheck,
 }
 
 impl Engine {
@@ -238,6 +240,7 @@ impl Engine {
                 output_defaults: Defaults::default(),
                 input_defaults: Defaults::default(),
                 routing: None,
+                state_check: StateCheck::default(),
             };
 
             let endpoints = engine.enumerator.EnumAudioEndpoints(eAll, DEVICE_STATE_ACTIVE)?;
@@ -260,10 +263,12 @@ impl Engine {
                 let _ = reply.send(self.snapshot());
             }
             Msg::Peaks(reply) => {
+                self.check_states(Instant::now());
                 let outputs = self.devices.iter().filter(|d| d.flow == Flow::Output);
                 let _ = reply.send(outputs.map(Device::peaks).collect());
             }
             Msg::PeaksFor { device_id, reply } => {
+                self.check_states(Instant::now());
                 let _ = reply.send(self.device_mut(&device_id).map(|d| d.peaks()));
             }
             Msg::SetDeviceVolume { device_id, volume, reply } => {
@@ -351,6 +356,31 @@ impl Engine {
     fn emit(&self, event: AudioEvent) {
         // Nobody listening is fine; the engine keeps serving requests.
         let _ = self.events.send(event);
+    }
+
+    /// Now and then compares the states we were told about with those Windows
+    /// reports. A notification that got lost would otherwise keep the meter of a
+    /// playing app dark until it stops and starts again.
+    ///
+    /// All devices take part: what the UI polls depends on these very states.
+    fn check_states(&mut self, now: Instant) {
+        if !self.state_check.is_due(now) {
+            return;
+        }
+        let mut missed = Vec::new();
+        for device in &self.devices {
+            for session in &device.sessions {
+                let reported = unsafe { session.control.GetState() }.ok();
+                if let Some(state) = missed_state(session.state, reported) {
+                    let (device_id, token) = (device.id.clone(), session.token);
+                    missed.push(Msg::SessionChanged { device_id, token, change: SessionChange::State(state) });
+                }
+            }
+        }
+        for msg in missed {
+            // As if the notification had come after all; it never ends the loop.
+            let _ = self.handle(msg);
+        }
     }
 
     fn device_mut(&mut self, id: &str) -> Result<&mut Device> {
@@ -450,6 +480,35 @@ impl Drop for Engine {
             let _ = self.enumerator.UnregisterEndpointNotificationCallback(&self.notifier);
         }
     }
+}
+
+/// When to ask Windows for the states of all sessions. There is no timer behind
+/// it: without anyone polling the meters nothing is asked.
+#[derive(Default)]
+struct StateCheck {
+    last: Option<Instant>,
+}
+
+impl StateCheck {
+    const INTERVAL: Duration = Duration::from_secs(1);
+
+    /// Whether it is time again, in which case the next interval begins.
+    fn is_due(&mut self, now: Instant) -> bool {
+        let is_due = self.last.is_none_or(|last| now.saturating_duration_since(last) >= Self::INTERVAL);
+        if is_due {
+            self.last = Some(now);
+        }
+        is_due
+    }
+}
+
+/// The state we should have been notified of, if what Windows reports is not what
+/// we have stored. `None` as the report means that it could not be read, which
+/// says nothing.
+fn missed_state(stored: SessionState, reported: Option<AudioSessionState>) -> Option<AudioSessionState> {
+    reported.filter(|&state| {
+        state == AudioSessionStateExpired || to_session_state(state == AudioSessionStateActive) != stored
+    })
 }
 
 /// Ids of the default devices of one flow.
@@ -919,6 +978,8 @@ fn read_property<T>(
 
 #[cfg(test)]
 mod tests {
+    use windows::Win32::Media::Audio::AudioSessionStateInactive;
+
     use super::*;
 
     fn defaults(multimedia: &str, communications: &str) -> Defaults {
@@ -987,6 +1048,32 @@ mod tests {
         let peaks: Vec<_> = peaks.iter().map(|p| (p.key.as_str(), p.left, p.right)).collect();
         assert_eq!(peaks, [("a", 0.3, 0.2), ("b", 0.5, 0.8), ("c", 0.0, 0.0)]);
         assert_eq!(*asked.borrow(), ["b1", "a2", "b2"], "idle sessions are left alone");
+    }
+
+    #[test]
+    fn states_are_checked_once_a_second_while_somebody_polls() {
+        let start = Instant::now();
+        let at = |ms| start + Duration::from_millis(ms);
+        let mut check = StateCheck::default();
+        assert!(check.is_due(start), "nothing has been checked yet");
+        let checks = (1..=3000).step_by(20).filter(|&ms| check.is_due(at(ms))).count();
+        assert_eq!(checks, 2, "at 1001 and 2001 ms");
+        assert!(check.is_due(at(60_000)), "at once after a break");
+        assert!(!check.is_due(at(60_999)));
+    }
+
+    #[test]
+    fn only_a_state_that_differs_was_missed() {
+        use SessionState::{Active, Inactive};
+        let (active, inactive) = (AudioSessionStateActive, AudioSessionStateInactive);
+        assert_eq!(missed_state(Active, Some(active)), None);
+        assert_eq!(missed_state(Inactive, Some(inactive)), None);
+        assert_eq!(missed_state(Inactive, Some(active)), Some(active));
+        assert_eq!(missed_state(Active, Some(inactive)), Some(inactive));
+        for stored in [Active, Inactive] {
+            assert_eq!(missed_state(stored, Some(AudioSessionStateExpired)), Some(AudioSessionStateExpired));
+            assert_eq!(missed_state(stored, None), None, "unreadable");
+        }
     }
 
     #[test]
