@@ -34,7 +34,7 @@ use names::Names;
 use stage::Claim;
 
 pub use launch::{Predecessor, QUIT_BY_USER, Successor};
-pub use place::{Placed, Swapped, place, remove};
+pub use place::{FolderOutcome, FolderRule, Placed, Removed, Swapped, place, remove};
 pub use stage::Staged;
 pub(crate) use stage::Workspace;
 pub use startup::clean_up;

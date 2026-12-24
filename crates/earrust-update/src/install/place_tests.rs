@@ -8,16 +8,23 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
+use std::time::Duration;
 
 use windows::Win32::System::Threading::CREATE_NO_WINDOW;
 
-use super::files::Files;
+use super::files::{Disk, Files};
 use super::lock::Lock;
 use super::names::Names;
 use super::place::{place_with, remove_with};
+use super::startup::clean_up_within;
 use super::testing::program::unusable;
-use super::testing::{Faults, Faulty, Folder, Junction, NEW_VERSION, OLD, digest_of, newer};
-use super::{Placed, Swapped, Workspace, clean_up, place, put_back, remove};
+use super::testing::{
+    Faults, Faulty, Folder, Junction, NEW_VERSION, OLD, digest_of, newer, skipped, source,
+};
+use super::{
+    FolderOutcome, FolderRule, Placed, Removed, Swapped, Workspace, clean_up, place, put_back,
+    remove,
+};
 use crate::{Error, Result};
 
 const EXE: &str = "sağ kulak.exe";
@@ -80,16 +87,28 @@ impl Start {
     }
 
     fn swapped(self, exe: &Path, faults: Faults, steps: &Arc<AtomicUsize>) -> Result<Swapped> {
-        place_with(exe, &mut newer(), self.files(faults, steps)).and_then(Placed::swap)
+        let files = self.files(faults, steps);
+        place_with(exe, &mut newer(), newer().len() as u64, files).and_then(Placed::swap)
     }
 }
 
 fn placed(exe: &Path) -> Placed {
-    place(exe, &mut newer()).expect("placed")
+    place(exe, &mut source(newer())).expect("placed")
 }
 
 fn swapped(exe: &Path) -> Swapped {
     placed(exe).swap().expect("swapped")
+}
+
+const DELETE: FolderRule = FolderRule::DeleteIfEmpty;
+
+fn all_gone() -> Removed {
+    removed(&[], FolderOutcome::Deleted)
+}
+
+fn removed(in_use: &[PathBuf], folder: FolderOutcome) -> Removed {
+    let in_use = in_use.to_vec();
+    Removed { in_use, folder }
 }
 
 fn read(path: &Path) -> Option<Vec<u8>> {
@@ -223,6 +242,7 @@ fn a_failure_at_any_step_of_a_setup_changes_nothing() {
 fn an_undo_that_failed_says_so() {
     let mut torn = 0;
     let mut stuck = 0;
+    let mut installed = 0;
     for start in Start::ALL {
         let steps = Arc::default();
         let (_folder, exe) = start.make();
@@ -254,14 +274,28 @@ fn an_undo_that_failed_says_so() {
                     torn += 1;
                 }
                 Err(Error::Io(_)) => {
+                    // Either the new program is still there, whole and alone,
+                    // or only the folder is.
                     assert!(matches!(start, Start::NoFolder | Start::NoProgram));
+                    let files: Vec<_> = state(folder.root())
+                        .into_iter()
+                        .filter_map(|(path, contents)| Some((path, contents?)))
+                        .collect();
+                    if exe.exists() {
+                        assert_eq!(files, [(exe, newer().to_vec())], "{context}");
+                        installed += 1;
+                    } else {
+                        assert!(files.is_empty(), "{context}: {files:?}");
+                        assert!(matches!(start, Start::NoFolder), "{context}");
+                    }
                     stuck += 1;
                 }
                 Err(error) => panic!("{context}: {error:?}"),
             }
         }
     }
-    assert!(torn > 0 && stuck > 0, "{torn} and {stuck}");
+    assert!(torn > 0, "{torn}");
+    assert!(installed > 0 && stuck > installed, "{installed} of {stuck}");
 }
 
 #[test]
@@ -311,7 +345,7 @@ fn undoing_keeps_a_created_folder_with_a_foreign_file() {
     assert_eq!(state(folder.root()), expected);
 }
 
-/// Gives a part of the program and then fails, or ends for good.
+/// Gives a part of the program and then fails, or just ends.
 struct Source<'a> {
     first: &'a [u8],
     then_fails: bool,
@@ -327,22 +361,183 @@ impl Read for Source<'_> {
 }
 
 #[test]
-fn a_source_that_breaks_or_is_empty_changes_nothing() {
-    for (first, then_fails) in [(&newer()[..10], true), (&[][..], true), (&[][..], false)] {
+fn a_source_that_breaks_or_ends_early_changes_nothing() {
+    let size = newer().len();
+    let longer = [newer(), b"x"].concat();
+    for (first, then_fails) in [
+        (&newer()[..10], true),
+        (&[][..], true),
+        (&[][..], false),
+        (&newer()[..10], false),
+        (&newer()[..size - 1], false),
+        // It has grown since its length was asked for.
+        (&longer[..], false),
+    ] {
         for start in Start::ALL {
             let (folder, exe) = start.make();
             let before = state(folder.root());
-            let result = place(&exe, &mut Source { first, then_fails });
-            assert!(matches!(result, Err(Error::Io(_))), "{result:?}");
-            drop(result);
+            let mut source = Source { first, then_fails };
+            let result = place_with(&exe, &mut source, size as u64, Arc::new(Disk)).map(drop);
+            let Err(Error::Io(error)) = result else {
+                panic!("{start:?}: {result:?}");
+            };
+            let is_partial = error.kind() == io::ErrorKind::UnexpectedEof;
+            assert_eq!(is_partial, !then_fails, "{error}");
             assert_eq!(state(folder.root()), before, "{start:?}");
         }
     }
 }
 
+#[test]
+fn a_file_that_was_already_read_is_installed_whole() {
+    for already in [1, newer().len()] {
+        let (_folder, exe) = Start::Program.make();
+        let mut source = source(newer());
+        source.read_exact(&mut vec![0; already]).expect("readable");
+        let placed = place(&exe, &mut source).expect("placed");
+        placed.swap().expect("swapped").commit();
+        assert_eq!(read(&exe).as_deref(), Some(newer()));
+    }
+}
+
+#[test]
+fn a_file_that_is_no_program_of_ours_is_refused() {
+    for contents in [
+        &b""[..],
+        b"text",
+        &newer()[..newer().len() / 2],
+        &unusable("2.0.0.0"),
+    ] {
+        for start in Start::ALL {
+            let (folder, exe) = start.make();
+            let before = state(folder.root());
+            let result = place(&exe, &mut source(contents)).map(drop);
+            assert!(matches!(result, Err(Error::WrongVersion)), "{result:?}");
+            assert_eq!(state(folder.root()), before, "{start:?}");
+        }
+    }
+}
+
+/// Sets up until the machine stops at `step`. Returns whether it got to the end.
+fn crash_at(start: Start, exe: &Path, step: usize) -> bool {
+    let steps = Arc::default();
+    let faults = Faults {
+        crash: Some(step),
+        ..Faults::default()
+    };
+    if let Ok(swapped) = start.swapped(exe, faults, &steps) {
+        swapped.commit();
+    }
+    if let Some(home) = exe.parent().filter(|home| home.exists()) {
+        // The lock file outlives a power loss.
+        fs::write(home.join(format!("{EXE}.update-lock")), b"").expect("writable");
+    }
+    step >= steps.load(Ordering::Relaxed)
+}
+
+#[test]
+fn a_crash_at_any_step_leaves_a_whole_program_and_blocks_nobody() {
+    for start in Start::ALL {
+        let had_program = matches!(start, Start::Program | Start::ProgramNoLinks);
+        let mut gaps = 0;
+        let mut backups = 0;
+        for step in 0.. {
+            let context = format!("{start:?}, step {step}");
+            let (_folder, exe) = start.make();
+            let is_done = crash_at(start, &exe, step);
+            let home = exe.parent().expect("folder");
+            let backup = beside(&exe, ".update-old");
+            backups += usize::from(backup.exists() && read(&exe).as_deref() == Some(newer()));
+            match read(&exe) {
+                Some(contents) => {
+                    let is_old = had_program && contents == OLD;
+                    assert!(is_old || contents == newer(), "{context}");
+                    let names = Names::of(&exe).expect("names");
+                    clean_up_within(&Disk, &names, Duration::ZERO);
+                    assert_eq!(state(home), [(exe.clone(), Some(contents))], "{context}");
+                }
+                None if had_program => {
+                    // Between the two renames, as in an update.
+                    assert_eq!(read(&backup).as_deref(), Some(OLD), "{context}");
+                    gaps += 1;
+                }
+                None => {}
+            }
+
+            // The same again, and this time without the clean-up in between.
+            let (folder, exe) = start.make();
+            crash_at(start, &exe, step);
+            swapped(&exe).commit();
+            assert_eq!(read(&exe).as_deref(), Some(newer()), "{context}");
+            clean_up(&exe);
+            let home = exe.parent().expect("folder");
+            let expected = [(exe.clone(), Some(newer().to_vec()))];
+            assert_eq!(state(home), expected, "{context}");
+
+            // Nor is anything in the way of an uninstall.
+            crash_at(start, &exe, step);
+            let result = remove(&exe, &folder.path("aside.exe"), DELETE);
+            assert_eq!(result.expect("removed"), all_gone(), "{context}");
+            if is_done {
+                break;
+            }
+        }
+        let expected = usize::from(matches!(start, Start::ProgramNoLinks));
+        assert_eq!(gaps, expected, "{start:?}");
+        assert_eq!(backups > 0, had_program, "{start:?}");
+    }
+}
+
+#[test]
+fn a_backup_that_cannot_be_deleted_is_left_to_the_clean_up() {
+    for start in [Start::Program, Start::ProgramNoLinks] {
+        for lasts in [false, true] {
+            let steps = Arc::default();
+            let (_folder, exe) = start.make();
+            drop(
+                start
+                    .swapped(&exe, Faults::default(), &steps)
+                    .map(Swapped::commit),
+            );
+            // The deletion of the backup is the last step.
+            let last = steps.load(Ordering::Relaxed) - 1;
+
+            let (_folder, exe) = start.make();
+            let faults = Faults {
+                at: vec![last],
+                crash: lasts.then_some(last),
+                ..Faults::default()
+            };
+            let swapped = start.swapped(&exe, faults, &Arc::default());
+            swapped.expect("swapped").commit();
+            assert_eq!(read(&exe).as_deref(), Some(newer()));
+            let backup = beside(&exe, ".update-old");
+            assert_eq!(backup.exists(), lasts, "tried again");
+            assert!(!beside(&exe, ".update-lock").exists());
+            clean_up(&exe);
+            assert!(!backup.exists());
+            assert_eq!(read(&exe).as_deref(), Some(newer()));
+        }
+    }
+}
+
+#[test]
+fn a_program_that_suddenly_appears_is_not_replaced() {
+    let folder = Folder::new("appears");
+    let exe = folder.file(EXE, OLD);
+    let names = Names::of(&exe).expect("names");
+    fs::write(&names.new, newer()).expect("writable");
+    let result = super::swap::install_first(&Disk, &names, &digest_of(newer()));
+    let Err(Error::Io(error)) = result else {
+        panic!("{result:?}");
+    };
+    assert_eq!(error.kind(), io::ErrorKind::AlreadyExists);
+    assert_eq!(read(&exe).as_deref(), Some(OLD));
+}
+
 /// Writes something else than it is told to.
 #[derive(Debug)]
-struct BadDisk(super::files::Disk);
+struct BadDisk(Disk);
 
 impl Files for BadDisk {
     fn create(&self, path: &Path) -> io::Result<File> {
@@ -368,6 +563,9 @@ impl Files for BadDisk {
     fn rename_open(&self, file: &File, to: &Path) -> io::Result<()> {
         self.0.rename_open(file, to)
     }
+    fn move_open(&self, file: &File, to: &Path) -> io::Result<()> {
+        self.0.move_open(file, to)
+    }
     fn remove(&self, path: &Path) -> io::Result<()> {
         self.0.remove(path)
     }
@@ -384,8 +582,8 @@ fn a_copy_that_differs_on_disk_is_refused() {
     for start in Start::ALL {
         let (folder, exe) = start.make();
         let before = state(folder.root());
-        let files = Arc::new(BadDisk(super::files::Disk));
-        let result = place_with(&exe, &mut newer(), files);
+        let files = Arc::new(BadDisk(Disk));
+        let result = place_with(&exe, &mut newer(), newer().len() as u64, files);
         assert!(matches!(result, Err(Error::DigestMismatch)), "{result:?}");
         assert_eq!(state(folder.root()), before, "{start:?}");
     }
@@ -409,7 +607,7 @@ fn the_mark_of_the_web_is_not_copied() {
     let source = folder.file("EarRustSetup.exe", newer());
     let mark = |path: &Path| PathBuf::from(format!("{}:Zone.Identifier", path.display()));
     if fs::write(mark(&source), b"[ZoneTransfer]\r\nZoneId=3\r\n").is_err() {
-        eprintln!("skipped, this drive has no alternate streams");
+        skipped("this drive has no alternate streams");
         return;
     }
     let mut file = File::open(&source).expect("open");
@@ -425,10 +623,10 @@ fn a_setup_and_an_update_wait_for_each_other() {
     let (_folder, exe) = Start::Program.make();
     let is_busy = || {
         assert!(matches!(Workspace::open(&exe), Err(Error::Busy)));
-        let result = place(&exe, &mut newer());
+        let result = place(&exe, &mut source(newer()));
         assert!(matches!(result, Err(Error::Busy)), "{result:?}");
         let aside = exe.with_file_name("aside");
-        assert!(matches!(remove(&exe, &aside), Err(Error::Busy)));
+        assert!(matches!(remove(&exe, &aside, DELETE), Err(Error::Busy)));
         assert!(!aside.exists());
     };
     let placed = placed(&exe);
@@ -459,12 +657,15 @@ fn a_held_lock_stops_a_first_setup_too() {
     let lock = Lock::acquire(&Names::at(&exe).expect("names")).expect("free");
     let junction = Junction::to(folder.root());
     for path in [&exe, &junction.path(FOLDERS).join(EXE)] {
-        let result = place(path, &mut newer());
+        let result = place(path, &mut source(newer()));
         assert!(matches!(result, Err(Error::Busy)), "{result:?}");
     }
     drop(lock);
     let placed = placed(&exe);
-    assert!(matches!(place(&exe, &mut newer()), Err(Error::Busy)));
+    assert!(matches!(
+        place(&exe, &mut source(newer())),
+        Err(Error::Busy)
+    ));
     drop(placed);
 }
 
@@ -474,13 +675,13 @@ fn a_folder_without_write_access_is_noticed_before_anything_changes() {
     let (folder, exe) = Start::Program.make();
     let before = state(folder.root());
     deny(exe.parent().expect("folder"), "WD");
-    let result = place(&exe, &mut newer());
+    let result = place(&exe, &mut source(newer()));
     assert!(matches!(result, Err(Error::NotWritable)), "{result:?}");
     assert_eq!(state(folder.root()), before);
 
     let (folder, exe) = Start::NoFolder.make();
     deny(folder.root(), "AD");
-    let result = place(&exe, &mut newer());
+    let result = place(&exe, &mut source(newer()));
     assert!(matches!(result, Err(Error::NotWritable)), "{result:?}");
     assert!(folder.list().is_empty());
 }
@@ -490,7 +691,7 @@ fn a_program_that_cannot_be_replaced_is_noticed_before_the_swap() {
     let (folder, exe) = Start::Program.make();
     let before = state(folder.root());
     let in_use = hold(&exe);
-    let result = place(&exe, &mut newer());
+    let result = place(&exe, &mut source(newer()));
     assert!(matches!(result, Err(Error::Io(_))), "{result:?}");
     drop(in_use);
     assert_eq!(state(folder.root()), before);
@@ -501,9 +702,12 @@ fn a_folder_in_the_place_of_the_program_is_left_alone() {
     let (folder, exe) = Start::NoProgram.make();
     fs::create_dir(&exe).expect("folder");
     let before = state(folder.root());
-    assert!(matches!(place(&exe, &mut newer()), Err(Error::Io(_))));
+    assert!(matches!(
+        place(&exe, &mut source(newer())),
+        Err(Error::Io(_))
+    ));
     let aside = folder.path("aside.exe");
-    assert!(matches!(remove(&exe, &aside), Err(Error::Io(_))));
+    assert!(matches!(remove(&exe, &aside, DELETE), Err(Error::Io(_))));
     assert_eq!(state(folder.root()), before);
 }
 
@@ -539,7 +743,7 @@ fn installed() -> (Folder, PathBuf, PathBuf) {
 #[test]
 fn removing_leaves_nothing_but_the_file_aside() {
     let (folder, exe, aside) = installed();
-    assert!(remove(&exe, &aside).expect("removed").is_empty());
+    assert_eq!(remove(&exe, &aside, DELETE).expect("removed"), all_gone());
     let expected: State = vec![
         // Not ours alone.
         (folder.path("Programs"), None),
@@ -549,7 +753,8 @@ fn removing_leaves_nothing_but_the_file_aside() {
 
     // Once more: there is nothing left to do, not even the folder.
     let other = folder.path("other.exe");
-    assert!(remove(&exe, &other).expect("nothing to do").is_empty());
+    let result = remove(&exe, &other, DELETE).expect("nothing to do");
+    assert_eq!(result, removed(&[], FolderOutcome::Untouched));
     assert_eq!(state(folder.root()), expected);
 }
 
@@ -557,7 +762,7 @@ fn removing_leaves_nothing_but_the_file_aside() {
 fn removing_works_when_the_program_is_already_gone() {
     let (folder, exe, aside) = installed();
     fs::remove_file(&exe).expect("deletable");
-    assert!(remove(&exe, &aside).expect("removed").is_empty());
+    assert_eq!(remove(&exe, &aside, DELETE).expect("removed"), all_gone());
     assert_eq!(state(folder.root()), [(folder.path("Programs"), None)]);
 }
 
@@ -584,8 +789,8 @@ fn removing_deletes_no_foreign_file() {
         expected.push((path, Some(b"mine".to_vec())));
     }
     expected.sort();
-    // The folder stays, and that is not worth a word.
-    assert!(remove(&exe, &aside).expect("removed").is_empty());
+    let result = remove(&exe, &aside, DELETE).expect("removed");
+    assert_eq!(result, removed(&[], FolderOutcome::NotEmpty));
     assert_eq!(state(folder.root()), expected);
 }
 
@@ -596,7 +801,7 @@ fn a_program_that_cannot_be_moved_keeps_everything() {
     fs::remove_file(beside(&exe, ".update-lock")).expect("deletable");
     let taken = folder.file("taken.exe", b"mine");
     let before = state(folder.root());
-    let fails = |aside: &Path| match remove(&exe, aside) {
+    let fails = |aside: &Path| match remove(&exe, aside, DELETE) {
         Err(Error::Io(error)) => {
             assert_eq!(state(folder.root()), before);
             error.kind()
@@ -604,21 +809,32 @@ fn a_program_that_cannot_be_moved_keeps_everything() {
         result => panic!("{result:?}"),
     };
     assert_eq!(fails(&taken), io::ErrorKind::AlreadyExists);
-    assert_eq!(fails(&exe), io::ErrorKind::AlreadyExists);
+    // Beside the program it would stay for ever, or be deleted as a leftover.
+    for name in [
+        EXE.to_owned(),
+        format!("{EXE}.update-old"),
+        format!("{EXE}.UPDATE-OLD3"),
+        "aside.exe".to_owned(),
+    ] {
+        let kind = fails(&exe.with_file_name(name));
+        assert_eq!(kind, io::ErrorKind::InvalidInput);
+    }
     let missing = folder.path("missing").join("aside.exe");
     assert_eq!(fails(&missing), io::ErrorKind::NotFound);
     let in_use = hold(&exe);
     fails(&aside);
     drop(in_use);
 
-    let faults = Faults {
-        at: vec![0],
-        ..Faults::default()
-    };
-    let files = Faulty::new(faults, &Arc::default());
-    assert!(remove_with(&exe, &aside, &files).is_err());
-    assert_eq!(state(folder.root()), before);
-    assert!(remove(&exe, &aside).is_ok());
+    for step in [0, 1] {
+        let faults = Faults {
+            at: vec![step],
+            ..Faults::default()
+        };
+        let files = Faulty::new(faults, &Arc::default());
+        assert!(remove_with(&exe, &aside, DELETE, &files).is_err());
+        assert_eq!(state(folder.root()), before);
+    }
+    assert!(remove(&exe, &aside, DELETE).is_ok());
 }
 
 /// Needs a second drive and creates nothing on it: Windows refuses the move.
@@ -636,7 +852,7 @@ fn another_volume_is_an_error_of_its_own() {
             continue;
         }
         let aside = drive.join(name);
-        match remove(&exe, &aside) {
+        match remove(&exe, &aside, DELETE) {
             Err(Error::Io(error)) if error.kind() == io::ErrorKind::CrossesDevices => tested = true,
             Err(error) => eprintln!("{} does not count: {error}", drive.display()),
             Ok(_) => panic!("{} is the same volume", drive.display()),
@@ -645,7 +861,7 @@ fn another_volume_is_an_error_of_its_own() {
         assert_eq!(state(folder.root()), before);
     }
     if !tested {
-        eprintln!("skipped, there is no other drive to write to");
+        skipped("there is no other drive to write to");
     }
 }
 
@@ -654,34 +870,132 @@ fn removing_names_what_is_still_in_use() {
     let (_folder, exe, aside) = installed();
     let backup = beside(&exe, ".update-old");
     let in_use = hold(&backup);
-    assert_eq!(remove(&exe, &aside).expect("removed"), [backup]);
+    // It is also the reason why the folder is still there.
+    let result = remove(&exe, &aside, DELETE).expect("removed");
+    assert_eq!(result, removed(&[backup], FolderOutcome::NotEmpty));
     assert!(!exe.exists());
     drop(in_use);
-    assert!(remove(&exe, &aside).expect("removed").is_empty());
+    assert_eq!(remove(&exe, &aside, DELETE).expect("removed"), all_gone());
     assert!(!exe.parent().expect("folder").exists());
 }
 
 #[test]
 fn after_the_move_a_failure_no_longer_stops_the_removal() {
-    // Step 0 is the move, 1 to 4 are the leftovers and 5 is the folder.
-    for step in 1..=5 {
+    // Steps 0 and 1 are the move, 2 to 5 the leftovers and 6 is the folder.
+    for step in 2..=6 {
         let (_folder, exe, aside) = installed();
         let faults = Faults {
             at: vec![step],
             ..Faults::default()
         };
         let files = Faulty::new(faults, &Arc::default());
-        let remaining = remove_with(&exe, &aside, &files).expect("removed");
+        let result = remove_with(&exe, &aside, DELETE, &files).expect("removed");
         assert_eq!(read(&aside).as_deref(), Some(OLD));
-        // A file is tried again, an empty folder is only named.
+        // A file is tried again, a folder is not.
+        let outcome = if step == 6 {
+            FolderOutcome::Empty
+        } else {
+            FolderOutcome::Deleted
+        };
+        assert_eq!(result, removed(&[], outcome), "step {step}");
         let home = exe.parent().expect("folder");
-        let expected: Vec<_> = (step == 5)
-            .then(|| home.to_path_buf())
-            .into_iter()
-            .collect();
-        assert_eq!(remaining, expected, "step {step}");
+        assert_eq!(home.exists(), step == 6);
         assert_eq!(fs::read_dir(home).map_or(0, Iterator::count), 0);
     }
+}
+
+#[test]
+fn a_folder_that_is_not_ours_is_kept() {
+    let untouched = removed(&[], FolderOutcome::Untouched);
+    let (folder, exe, aside) = installed();
+    let result = remove(&exe, &aside, FolderRule::Keep).expect("removed");
+    assert_eq!(result, untouched);
+    let home = exe.parent().expect("folder");
+    let expected: State = vec![
+        (folder.path("Programs"), None),
+        (home.to_path_buf(), None),
+        (aside.clone(), Some(OLD.to_vec())),
+    ];
+    assert_eq!(state(folder.root()), expected);
+
+    // Whatever is allowed, an empty folder without a program is a wrong path.
+    let other = folder.path("other.exe");
+    let result = remove(&exe, &other, DELETE).expect("nothing to do");
+    assert_eq!(result, untouched);
+    assert_eq!(state(folder.root()), expected);
+}
+
+/// The first letter that no drive has. A locked drive has one.
+fn missing_drive() -> Option<PathBuf> {
+    ('D'..='Z')
+        .map(|letter| PathBuf::from(format!(r"{letter}:\")))
+        .find(|drive| super::names::is_free(drive))
+}
+
+#[test]
+fn a_missing_drive_is_not_a_missing_program() {
+    let folder = Folder::new("missing-drive");
+    let aside = folder.path("aside.exe");
+    let cannot_tell = |target: &Path| {
+        let result = remove(target, &aside, DELETE);
+        let Err(Error::Io(error)) = result else {
+            panic!("{result:?}");
+        };
+        assert_eq!(
+            error.kind(),
+            io::ErrorKind::NotFound,
+            "{target:?}: {error:?}"
+        );
+    };
+    if let Some(drive) = missing_drive() {
+        cannot_tell(&drive.join(FOLDERS).join(EXE));
+    } else {
+        skipped("every letter has a drive");
+    }
+    // `Programs` was moved to a drive that is not there.
+    let elsewhere = Folder::new("unplugged");
+    let junction = Junction::to(elsewhere.root());
+    let target = junction.path("EarRust").join(EXE);
+    let gone = remove(&target, &aside, DELETE).expect("nothing there");
+    assert_eq!(gone, removed(&[], FolderOutcome::Untouched));
+    drop(elsewhere);
+    cannot_tell(&target);
+    assert!(folder.list().is_empty());
+}
+
+#[test]
+fn links_are_refused_for_the_program_and_its_folder_only() {
+    let refused = |result: Result<()>| match result {
+        Err(Error::Io(error)) => assert_eq!(error.kind(), io::ErrorKind::InvalidInput),
+        result => panic!("{result:?}"),
+    };
+    let (folder, exe, aside) = installed();
+    fs::remove_file(beside(&exe, ".update-lock")).expect("deletable");
+    let before = state(folder.root());
+    let home = Junction::to(exe.parent().expect("folder"));
+    let through = home.path(EXE);
+    refused(place(&through, &mut source(newer())).map(drop));
+    refused(remove(&through, &aside, DELETE).map(drop));
+    let links = Folder::new("links");
+    let link = links.path("link.exe");
+    if let Err(error) = std::os::windows::fs::symlink_file(&exe, &link) {
+        skipped(&format!("this user may not create links: {error}"));
+    } else {
+        refused(place(&link, &mut source(newer())).map(drop));
+        refused(remove(&link, &aside, DELETE).map(drop));
+        assert_eq!(links.list(), ["link.exe"]);
+    }
+    assert_eq!(state(folder.root()), before);
+
+    // Further up they are the user's way to another drive.
+    let programs = Junction::to(&folder.path("Programs"));
+    let through = programs.path("EarRust").join(EXE);
+    let swapped = place(&through, &mut source(newer())).and_then(Placed::swap);
+    swapped.expect("swapped").commit();
+    assert_eq!(read(&exe).as_deref(), Some(newer()));
+    let result = remove(&through, &aside, DELETE).expect("removed");
+    assert_eq!(result, all_gone());
+    assert!(!exe.parent().expect("folder").exists());
 }
 
 #[test]

@@ -6,7 +6,7 @@
 
 use std::ffi::OsString;
 use std::fs;
-use std::io::{self, Write};
+use std::io::{self, Read, Write};
 use std::os::windows::fs::OpenOptionsExt;
 use std::os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle};
 use std::os::windows::process::CommandExt;
@@ -16,7 +16,9 @@ use std::sync::{Mutex, MutexGuard, PoisonError};
 use std::thread;
 use std::time::{Duration, Instant};
 
-use windows::Win32::Foundation::{ERROR_ACCESS_DENIED, HANDLE, WAIT_OBJECT_0};
+use windows::Win32::Foundation::{
+    ERROR_ACCESS_DENIED, ERROR_DIR_NOT_EMPTY, ERROR_SHARING_VIOLATION, HANDLE, WAIT_OBJECT_0,
+};
 use windows::Win32::Storage::FileSystem::FILE_SHARE_READ;
 use windows::Win32::System::Threading::{
     CREATE_NO_WINDOW, OpenProcess, PROCESS_SYNCHRONIZE, WaitForSingleObject,
@@ -25,7 +27,9 @@ use windows::Win32::System::Threading::{
 use super::files::{Disk, Files, while_denied};
 use super::names::Names;
 use super::testing::program::{stamped, unusable};
-use super::testing::{Folder, Junction, NEW_VERSION, digest_of, in_capitals, newer, shortened};
+use super::testing::{
+    Folder, Junction, NEW_VERSION, digest_of, in_capitals, newer, shortened, source,
+};
 use super::{HANDOVER_FLAG, Installed, Predecessor, QUIT_BY_USER, Successor, Workspace, clean_up};
 use crate::{Cancel, Error, embedded_version};
 
@@ -648,7 +652,7 @@ fn removing_role() {
     };
     let exe = std::env::current_exe().expect("own path");
     let aside = PathBuf::from(&args[at + 1]);
-    let result = super::remove(&exe, &aside);
+    let result = super::remove(&exe, &aside, super::FolderRule::DeleteIfEmpty);
     let gone = !exe.parent().expect("folder").exists();
     let text = format!("{result:?}, folder gone: {gone} end");
     fs::write(aside.with_file_name("report"), text).expect("writable");
@@ -676,13 +680,16 @@ fn a_running_program_removes_itself_and_its_folder() {
     args.push(aside.clone().into());
     let mut running = Running::start(&exe, &args);
     let report = read_when_there(&temp.path("report"));
-    assert_eq!(report, "Ok([]), folder gone: true end");
+    assert_eq!(
+        report,
+        "Ok(Removed { in_use: [], folder: Deleted }), folder gone: true end"
+    );
     assert!(running.is_alive());
     assert!(!home.exists());
     assert_eq!(fs::read(&aside).expect("readable"), own);
     assert!(fs::remove_file(&aside).is_err(), "it still runs from there");
     // With its folder gone, there can be a new setup at once.
-    let placed = super::place(&exe, &mut newer()).expect("placed");
+    let placed = super::place(&exe, &mut source(newer())).expect("placed");
     placed.swap().expect("swapped").commit();
     assert!(running.is_alive());
 
@@ -698,7 +705,11 @@ fn a_running_program_is_set_up_over_and_put_back() {
     let exe = folder.file(PROGRAM, &old);
     let mut running = Running::ping(&exe);
     thread::sleep(Duration::from_millis(100));
-    let swap = || super::place(&exe, &mut newer()).expect("placed").swap();
+    let swap = || {
+        super::place(&exe, &mut source(newer()))
+            .expect("placed")
+            .swap()
+    };
     swap().expect("swapped").undo().expect("undone");
     assert_eq!(fs::read(&exe).expect("readable"), old);
     assert_eq!(folder.list(), [PROGRAM]);
@@ -711,4 +722,73 @@ fn a_running_program_is_set_up_over_and_put_back() {
     drop(running);
     clean_up(&exe);
     assert_eq!(folder.list(), [PROGRAM]);
+}
+
+/// A process that runs from elsewhere and works in `folder`.
+fn working_in(folder: &Path) -> Running {
+    let mut child = Command::new(PING)
+        .args(["-n", "30", "127.0.0.1"])
+        .current_dir(folder)
+        .creation_flags(CREATE_NO_WINDOW.0)
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .spawn()
+        .expect("started");
+    // It opens the folder itself, before it can print anything. The pipe stays
+    // with the child, so that it can go on printing.
+    let output = child.stdout.as_mut().expect("a pipe");
+    let first = output.read(&mut [0; 1]);
+    let running = Running(child);
+    assert_eq!(first.expect("readable"), 1, "it says something");
+    running
+}
+
+/// Why [`remove`](super::remove) looks for itself whether a folder is empty.
+#[test]
+fn windows_does_not_say_whether_a_folder_that_is_worked_in_is_empty() {
+    let answer = |has_file: bool, is_worked_in: bool| {
+        let parent = Folder::new("folder-answers");
+        let folder = parent.path("folder");
+        fs::create_dir(&folder).expect("folder");
+        if has_file {
+            fs::write(folder.join("notes.txt"), b"mine").expect("writable");
+        }
+        let _process = is_worked_in.then(|| working_in(&folder));
+        let answer = fs::remove_dir(&folder);
+        answer.map_err(|error| error.raw_os_error().expect("a code of Windows") as u32)
+    };
+    assert_eq!(answer(false, false), Ok(()));
+    assert_eq!(answer(true, false), Err(ERROR_DIR_NOT_EMPTY.0));
+    assert_eq!(answer(false, true), Err(ERROR_SHARING_VIOLATION.0));
+    assert_eq!(answer(true, true), Err(ERROR_SHARING_VIOLATION.0));
+}
+
+#[test]
+fn a_folder_that_is_worked_in_is_only_called_empty_when_it_is() {
+    use super::{FolderOutcome, FolderRule, remove};
+
+    for has_file in [true, false] {
+        let parent = Folder::new("remove-worked-in");
+        let folder = parent.path("Downloads");
+        fs::create_dir(&folder).expect("folder");
+        let exe = folder.join(PROGRAM);
+        fs::write(&exe, b"old").expect("writable");
+        let notes = folder.join("notes.txt");
+        if has_file {
+            fs::write(&notes, b"mine").expect("writable");
+        }
+        let _process = working_in(&folder);
+        let aside = parent.path("aside.exe");
+        let removed = remove(&exe, &aside, FolderRule::DeleteIfEmpty).expect("removed");
+        assert!(removed.in_use.is_empty());
+        let expected = if has_file {
+            FolderOutcome::NotEmpty
+        } else {
+            FolderOutcome::Empty
+        };
+        assert_eq!(removed.folder, expected);
+        assert!(folder.exists() && !exe.exists());
+        assert_eq!(notes.exists(), has_file);
+    }
 }

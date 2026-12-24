@@ -2,7 +2,7 @@
 //! command.
 
 use std::fs::{self, File};
-use std::io;
+use std::io::{self, Write};
 use std::os::windows::process::CommandExt;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
@@ -31,6 +31,15 @@ pub const NEW_VERSION: Version = Version::new(2, 0, 0);
 pub fn newer() -> &'static [u8] {
     static NEWER: OnceLock<Vec<u8>> = OnceLock::new();
     NEWER.get_or_init(|| program::unusable(&NEW_VERSION.to_string()))
+}
+
+/// An open file that nobody else knows of.
+pub fn source(contents: &[u8]) -> File {
+    let folder = Folder::new("source");
+    let file = File::open(folder.file("source.exe", contents)).expect("open");
+    // Its name goes with the folder, and the contents stay until it is closed.
+    drop(folder);
+    file
 }
 
 /// The temp folder without links and short names in its path, so that paths can
@@ -156,6 +165,14 @@ pub fn shortened(path: &Path) -> PathBuf {
     String::from_utf16(&buffer[..length]).expect("text").into()
 }
 
+/// Says that a test did not run. Around the test harness, which would keep it
+/// to itself because the test passes.
+pub fn skipped(why: &str) {
+    let name = std::thread::current().name().map(str::to_owned);
+    let name = name.unwrap_or_default();
+    let _ = writeln!(io::stderr(), "\n*** SKIPPED {name}: {why} ***");
+}
+
 pub fn digest_of(contents: &[u8]) -> Digest {
     digest::of_reader(&mut &contents[..]).expect("hash")
 }
@@ -255,6 +272,11 @@ impl Files for Faulty {
         self.step()?;
         self.replacing(to)?;
         Disk.rename_open(file, to)
+    }
+
+    fn move_open(&self, file: &File, to: &Path) -> io::Result<()> {
+        self.step()?;
+        Disk.move_open(file, to)
     }
 
     fn remove(&self, path: &Path) -> io::Result<()> {
