@@ -2,16 +2,18 @@
 //! volume. Its level shows only while an app is recording; EarRust itself
 //! never listens.
 
+use std::rc::Rc;
+
 use gpui::{
     AnyElement, App, FocusHandle, InteractiveElement, IntoElement, ParentElement, RenderOnce,
     SharedString, StatefulInteractiveElement, Styled, Window, div, px,
 };
 
 use super::{
-    Avatar, MuteButton, OnChange, OnClick, Percent, Slider, SliderSize, StateDot, Tooltip, glyph,
-    icon,
+    Avatar, LiveSpot, MuteButton, OnChange, OnClick, Percent, Slider, SliderSize, StateDot,
+    Tooltip, glyph, icon,
 };
-use crate::engine::{Level, Target};
+use crate::engine::Target;
 use crate::flyout::Layout;
 use crate::strings::{Strings, fill};
 use crate::theme::Theme;
@@ -44,7 +46,7 @@ pub struct InputControls {
     pub name: SharedString,
     pub volume: f32,
     pub muted: bool,
-    pub level: Level,
+    pub live: Rc<LiveSpot>,
     pub focus: FocusHandle,
     /// What the slider controls.
     pub target: Target,
@@ -82,7 +84,7 @@ impl RenderOnce for InputControls {
                         self.on_volume,
                     )
                     .muted(self.muted)
-                    .level(self.level),
+                    .live(self.live),
                 ),
             )
             .child(Percent {
@@ -96,6 +98,7 @@ impl RenderOnce for InputControls {
 #[derive(IntoElement)]
 pub struct Recorders {
     pub apps: Vec<Avatar>,
+    pub live: Rc<LiveSpot>,
     pub strings: &'static Strings,
 }
 
@@ -123,7 +126,7 @@ impl RenderOnce for Recorders {
             .flex()
             .items_center()
             .gap(px(6.0))
-            .child(StateDot::new("recording", true))
+            .child(StateDot::new(true, self.live))
             .children(icons)
     }
 }

@@ -1,22 +1,23 @@
 //! The list of apps under the device cards.
 
+use std::rc::Rc;
 use std::time::Instant;
 
 use earrust_core::{AppInfo, SessionState};
 use gpui::{
     AnyElement, App, Context, ElementId, Entity, EntityId, FocusHandle, InteractiveElement,
-    IntoElement, ParentElement, SharedString, StatefulInteractiveElement, Styled, Window, div,
-    prelude::FluentBuilder, px,
+    IntoElement, ParentElement, SharedString, StatefulInteractiveElement, Styled, Window, canvas,
+    div, prelude::FluentBuilder, px,
 };
 
 use super::super::device_name;
 use super::super::layout::Layout;
 use super::super::rows::{Group, Item, Row};
-use super::pane::{Pane, Part, place, redraw};
+use super::pane::{Pane, Part, place};
 use super::routes::Routes;
 use super::{FlyoutView, scroll_indicator, scrollbar, tab_stop};
-use crate::components::{AppRow, Avatar, GroupHeader, Notice, Typography, glyph};
-use crate::engine::{Level, Target};
+use crate::components::{AppRow, Avatar, GroupHeader, Live, LiveSpot, Notice, Typography, glyph};
+use crate::engine::Target;
 use crate::icons::{Icons, Identity};
 use crate::theme::Theme;
 use crate::theme::color::alpha;
@@ -25,8 +26,7 @@ use crate::theme::color::alpha;
 pub(super) struct RowData {
     pub(super) focus: FocusHandle,
     pub(super) pane: Entity<Pane>,
-    /// The level its meter shows.
-    level: Level,
+    pub(super) live: Rc<LiveSpot>,
     pub(super) routes: Routes,
 }
 
@@ -35,7 +35,7 @@ impl RowData {
         Self {
             focus: tab_stop(cx),
             pane: Pane::new(Part::Row, cx),
-            level: Level::default(),
+            live: Rc::default(),
             routes: Routes::new(now, cx),
         }
     }
@@ -138,7 +138,7 @@ impl FlyoutView {
             volume: app.volume,
             muted: app.muted,
             playing: app.state == SessionState::Active,
-            level: self.meters.app(device, &app.key),
+            live: row.data.live.clone(),
             focus: row.data.focus.clone(),
             target: target.clone(),
             list: self.list_scroll.clone(),
@@ -176,21 +176,38 @@ impl FlyoutView {
         }
     }
 
-    /// Redraws the rows and the input as far as their levels have changed.
-    /// Pulsing dots go along: on their own they would ask for frames between
-    /// those of the meters.
-    pub(super) fn redraw_levels(&mut self, cx: &mut Context<Self>) {
-        let pulses = !cx.global::<Theme>().reduce_motion;
-        for row in self.rows.iter_mut() {
-            if let Item::App { device, app } = &row.item {
-                let level = self.meters.app(device, &app.key);
-                if row.data.level != level || (pulses && is_audible(app)) {
-                    row.data.level = level;
-                    redraw(&row.data.pane, cx);
-                }
+    /// Whether any dot pulses.
+    pub(super) fn pulses(&self, cx: &App) -> bool {
+        let playing = (self.rows.iter())
+            .any(|row| matches!(&row.item, Item::App { app, .. } if is_audible(app)));
+        !cx.global::<Theme>().reduce_motion && (playing || self.is_recording(cx))
+    }
+
+    /// Everything that moves with the sound, apart from the spectrum. Has to be
+    /// drawn after the rows and the input card, in the same frame.
+    pub(super) fn live(&self, now: Instant, cx: &App) -> AnyElement {
+        let theme = *cx.global::<Theme>();
+        let rows: Vec<Live> = (self.rows.iter().enumerate())
+            .filter_map(|(index, row)| {
+                let Item::App { device, app } = &row.item else {
+                    return None;
+                };
+                let (opacity, _) = self.entrance(index + 1, now, &theme);
+                Some(Live {
+                    spot: row.data.live.clone(),
+                    level: self.meters.app(device, &app.key),
+                    pulses: is_audible(app),
+                    opacity: opacity * row.presence(now),
+                })
+            })
+            .collect();
+        let input = self.live_input(cx);
+        let paint = move |_, (), window: &mut Window, _: &mut App| {
+            for live in input.iter().chain(&rows) {
+                live.paint(now, &theme, window);
             }
-        }
-        self.redraw_input_level(pulses, cx);
+        };
+        canvas(|_, _, _| (), paint).size_full().into_any_element()
     }
 
     /// What is inside the row that owns this pane.

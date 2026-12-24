@@ -1,68 +1,41 @@
-//! Small status dot; pulses while sound is playing.
+//! Small status dot; pulses while sound is playing. The pulsing one is drawn by
+//! [`super::Live`].
 
-use std::time::Duration;
+use std::rc::Rc;
 
-use gpui::{
-    Animation, AnimationExt, App, ElementId, IntoElement, ParentElement, RenderOnce, Styled,
-    Window, div, prelude::FluentBuilder, pulsating_between, px,
-};
+use gpui::{App, IntoElement, RenderOnce, Styled, Window, canvas, fill, px};
 
+use super::live::LiveSpot;
 use crate::theme::Theme;
-use crate::theme::color::alpha;
 
 #[derive(IntoElement)]
 pub struct StateDot {
-    id: ElementId,
     active: bool,
+    /// Where to note down the place of the pulsing dot.
+    live: Rc<LiveSpot>,
 }
 
 impl StateDot {
-    pub fn new(id: impl Into<ElementId>, active: bool) -> Self {
-        Self {
-            id: id.into(),
-            active,
-        }
+    pub fn new(active: bool, live: Rc<LiveSpot>) -> Self {
+        Self { active, live }
     }
 }
 
 impl RenderOnce for StateDot {
     fn render(self, _: &mut Window, cx: &mut App) -> impl IntoElement {
-        let color = cx.global::<Theme>().color;
-        let core = px(6.0);
-        let halo = px(12.0);
-        div()
-            .relative()
-            .flex_none()
-            .size(core)
-            .when(self.active, |element| {
-                element.child(
-                    div()
-                        .absolute()
-                        .left((core - halo) / 2.0)
-                        .top((core - halo) / 2.0)
-                        .size(halo)
-                        .rounded_full()
-                        .bg(alpha(color.accent, 0.35))
-                        .with_animation(
-                            self.id,
-                            Animation::new(Duration::from_millis(1800))
-                                .repeat_synced()
-                                .with_max_fps(30.0)
-                                .with_easing(pulsating_between(0.0, 1.0)),
-                            |element, phase| element.opacity(phase),
-                        ),
-                )
-            })
-            .child(
-                div()
-                    .absolute()
-                    .size(core)
-                    .rounded_full()
-                    .bg(if self.active {
-                        color.accent
-                    } else {
-                        color.state_idle
-                    }),
-            )
+        let idle = cx.global::<Theme>().color.state_idle;
+        let Self { active, live } = self;
+        let diameter = px(6.0);
+        canvas(
+            |_, _, _| (),
+            move |area, (), window, _| {
+                live.note_dot(active.then(|| area.center()), window);
+                if !active {
+                    window.paint_quad(fill(area, idle).corner_radii(diameter / 2.0));
+                }
+            },
+        )
+        .flex_none()
+        .size(diameter)
     }
 }

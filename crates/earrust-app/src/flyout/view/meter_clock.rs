@@ -7,6 +7,8 @@ const INTERVAL: Duration = Duration::from_millis(15);
 /// Without animations they only keep up to date, and in silence there is
 /// nothing to see. Short enough for the first sound to show up right away.
 const CALM_INTERVAL: Duration = Duration::from_millis(50);
+/// A slow pulse needs no more than this.
+const PULSE_INTERVAL: Duration = Duration::from_millis(33);
 /// Pauses shorter than this are part of the music.
 const SILENCE: Duration = Duration::from_secs(1);
 
@@ -14,6 +16,8 @@ pub(super) struct MeterClock {
     last_step: Option<Instant>,
     /// When a meter moved last.
     last_moved: Instant,
+    /// Whether a dot pulses, which goes on without any sound.
+    pulsing: bool,
 }
 
 impl MeterClock {
@@ -21,14 +25,17 @@ impl MeterClock {
         Self {
             last_step: None,
             last_moved: now,
+            pulsing: false,
         }
     }
 
     /// The time to advance the meters by if a step is due.
     pub(super) fn due(&self, reduce_motion: bool, now: Instant) -> Option<Duration> {
         let is_silent = now.saturating_duration_since(self.last_moved) >= SILENCE;
-        let interval = if is_silent || reduce_motion {
+        let interval = if reduce_motion || (is_silent && !self.pulsing) {
             CALM_INTERVAL
+        } else if is_silent {
+            PULSE_INTERVAL
         } else {
             INTERVAL
         };
@@ -36,6 +43,10 @@ impl MeterClock {
             .last_step
             .map_or(interval, |last| now.saturating_duration_since(last));
         (elapsed >= interval).then_some(elapsed)
+    }
+
+    pub(super) fn set_pulsing(&mut self, pulsing: bool) {
+        self.pulsing = pulsing;
     }
 
     pub(super) fn stepped(&mut self, moved: bool, now: Instant) {
@@ -74,5 +85,23 @@ mod tests {
         assert!(clock.due(false, at(1030)).is_some());
         clock.stepped(true, at(1030));
         assert!(clock.due(false, at(1045)).is_some());
+    }
+
+    #[test]
+    fn a_pulsing_dot_goes_on_smoothly_in_silence() {
+        let start = Instant::now();
+        let at = |ms| start + Duration::from_millis(ms);
+        let mut clock = MeterClock::new(start);
+        clock.set_pulsing(true);
+        clock.stepped(false, at(2000));
+        assert_eq!(clock.due(false, at(2032)), None);
+        assert!(clock.due(false, at(2033)).is_some());
+        assert_eq!(
+            clock.due(true, at(2033)),
+            None,
+            "it rests without animations"
+        );
+        clock.set_pulsing(false);
+        assert_eq!(clock.due(false, at(2033)), None);
     }
 }

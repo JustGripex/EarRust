@@ -33,9 +33,10 @@ use super::pointer_guard::{Pointer, PointerGuard, ScreenPoint};
 use super::rows::{Rows, arrange};
 use super::scroll::indicator;
 use crate::components::{
-    Footer, Notice, OnChange, OnClick, SettingsScroll, Typography, UpdateFace, glyph, pill_text,
+    Footer, LiveSpot, Notice, OnChange, OnClick, SettingsScroll, Typography, UpdateFace, glyph,
+    pill_text,
 };
-use crate::engine::{Level, MeterBank, Mixer, Status, Target, Visualizer};
+use crate::engine::{MeterBank, Mixer, Status, Target, Visualizer};
 use crate::motion::{self, Easing, Tween};
 use crate::preferences::{ActiveLanguage, Preferences, PreferencesHandle};
 use crate::strings::Strings;
@@ -88,8 +89,7 @@ pub struct FlyoutView {
     switched: Option<(Instant, f32)>,
 
     meters: MeterBank,
-    /// The level the input card shows.
-    input_level: Level,
+    input_live: Rc<LiveSpot>,
     visualizer: Visualizer,
     clock: MeterClock,
     was_animating: bool,
@@ -169,7 +169,7 @@ impl FlyoutView {
             empty: Tween::at(0.0, now),
             switched: None,
             meters: MeterBank::default(),
-            input_level: Level::default(),
+            input_live: Rc::default(),
             visualizer,
             clock: MeterClock::new(now),
             was_animating: false,
@@ -380,8 +380,10 @@ impl FlyoutView {
         if danced {
             redraw(&self.panes.spectrum, cx);
         }
-        if metered || danced {
-            self.redraw_levels(cx);
+        let pulses = self.pulses(cx);
+        self.clock.set_pulsing(pulses);
+        if metered || pulses {
+            redraw(&self.panes.live, cx);
         }
         metered || danced
     }
@@ -557,11 +559,11 @@ impl FlyoutView {
             }
             body
         };
-        div().flex().flex_col().children(body).child(place(
-            &self.panes.footer,
-            layout.footer_height(),
-            window,
-        ))
+        // Never taken over from the last frame: any other part may have moved.
+        let live = div().absolute().inset_0().child(self.panes.live.clone());
+        (div().flex().flex_col().children(body))
+            .child(place(&self.panes.footer, layout.footer_height(), window))
+            .child(live)
     }
 
     fn footer(&self, cx: &Context<Self>) -> Footer {

@@ -9,10 +9,10 @@ use gpui::{
 };
 
 use super::{
-    Avatar, MuteButton, OnChange, OnClick, Percent, RouteButton, Slider, SliderSize, StateDot,
-    on_mute_key,
+    Avatar, LiveSpot, MuteButton, OnChange, OnClick, Percent, RouteButton, Slider, SliderSize,
+    StateDot, on_mute_key,
 };
-use crate::engine::{Level, Target};
+use crate::engine::Target;
 use crate::flyout::Layout;
 use crate::motion;
 use crate::strings::Strings;
@@ -28,7 +28,7 @@ pub struct AppRow {
     pub volume: f32,
     pub muted: bool,
     pub playing: bool,
-    pub level: Level,
+    pub live: Rc<LiveSpot>,
     pub focus: FocusHandle,
     /// What the row's slider controls.
     pub target: Target,
@@ -95,7 +95,7 @@ impl RenderOnce for AppRow {
                     .text_color(color.text)
                     .child(self.name.clone()),
             )
-            .child(StateDot::new("state", self.playing && !muted));
+            .child(StateDot::new(self.playing && !muted, self.live.clone()));
         let slider = Slider::new(
             "volume",
             SliderSize::Row,
@@ -106,7 +106,7 @@ impl RenderOnce for AppRow {
             self.on_volume,
         )
         .muted(muted)
-        .level(self.level)
+        .live(self.live)
         .in_list(self.list);
 
         let mute_label = if muted {

@@ -14,13 +14,14 @@ use super::super::device_name;
 use super::super::layout::Layout;
 use super::super::picker::{Picker, Step, Verdict, close_all};
 use super::super::pointer_guard::{PointerGuard, ScreenPoint};
-use super::pane::{of, place, place_as, redraw};
+use super::pane::{of, place, place_as};
 use super::{FlyoutView, duration, scroll_indicator, scrollbar, tab_stop};
 use crate::components::{
-    DeviceTrigger, InputCard, InputControls, NoInput, Numeral, OnClick, OnPointer, OutputCard,
-    OutputControls, PickerDetails, PickerRow, Recorders, SpectrumBars, glyph, on_mute_key,
+    DeviceTrigger, InputCard, InputControls, Live, NoInput, Numeral, OnClick, OnPointer,
+    OutputCard, OutputControls, PickerDetails, PickerRow, Recorders, SpectrumBars, glyph,
+    on_mute_key,
 };
-use crate::engine::{Level, Target};
+use crate::engine::Target;
 use crate::motion::{self, Easing};
 use crate::platform::window_fx::NativeWindow;
 use crate::theme::Theme;
@@ -394,7 +395,7 @@ impl FlyoutView {
             name: SharedString::from(device_name::split(&device.name).0.to_owned()),
             volume: device.volume,
             muted: device.muted,
-            level: self.meters.device(&device.id).mono(),
+            live: self.input_live.clone(),
             focus: self.input.volume_focus.clone(),
             target: target.clone(),
             on_volume: self.change_volume(target.clone()),
@@ -404,18 +405,19 @@ impl FlyoutView {
         Some(controls.into_any_element())
     }
 
-    /// The part of [`Self::redraw_levels`] that is about the input card.
-    pub(super) fn redraw_input_level(&mut self, pulses: bool, cx: &mut Context<Self>) {
-        let device = self.mixer.read(cx).default_device(Flow::Input);
-        let level = device.map_or_else(Level::default, |device| self.meters.device(&device.id));
-        let records = pulses && device.is_some_and(is_recording);
-        if self.input_level != level {
-            self.input_level = level;
-            redraw(of(&self.panes.controls, Flow::Input), cx);
-        }
-        if records {
-            redraw(of(&self.panes.triggers, Flow::Input), cx);
-        }
+    pub(super) fn is_recording(&self, cx: &App) -> bool {
+        (self.mixer.read(cx).default_device(Flow::Input)).is_some_and(is_recording)
+    }
+
+    /// What moves in the input card.
+    pub(super) fn live_input(&self, cx: &App) -> Option<Live> {
+        let device = self.mixer.read(cx).default_device(Flow::Input)?;
+        Some(Live {
+            spot: self.input_live.clone(),
+            level: self.meters.device(&device.id).mono(),
+            pulses: is_recording(device),
+            opacity: 1.0,
+        })
     }
 
     fn trigger_pane(&self, flow: Flow, layout: &Layout, window: &Window) -> AnyElement {
@@ -453,6 +455,7 @@ impl FlyoutView {
         (!apps.is_empty()).then(|| {
             Recorders {
                 apps,
+                live: self.input_live.clone(),
                 strings: self.strings,
             }
             .into_any_element()

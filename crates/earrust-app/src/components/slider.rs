@@ -8,12 +8,13 @@ use std::time::Instant;
 use gpui::{
     AnimationExt, App, Bounds, DispatchPhase, ElementId, FocusHandle, InteractiveElement,
     IntoElement, KeyDownEvent, MouseButton, MouseMoveEvent, MouseUpEvent, ParentElement, Pixels,
-    Point, RenderOnce, Rgba, Role, ScrollEvent, SharedString, SpringPlayback,
-    StatefulInteractiveElement, Styled, Window, canvas, div, fill, point, px, size,
+    Point, RenderOnce, Role, ScrollEvent, SharedString, SpringPlayback, StatefulInteractiveElement,
+    Styled, Window, canvas, div, fill, point, px, size,
 };
 
 use super::OnChange;
-use crate::engine::{Change, Level, Target};
+use super::live::{Lit, LiveSpot, Thumb};
+use crate::engine::{Change, Target};
 use crate::motion;
 use crate::platform;
 use crate::theme::Theme;
@@ -133,7 +134,7 @@ pub struct Slider {
     size: SliderSize,
     value: f32,
     muted: bool,
-    level: Level,
+    live: Option<Rc<LiveSpot>>,
     label: SharedString,
     focus: FocusHandle,
     target: Target,
@@ -156,7 +157,7 @@ impl Slider {
             size,
             value,
             muted: false,
-            level: Level::default(),
+            live: None,
             label: label.into(),
             focus,
             target,
@@ -176,9 +177,10 @@ impl Slider {
         self
     }
 
-    /// Live level to light the track up with.
-    pub fn level(mut self, level: Level) -> Self {
-        self.level = level;
+    /// Leaves everything from the light upwards to [`super::Live`], which finds
+    /// the place in `spot`.
+    pub fn live(mut self, spot: Rc<LiveSpot>) -> Self {
+        self.live = Some(spot);
         self
     }
 }
@@ -190,7 +192,7 @@ impl RenderOnce for Slider {
             size,
             value,
             muted,
-            level,
+            live,
             label,
             focus,
             target,
@@ -304,11 +306,11 @@ impl RenderOnce for Slider {
                                         value,
                                         dot,
                                         mute: mute.0.clamp(0.0, 1.0),
-                                        level,
                                         focused,
                                     };
-                                    element
-                                        .child(track(look, theme, drag, bounds, state, on_change))
+                                    element.child(track(
+                                        look, theme, drag, bounds, live, state, on_change,
+                                    ))
                                 },
                             ))
                         },
@@ -325,7 +327,6 @@ struct Look {
     value: f32,
     dot: f32,
     mute: f32,
-    level: Level,
     focused: bool,
 }
 
@@ -334,13 +335,14 @@ fn track(
     theme: Theme,
     drag: Option<Drag>,
     bounds: Rc<Cell<Bounds<Pixels>>>,
+    live: Option<Rc<LiveSpot>>,
     state: gpui::Entity<SliderState>,
     on_change: OnChange,
 ) -> impl IntoElement {
     canvas(
         move |area, _, _| bounds.set(area),
         move |area, (), window, _| {
-            paint(area, &look, &theme, window);
+            paint(area, &look, &theme, live.as_deref(), window);
             if let Some(drag) = drag {
                 follow_pointer(area, look.size, drag, state, on_change, window);
             }
@@ -384,11 +386,16 @@ fn follow_pointer(
     });
 }
 
-fn paint(area: Bounds<Pixels>, look: &Look, theme: &Theme, window: &mut Window) {
+fn paint(
+    area: Bounds<Pixels>,
+    look: &Look,
+    theme: &Theme,
+    live: Option<&LiveSpot>,
+    window: &mut Window,
+) {
     let color = &theme.color;
     let thickness = px(4.0);
     let radius = thickness / 2.0;
-    let thumb = look.size.thumb();
     let middle = window.pixel_snap(area.center().y);
     let top = middle - radius;
     let thumb_x = thumb_center(area, look.size, look.value);
@@ -414,34 +421,24 @@ fn paint(area: Bounds<Pixels>, look: &Look, theme: &Theme, window: &mut Window) 
         fill(filled, mix(resting, color.slider_fill_muted, look.mute)).corner_radii(radius),
     );
 
-    if look.size == SliderSize::Row && !look.level.is_silent() {
-        let reach = thumb_x - area.left();
-        let live = alpha(color.meter, color.meter.a * (1.0 - look.mute));
-        for (level, offset) in [(look.level.left, px(0.0)), (look.level.right, radius)] {
-            let lit = bar(
-                area.left(),
-                area.left() + reach * level,
-                top + offset,
-                radius,
-            );
-            window.paint_quad(fill(lit, live).corner_radii(px(1.0)));
-        }
-    }
-
-    let center = point(thumb_x, middle);
-    let circle = |diameter: Pixels, fill_color: Rgba, window: &mut Window| {
-        let origin = point(center.x - diameter / 2.0, center.y - diameter / 2.0);
-        window.paint_quad(
-            fill(Bounds::new(origin, size(diameter, diameter)), fill_color)
-                .corner_radii(diameter / 2.0),
-        );
+    let thumb = Thumb {
+        center: point(thumb_x, middle),
+        diameter: look.size.thumb(),
+        border: color.slider_thumb_border,
+        dot: look.size.thumb() * 0.56 * look.dot,
+        color: mix(color.slider_thumb, color.slider_fill_muted, look.mute),
     };
-    circle(thumb, color.slider_thumb_border, window);
-    circle(
-        thumb * 0.56 * look.dot,
-        mix(color.slider_thumb, color.slider_fill_muted, look.mute),
-        window,
-    );
+    match live {
+        Some(live) => {
+            let lit = Lit {
+                origin: point(area.left(), top),
+                thumb,
+                mute: look.mute,
+            };
+            live.note_slider(lit, window);
+        }
+        None => thumb.paint(window),
+    }
 
     if look.focused {
         // Tight above and below, where other content is close.

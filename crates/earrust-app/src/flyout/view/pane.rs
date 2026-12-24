@@ -25,6 +25,8 @@ pub(super) enum Part {
     Controls(Flow),
     Numeral,
     Spectrum,
+    /// What moves with the sound in the rows and the input card.
+    Live,
     Section,
     /// The row of the app list that owns the pane.
     Row,
@@ -63,6 +65,7 @@ pub(super) struct Panes {
     pub(super) controls: [Entity<Pane>; 2],
     pub(super) numeral: Entity<Pane>,
     pub(super) spectrum: Entity<Pane>,
+    pub(super) live: Entity<Pane>,
     pub(super) section: Entity<Pane>,
     pub(super) footer: Entity<Pane>,
 }
@@ -78,6 +81,7 @@ impl Panes {
             controls: both(Part::Controls),
             numeral: Pane::new(Part::Numeral, cx),
             spectrum: Pane::new(Part::Spectrum, cx),
+            live: Pane::new(Part::Live, cx),
             section: Pane::new(Part::Section, cx),
             footer: Pane::new(Part::Footer, cx),
         }
@@ -85,7 +89,13 @@ impl Panes {
 
     pub(super) fn iter(&self) -> impl Iterator<Item = &Entity<Pane>> {
         let pairs = [&self.triggers, &self.pickers, &self.controls];
-        let singles = [&self.numeral, &self.spectrum, &self.section, &self.footer];
+        let singles = [
+            &self.numeral,
+            &self.spectrum,
+            &self.live,
+            &self.section,
+            &self.footer,
+        ];
         pairs.into_iter().flatten().chain(singles)
     }
 }
@@ -140,6 +150,7 @@ impl FlyoutView {
             Part::Controls(Flow::Input) => self.input_controls(cx),
             Part::Numeral => self.numeral(cx),
             Part::Spectrum => self.spectrum(cx),
+            Part::Live => Some(self.live(now, cx)),
             Part::Section => Some(self.section(cx).into_any_element()),
             Part::Row => self.row_content(pane, window, cx),
             Part::Routes => self.routes(pane, now, window, cx),
