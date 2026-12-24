@@ -94,7 +94,7 @@ pub use endpoint::{ASSET_NAME, Endpoint, REPOSITORY};
 pub use error::{Error, Result};
 pub use install::{
     FolderOutcome, FolderRule, HANDOVER_FLAG, Installed, Placed, Predecessor, QUIT_BY_USER,
-    Removed, Staged, Successor, Swapped, can_install, clean_up, place, put_back, remove,
+    Removed, Staged, Successor, Swapped, can_install, clean_up, is_linked, place, put_back, remove,
 };
 pub use program::embedded_version;
 pub use release::Release;

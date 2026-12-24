@@ -724,6 +724,37 @@ fn a_running_program_is_set_up_over_and_put_back() {
     assert_eq!(folder.list(), [PROGRAM]);
 }
 
+/// As after an update that was undone while the new version ran.
+#[test]
+fn a_version_that_was_taken_back_and_still_runs_is_in_nobodys_way() {
+    let new = |folder: &Folder| folder.path(&format!("{PROGRAM}.update-new"));
+    let old = |folder: &Folder| folder.path(&format!("{PROGRAM}.update-old"));
+    let ways: [fn(&Path); 2] = [
+        |exe| {
+            let placed = super::place(exe, &mut source(newer())).expect("placed");
+            placed.swap().expect("swapped").commit();
+        },
+        |exe| drop(install(exe, newer())),
+    ];
+    for set_up in ways {
+        let folder = Folder::new("taken-back");
+        let exe = folder.file(PROGRAM, b"old");
+        let mut running = Running::ping(&folder.file(&format!("{PROGRAM}.update-new"), &ping()));
+        thread::sleep(Duration::from_millis(100));
+        let denied = fs::remove_file(new(&folder)).expect_err("it runs");
+        assert_eq!(denied.kind(), io::ErrorKind::PermissionDenied);
+
+        set_up(&exe);
+        assert!(running.is_alive());
+        assert_eq!(fs::read(&exe).expect("readable"), newer());
+        assert!(!new(&folder).exists());
+        assert_eq!(fs::read(old(&folder)).expect("readable"), ping());
+        drop(running);
+        clean_up(&exe);
+        assert_eq!(folder.list(), [PROGRAM]);
+    }
+}
+
 /// A process that runs from elsewhere and works in `folder`.
 fn working_in(folder: &Path) -> Running {
     let mut child = Command::new(PING)

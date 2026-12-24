@@ -54,7 +54,7 @@ impl Names {
     /// Links further up are followed: people move `AppData` to other drives.
     pub fn at(exe: &Path) -> io::Result<Self> {
         let started_as = path::absolute(exe)?;
-        if is_link(&started_as) || started_as.parent().is_some_and(is_link) {
+        if is_linked(&started_as) {
             return Err(invalid("the program or its folder is a link"));
         }
         if !is_free(&started_as) {
@@ -125,6 +125,13 @@ pub(super) fn is_file(path: &Path) -> bool {
 /// Whether `path` is a symbolic link, a junction or a mounted drive.
 fn is_link(path: &Path) -> bool {
     fs::symlink_metadata(path).is_ok_and(|metadata| metadata.is_symlink())
+}
+
+/// Whether the program `exe` or its folder is a link, so that neither
+/// [`place`](crate::place) nor [`remove`](crate::remove) touches it. For saying
+/// so before anything else is done.
+pub fn is_linked(exe: &Path) -> bool {
+    path::absolute(exe).is_ok_and(|exe| is_link(&exe) || exe.parent().is_some_and(is_link))
 }
 
 /// Whether there is certainly nothing at `path`.

@@ -63,9 +63,19 @@ impl Workspace {
 
     pub(super) fn claim(names: Names, files: Arc<dyn Files>) -> Result<Self> {
         let claim = Claim::new(names, files)?;
-        for stale in [&claim.names.part, &claim.names.new] {
-            if is_file(stale) {
-                claim.files.remove(stale)?;
+        let Names { part, new, .. } = &claim.names;
+        if is_file(part) {
+            claim.files.remove(part)?;
+        }
+        if is_file(new) {
+            match claim.files.remove(new) {
+                // A version that was taken back can still run from it, as in
+                // another Windows session. It can be renamed all the same, and
+                // is deleted like any other version that was replaced.
+                Err(error) if error.kind() == io::ErrorKind::PermissionDenied => {
+                    claim.files.rename(new, &claim.names.free_backup()?)?;
+                }
+                result => result?,
             }
         }
         Ok(Self { claim })

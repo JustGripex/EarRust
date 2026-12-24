@@ -22,8 +22,8 @@ use super::testing::{
     Faults, Faulty, Folder, Junction, NEW_VERSION, OLD, digest_of, newer, skipped, source,
 };
 use super::{
-    FolderOutcome, FolderRule, Placed, Removed, Swapped, Workspace, clean_up, place, put_back,
-    remove,
+    FolderOutcome, FolderRule, Placed, Removed, Swapped, Workspace, clean_up, is_linked, place,
+    put_back, remove,
 };
 use crate::{Error, Result};
 
@@ -974,6 +974,7 @@ fn links_are_refused_for_the_program_and_its_folder_only() {
     let before = state(folder.root());
     let home = Junction::to(exe.parent().expect("folder"));
     let through = home.path(EXE);
+    assert!(is_linked(&through) && !is_linked(&exe));
     refused(place(&through, &mut source(newer())).map(drop));
     refused(remove(&through, &aside, DELETE).map(drop));
     let links = Folder::new("links");
@@ -981,6 +982,7 @@ fn links_are_refused_for_the_program_and_its_folder_only() {
     if let Err(error) = std::os::windows::fs::symlink_file(&exe, &link) {
         skipped(&format!("this user may not create links: {error}"));
     } else {
+        assert!(is_linked(&link));
         refused(place(&link, &mut source(newer())).map(drop));
         refused(remove(&link, &aside, DELETE).map(drop));
         assert_eq!(links.list(), ["link.exe"]);
@@ -990,6 +992,7 @@ fn links_are_refused_for_the_program_and_its_folder_only() {
     // Further up they are the user's way to another drive.
     let programs = Junction::to(&folder.path("Programs"));
     let through = programs.path("EarRust").join(EXE);
+    assert!(!is_linked(&through));
     let swapped = place(&through, &mut source(newer())).and_then(Placed::swap);
     swapped.expect("swapped").commit();
     assert_eq!(read(&exe).as_deref(), Some(newer()));
