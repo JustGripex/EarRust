@@ -213,6 +213,11 @@ start. So a new version may add to them, but what is there keeps its meaning.
 - **`%APPDATA%\EarRust\settings.ini.last-check`**: when a server was last asked for updates, in
   whole seconds since 1970, and nothing else. An old version ignores anything it cannot read as
   that.
+- **Starting with Windows**: the value `EarRust` under
+  `HKCU\Software\Microsoft\Windows\CurrentVersion\Run`, whose data is the path of the program in
+  quotes and nothing else. A version that gave the value another name would leave two entries, and
+  one that added an argument would look switched off to an older version. An entry written by an old
+  version starts every later one, so starting without arguments has to stay valid.
 
 ### Other copies that are running
 

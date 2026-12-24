@@ -20,6 +20,20 @@ esinlenen, Rust ile sıfırdan yazılan bir yeniden uygulama. Tek bir taşınabi
 - **Kendini günceller.** Yeni sürümü GitHub Releases'ten indirir, doğrular ve kendini değiştirir.
 - **Türkçe ve İngilizce.** Varsayılan olarak Windows'un dilini kullanır.
 
+## İndirme
+
+[Son sürümün sayfasından](https://github.com/JustGripex/EarRust/releases/latest) `earrust.exe`
+dosyasını indirip çalıştırın. Kurulum yoktur; dosyayı kalıcı duracağı bir klasöre koyun, çünkü
+güncellemeler dosyayı olduğu yerde değiştirir ve "Windows ile başlat" o yolu kaydeder. Windows 11
+için yazıldı; Windows 10'da denenmedi. Dosya imzalı değildir, bu yüzden ilk çalıştırmada Windows
+SmartScreen uyarı gösterebilir.
+
+Her sürümün yanında `earrust.exe.sha256` dosyası bulunur:
+
+```powershell
+(Get-FileHash earrust.exe -Algorithm SHA256).Hash
+```
+
 ## Durum
 
 | Katman | Crate | Durum |
@@ -28,11 +42,11 @@ esinlenen, Rust ile sıfırdan yazılan bir yeniden uygulama. Tek bir taşınabi
 | Spektrum (loopback + FFT) | `crates/earrust-spectrum` | Çalışıyor |
 | Windows tema algılama | `crates/earrust-theme` | Çalışıyor |
 | Uygulama simgeleri ve adları | `crates/earrust-icons` | Çalışıyor |
-| Güncelleme (GitHub Releases) | `crates/earrust-update` | Çalışıyor, henüz yayımlanmış sürüm yok |
+| Güncelleme (GitHub Releases) | `crates/earrust-update` | Çalışıyor, gerçek bir güncellemeyle henüz sınanmadı |
 | Tepsi uygulaması (GPUI) | `crates/earrust-app` | Çalışıyor, gerçek kullanımda sınanıyor |
 | Komut satırı aracı | `crates/earrust-cli` | Çalışıyor |
 
-## Çalıştırma
+## Kaynaktan çalıştırma
 
 ```powershell
 cargo run --release -p earrust-app
