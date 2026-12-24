@@ -55,7 +55,7 @@ impl RenderOnce for Footer {
 }
 
 /// The version, wherever EarRust says which one it is.
-pub(super) fn version_chip(theme: &Theme, version: &str) -> impl IntoElement + use<> {
+pub(crate) fn version_chip(theme: &Theme, version: &str) -> impl IntoElement + use<> {
     let color = theme.color;
     div()
         .flex_none()

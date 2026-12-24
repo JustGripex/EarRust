@@ -212,7 +212,7 @@ impl RenderOnce for SettingsPage {
     }
 }
 
-pub(super) fn card(theme: &Theme) -> gpui::Div {
+pub(crate) fn card(theme: &Theme) -> gpui::Div {
     div()
         .flex_none()
         .rounded(theme.metric.radius_card)
@@ -231,7 +231,7 @@ pub(super) fn divider(theme: &Theme) -> impl IntoElement + use<> {
 }
 
 /// The name of a setting.
-pub(super) fn title(theme: &Theme, text: SharedString) -> gpui::Div {
+pub(crate) fn title(theme: &Theme, text: SharedString) -> gpui::Div {
     div()
         .truncate()
         .text_size(theme.metric.text_body)
@@ -241,7 +241,7 @@ pub(super) fn title(theme: &Theme, text: SharedString) -> gpui::Div {
 }
 
 /// The smaller line below the name of a setting.
-pub(super) fn hint(theme: &Theme, text: impl Into<SharedString>) -> gpui::Div {
+pub(crate) fn hint(theme: &Theme, text: impl Into<SharedString>) -> gpui::Div {
     div()
         .truncate()
         .text_size(theme.metric.text_small)

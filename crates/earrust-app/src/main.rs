@@ -19,13 +19,15 @@ mod tray;
 mod updates;
 mod wheel;
 
-use std::process::ExitCode;
+use std::process::{self, ExitCode};
 use std::rc::Rc;
 
 use earrust_update::Predecessor;
 use gpui::{QuitMode, WindowingRequest};
 
 use crate::platform::instance::{Identity, InstanceGuard};
+use crate::settings::{SettingsFile, store::Store};
+use crate::setup::ui::Look;
 use crate::updates::Ending;
 
 fn main() -> ExitCode {
@@ -37,6 +39,15 @@ fn main() -> ExitCode {
             return ExitCode::FAILURE;
         }
     };
+    // Development only: a window with a pretended computer behind it. It comes
+    // before everything that makes this process EarRust, and never becomes it.
+    if let (Some(page), None) = (options.setup_page, options.after_update) {
+        // Without a file of its own it goes by the defaults, not by what the
+        // user has set.
+        let settings = Store::open(options.config.map(SettingsFile::at)).settings();
+        let look = Look::new(settings, options.language, options.theme);
+        process::exit(page.run(look));
+    }
     // The old version is waiting for this one. If this process ends without
     // having reported in, it goes on instead.
     let predecessor = options.after_update.and_then(Predecessor::find);

@@ -1,0 +1,433 @@
+//! What a setup window says: a pure function from the state to texts, switches
+//! and buttons.
+
+use std::path::{Path, PathBuf};
+use std::time::Instant;
+
+use gpui::SharedString;
+
+use super::super::{Failure, Left, Plan, Reason, Recovery, Step};
+use super::state::{Action, Machine, Screen};
+use crate::strings::{Strings, fill};
+
+/// From top to bottom. The parts change independently: one that stays the same
+/// on the next screen stays where it is.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Face {
+    pub head: Head,
+    pub body: Body,
+    pub foot: Foot,
+}
+
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Head {
+    pub title: SharedString,
+    /// The title is the name of the program and not a sentence.
+    pub is_name: bool,
+    pub lines: Vec<Line>,
+    pub versions: Versions,
+}
+
+#[derive(Clone, Debug, Default, PartialEq)]
+pub enum Versions {
+    #[default]
+    None,
+    One(SharedString),
+    /// The old one becomes the new one.
+    Change(SharedString, SharedString),
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub enum Body {
+    Nothing,
+    Switch(SwitchFace),
+    /// How much is done, from 0 to 1.
+    Progress(f32),
+    List(Vec<Line>),
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct SwitchFace {
+    pub setting: Setting,
+    pub on: bool,
+    pub title: &'static str,
+    pub hint: Option<&'static str>,
+}
+
+/// What the switch is for.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Setting {
+    Autostart,
+    DeleteSettings,
+}
+
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Foot {
+    /// What Enter does.
+    pub primary: Option<Button>,
+    pub secondary: Option<Button>,
+    /// Small print below the button.
+    pub line: Option<Line>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Button {
+    pub action: Action,
+    pub label: &'static str,
+    /// It keeps its place while it is not.
+    pub is_visible: bool,
+    pub is_enabled: bool,
+}
+
+/// A text, in which `{}` stands for a path that may have to be shortened.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Line {
+    text: SharedString,
+    pub path: Option<PathBuf>,
+}
+
+impl Line {
+    fn new(text: impl Into<SharedString>) -> Self {
+        Self {
+            text: text.into(),
+            path: None,
+        }
+    }
+
+    fn with_path(text: &'static str, path: impl Into<PathBuf>) -> Self {
+        Self {
+            text: text.into(),
+            path: Some(path.into()),
+        }
+    }
+
+    /// The whole text, with nothing left out.
+    pub fn full(&self) -> SharedString {
+        match &self.path {
+            Some(path) => fill(&self.text, &path.display().to_string()).into(),
+            None => self.text.clone(),
+        }
+    }
+
+    /// As much of the path as `fits`. Its end says the most.
+    pub fn shortened(&self, fits: impl Fn(&SharedString) -> bool) -> SharedString {
+        let Some(path) = &self.path else {
+            return self.text.clone();
+        };
+        let full = self.full();
+        if fits(&full) {
+            return full;
+        }
+        let mut shortest = full;
+        for end in ends(path) {
+            shortest = fill(&self.text, &end).into();
+            if fits(&shortest) {
+                break;
+            }
+        }
+        shortest
+    }
+}
+
+/// `…\b\c`, then `…\c`.
+fn ends(path: &Path) -> impl Iterator<Item = String> {
+    let parts: Vec<_> = path
+        .components()
+        .map(|part| part.as_os_str().to_string_lossy().into_owned())
+        // `C:` and `\` are parts of their own.
+        .filter(|part| part != "\\")
+        .collect();
+    (1..parts.len()).map(move |start| format!("…\\{}", parts[start..].join("\\")))
+}
+
+impl Button {
+    fn new(action: Action, label: &'static str) -> Self {
+        Self {
+            action,
+            label,
+            is_visible: true,
+            is_enabled: true,
+        }
+    }
+}
+
+impl Face {
+    pub fn of(machine: &Machine, strings: &'static Strings, now: Instant) -> Self {
+        let button = |action, label| Some(Button::new(action, label));
+        let close = button(Action::Close, strings.close);
+        let retry = button(Action::Retry, strings.try_again);
+        let buttons = |primary, secondary| Foot {
+            primary,
+            secondary,
+            line: None,
+        };
+        let open_or_close = buttons(button(Action::Open, strings.setup_open), close);
+        let sentence = |title: &'static str| Head {
+            title: title.into(),
+            ..Head::default()
+        };
+        let own_version = || machine.version().to_string().into();
+        let welcome = Head {
+            title: "EarRust".into(),
+            is_name: true,
+            lines: vec![Line::new(strings.about)],
+            versions: Versions::One(own_version()),
+        };
+        // Whatever the last attempt at opening the program has met.
+        let problem = machine
+            .problem()
+            .and_then(|reason| describe(reason, strings))
+            .map(Line::new);
+
+        let (head, body, foot) = match machine.screen() {
+            // Over in a moment.
+            Screen::Loading => (Head::default(), Body::Nothing, Foot::default()),
+            Screen::Ready => ready(machine, strings, welcome),
+            Screen::Refused(installed) => (
+                Head {
+                    lines: problem.into_iter().collect(),
+                    versions: Versions::One(installed.to_string().into()),
+                    ..sentence(strings.setup_newer)
+                },
+                Body::Nothing,
+                open_or_close,
+            ),
+            Screen::Installing(progress) => {
+                let title = match progress.step {
+                    Step::CloseApp => strings.setup_closing,
+                    Step::Undo => strings.setup_undoing,
+                    _ => strings.setup_working,
+                };
+                let cancel = Button {
+                    is_visible: machine.shows_cancel(now),
+                    is_enabled: machine.can_cancel(),
+                    ..Button::new(Action::Cancel, strings.cancel)
+                };
+                (
+                    sentence(title),
+                    Body::Progress(machine.done(now)),
+                    buttons(None, Some(cancel)),
+                )
+            }
+            Screen::Installed(_) => (
+                Head {
+                    lines: vec![problem.unwrap_or_else(|| Line::new(strings.setup_done_hint))],
+                    ..sentence(strings.setup_done)
+                },
+                Body::Nothing,
+                open_or_close,
+            ),
+            Screen::InstallFailed(failure) => (
+                Head {
+                    lines: explain(failure, strings),
+                    ..sentence(strings.setup_failed)
+                },
+                Body::Nothing,
+                buttons(retry, close),
+            ),
+            Screen::Confirm(installation) => {
+                let version = installation.version.as_ref();
+                (
+                    Head {
+                        versions: version.map_or(Versions::None, |version| {
+                            Versions::One(version.to_string().into())
+                        }),
+                        ..sentence(strings.uninstall_question)
+                    },
+                    Body::Switch(SwitchFace {
+                        setting: Setting::DeleteSettings,
+                        on: machine.delete_settings(),
+                        title: strings.uninstall_settings,
+                        hint: None,
+                    }),
+                    buttons(
+                        button(Action::Uninstall, strings.uninstall),
+                        button(Action::Close, strings.cancel),
+                    ),
+                )
+            }
+            Screen::Uninstalling(_) => (
+                sentence(strings.uninstall_working),
+                Body::Progress(machine.done(now)),
+                Foot::default(),
+            ),
+            Screen::Removed => {
+                let kept = (!machine.delete_settings()).then(|| Line::new(strings.uninstall_kept));
+                (
+                    Head {
+                        lines: kept.into_iter().collect(),
+                        ..sentence(strings.uninstall_done)
+                    },
+                    Body::Nothing,
+                    buttons(close, None),
+                )
+            }
+            Screen::Incomplete(left) => {
+                // Only that says why there is anything to try again.
+                let program = left.iter().find_map(|left| match left {
+                    Left::Program(reason) => Some(describe(reason, strings)),
+                    _ => None,
+                });
+                let foot = match program {
+                    Some(_) => buttons(retry, close),
+                    None => buttons(close, None),
+                };
+                let reason = program.flatten().map(Line::new);
+                (
+                    Head {
+                        lines: reason.into_iter().collect(),
+                        ..sentence(strings.uninstall_failed)
+                    },
+                    Body::List(left.iter().map(|left| leftover(left, strings)).collect()),
+                    foot,
+                )
+            }
+            Screen::NotInstalled => (
+                sentence(strings.not_installed),
+                Body::Nothing,
+                buttons(close, None),
+            ),
+            Screen::Busy => (
+                sentence(strings.update_in_progress),
+                Body::Nothing,
+                buttons(retry, close),
+            ),
+        };
+        Self { head, body, foot }
+    }
+
+    /// Everything that is to be read, for somebody who only hears the button
+    /// that has the focus.
+    pub fn spoken(&self, strings: &Strings) -> SharedString {
+        let mut texts = vec![self.head.title.clone()];
+        texts.extend(self.head.lines.iter().map(Line::full));
+        if let Body::List(items) = &self.body {
+            texts.push(strings.uninstall_left.into());
+            texts.extend(items.iter().map(Line::full));
+        }
+        texts.extend(self.foot.line.iter().map(Line::full));
+        texts.retain(|text| !text.is_empty());
+        let is_end = |c: char| ".?!…:。？！：".contains(c);
+        let mut spoken = String::new();
+        for text in texts {
+            if !spoken.is_empty() && !spoken.ends_with(is_end) {
+                spoken.push('.');
+            }
+            if !spoken.is_empty() {
+                spoken.push(' ');
+            }
+            spoken.push_str(&text);
+        }
+        spoken.into()
+    }
+}
+
+fn ready(machine: &Machine, strings: &'static Strings, welcome: Head) -> (Head, Body, Foot) {
+    let version = |version: &earrust_update::Version| SharedString::from(version.to_string());
+    let plan = machine.situation().map(|situation| &situation.plan);
+    let installed = |version: &str| Line::new(fill(strings.setup_found, version));
+    let (label, versions, line) = match plan {
+        Some(Plan::Update { from }) => (
+            strings.setup_update,
+            Versions::Change(version(from), version(machine.version())),
+            Some(installed(&from.to_string())),
+        ),
+        Some(Plan::Reinstall) => (
+            strings.setup_reinstall,
+            welcome.versions.clone(),
+            Some(installed(&machine.version().to_string())),
+        ),
+        _ => (
+            strings.setup_install,
+            welcome.versions.clone(),
+            machine
+                .situation()
+                .and_then(|situation| situation.exe.parent())
+                .map(|folder| Line::with_path(strings.setup_location, folder)),
+        ),
+    };
+    let body = machine.autostart().map_or(Body::Nothing, |on| {
+        Body::Switch(SwitchFace {
+            setting: Setting::Autostart,
+            on,
+            title: strings.autostart,
+            hint: Some(strings.autostart_hint),
+        })
+    });
+    let foot = Foot {
+        primary: Some(Button::new(Action::Install, label)),
+        secondary: None,
+        line,
+    };
+    (
+        Head {
+            versions,
+            ..welcome
+        },
+        body,
+        foot,
+    )
+}
+
+/// Why something did not work, as a sentence. `None` if the user knows, because
+/// they have cancelled it.
+pub fn describe(reason: &Reason, strings: &'static Strings) -> Option<SharedString> {
+    Some(match reason {
+        Reason::Cancelled => return None,
+        Reason::NewerInstalled(_) => strings.setup_newer.into(),
+        Reason::Busy => strings.update_in_progress.into(),
+        Reason::StillRunning => strings.setup_still_running.into(),
+        Reason::NotWritable => strings.not_writable.into(),
+        Reason::DiskFull => strings.setup_no_space.into(),
+        Reason::Other {
+            code: Some(code), ..
+        } => {
+            // The way people search for them.
+            let code = if *code < 0 {
+                format!("0x{code:08X}")
+            } else {
+                code.to_string()
+            };
+            fill(strings.setup_error, &code).into()
+        }
+        Reason::Other { code: None, .. } => strings.setup_unexpected.into(),
+    })
+}
+
+fn explain(failure: &Failure, strings: &'static Strings) -> Vec<Line> {
+    let mut lines: Vec<_> = describe(&failure.reason, strings)
+        .map(Line::new)
+        .into_iter()
+        .collect();
+    if let Recovery::Incomplete { backup } = &failure.recovery {
+        lines.push(Line::new(strings.setup_not_undone));
+        lines.extend(
+            backup
+                .as_ref()
+                .map(|backup| Line::with_path(strings.setup_backup, backup)),
+        );
+    }
+    lines
+}
+
+/// What could not be removed, in plain words.
+pub fn leftover(left: &Left, strings: &'static Strings) -> Line {
+    match left {
+        Left::Program(_) => Line::new(strings.left_program),
+        Left::Running => Line::new(strings.left_running),
+        Left::Startup(_) => Line::new(strings.left_startup),
+        Left::Shortcut(_) => Line::new(strings.left_shortcut),
+        Left::Settings(_) => Line::new(strings.left_settings),
+        Left::FilesInUse(files) => {
+            // They are all next to the program.
+            let folder = files.first().and_then(|file| file.parent());
+            Line::with_path(strings.left_in_use, folder.unwrap_or(Path::new("")))
+        }
+        Left::FolderWithFiles(folder) => Line::with_path(strings.left_own_files, folder),
+        Left::EmptyFolder(folder) => Line::with_path(strings.left_folder, folder),
+        Left::Registration(_) => Line::new(strings.left_entry),
+    }
+}
+
+#[cfg(test)]
+mod tests;

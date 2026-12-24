@@ -13,6 +13,7 @@ use std::path::PathBuf;
 use earrust_update::{Endpoint, HANDOVER_FLAG, Version};
 
 use crate::engine::Source;
+use crate::setup::ui::preview::Page;
 use crate::strings::{LANGUAGES, Translation};
 use crate::theme::color::parse_hex;
 use crate::theme::{Mode, ThemeOverrides};
@@ -36,6 +37,10 @@ EarRust - per-app volume mixer
                           {languages}
     --config <path>       Use this settings file instead of the user's
     --timings             Report how long opening the flyout takes
+    --setup-page <page>   Show only a window of the setup, with a pretended
+                          computer behind it: install:<preset> or
+                          uninstall:<preset>, and :<state> to jump ahead, as in
+                          install:fresh or uninstall:same:removed
 
 Only together with --demo, --demo-empty, --read-only or --config:
 
@@ -50,7 +55,13 @@ pub fn usage() -> String {
 
 /// Not passed on to the version that takes over: it starts out of sight, as
 /// itself, and with a hand-over of its own.
-const NOT_INHERITED: [&str; 4] = ["--show", "--settings", "--pretend-version", HANDOVER_FLAG];
+const NOT_INHERITED: [&str; 5] = [
+    "--show",
+    "--settings",
+    "--setup-page",
+    "--pretend-version",
+    HANDOVER_FLAG,
+];
 
 #[derive(Clone, Debug)]
 pub struct Options {
@@ -69,6 +80,8 @@ pub struct Options {
     pub after_update: Option<u32>,
     pub update_source: Option<Endpoint>,
     pub pretend_version: Option<Version>,
+    /// Development mode: a window of the setup instead of the app.
+    pub setup_page: Option<Page>,
     /// What a new version is started with, so that it runs in the same mode.
     pub relaunch_args: Vec<OsString>,
     read_only: bool,
@@ -111,6 +124,7 @@ impl Options {
             after_update: None,
             update_source: None,
             pretend_version: None,
+            setup_page: None,
             relaunch_args: Vec::new(),
             read_only: false,
             own_config: false,
@@ -235,6 +249,10 @@ impl Options {
                 self.pretend_version = Some(version);
                 return Ok(next.cloned());
             }
+            "--setup-page" => {
+                self.setup_page = Some(Page::parse(text()?)?);
+                return Ok(next.cloned());
+            }
             other => return Err(format!("unknown option: {other}")),
         }
         Ok(None)
@@ -309,9 +327,19 @@ mod tests {
             &["--demo", "--update-source", "http://127.0.0.1"],
             &["--demo", "--pretend-version"],
             &["--demo", "--pretend-version", "1.0"],
+            &["--setup-page"],
+            &["--setup-page", "install"],
+            &["--setup-page", "install:nope"],
         ] {
             assert!(parse(args).is_err(), "{args:?}");
         }
+    }
+
+    #[test]
+    fn a_page_of_the_setup_can_be_asked_for() {
+        let options = parse(&["--setup-page", "install:fresh", "--lang", "tr"]).expect("valid");
+        assert_eq!(options.setup_page, Page::parse("install:fresh").ok());
+        assert!(parse(&[]).expect("valid").setup_page.is_none());
     }
 
     const SOURCE: [&str; 2] = ["--update-source", "http://127.0.0.1:8080"];

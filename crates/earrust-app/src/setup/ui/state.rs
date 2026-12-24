@@ -1,0 +1,444 @@
+//! What a setup window is showing and what happens next, without anything about
+//! how it looks. The window passes on what the user does and what the engine
+//! reports, and carries out the [`Command`]s that come back.
+
+use std::io;
+use std::path::PathBuf;
+use std::time::{Duration, Instant};
+
+use super::super::outcome::exit_code;
+use super::super::{
+    Cancel, Failure, InstallOptions, Installation, Installed, Left, Plan, Progress, Reason,
+    Situation, StartsWithWindows, Step, UninstallOptions, UninstallOutcome,
+};
+use earrust_update::Version;
+
+/// What the window is for.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Mode {
+    Install,
+    Uninstall,
+}
+
+/// What the buttons do.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Action {
+    Install,
+    Uninstall,
+    /// Starts the installed program.
+    Open,
+    /// The same once more, after a failure.
+    Retry,
+    /// Stops an installation that is going on.
+    Cancel,
+    Close,
+}
+
+/// What the owner of a [`Machine`] has to do. All but the last block, so they
+/// belong on another thread; each is answered with one call.
+#[derive(Clone, Debug)]
+pub enum Command {
+    /// Look at what is there: [`Machine::found`].
+    Look,
+    /// [`Machine::progress`] and [`Machine::finished`].
+    Install(InstallOptions, Cancel),
+    Uninstall(UninstallOptions),
+    /// Start this program: [`Machine::opened`].
+    Open(PathBuf),
+    /// The window can go. Never while anything is being changed.
+    Close,
+}
+
+/// The answer to [`Command::Look`].
+#[derive(Debug)]
+pub enum Found {
+    Situation(Situation),
+    Installation(io::Result<Option<Installation>>),
+}
+
+/// How an installation or uninstallation ended.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Outcome {
+    Install(Result<Installed, Failure>),
+    Uninstall(UninstallOutcome),
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub enum Screen {
+    Loading,
+    /// Ready to install.
+    Ready,
+    /// A newer version is installed.
+    Refused(Version),
+    Installing(Progress),
+    Installed(Installed),
+    InstallFailed(Failure),
+    /// Asks whether to uninstall.
+    Confirm(Installation),
+    Uninstalling(Progress),
+    Removed,
+    /// Never empty.
+    Incomplete(Vec<Left>),
+    NotInstalled,
+    /// Something else keeps an uninstallation from starting.
+    Busy,
+}
+
+pub struct Machine {
+    mode: Mode,
+    /// Of this program.
+    version: Version,
+    screen: Screen,
+    /// Counts the screens, so that one can be told from the next of the same
+    /// kind.
+    turn: u32,
+    since: Instant,
+    /// Until then, clicks may have been meant for what was there before.
+    settled: Instant,
+    /// The least time that work is shown, so that it does not flash.
+    hold: Duration,
+
+    situation: Option<Situation>,
+    /// The switches, as the user has set them.
+    autostart: bool,
+    delete_settings: bool,
+
+    /// Of the installation that is going on.
+    cancel: Option<Cancel>,
+    /// Finished, but not shown for long enough yet.
+    outcome: Option<Outcome>,
+    /// The user wants the window to go as soon as that is possible.
+    is_leaving: bool,
+    is_opening: bool,
+    /// Why the program could not be opened.
+    problem: Option<Reason>,
+    exit_code: i32,
+}
+
+/// How long a new screen ignores the buttons: the second half of a double click
+/// on "Install" must not press what appears in its place. The same as on the
+/// settings page of the flyout.
+const SETTLE: Duration = Duration::from_millis(500);
+/// See [`Machine::hold_work`].
+pub const HOLD: Duration = Duration::from_millis(700);
+
+impl Machine {
+    /// Begins with [`Command::Look`]. `version` is that of this program.
+    pub fn new(mode: Mode, version: Version, now: Instant) -> Self {
+        Self {
+            mode,
+            version,
+            screen: Screen::Loading,
+            turn: 0,
+            since: now,
+            settled: now,
+            hold: Duration::ZERO,
+            situation: None,
+            autostart: false,
+            delete_settings: false,
+            cancel: None,
+            outcome: None,
+            is_leaving: false,
+            is_opening: false,
+            problem: None,
+            exit_code: exit_code::CANCELLED,
+        }
+    }
+
+    /// Shows work for at least this long, usually [`HOLD`]. Without animations
+    /// there is no reason for that.
+    pub fn hold_work(&mut self, hold: Duration) {
+        self.hold = hold;
+    }
+
+    pub fn mode(&self) -> Mode {
+        self.mode
+    }
+
+    /// The version that would be installed.
+    pub fn version(&self) -> &Version {
+        (self.situation.as_ref()).map_or(&self.version, |situation| &situation.version)
+    }
+
+    pub fn screen(&self) -> &Screen {
+        &self.screen
+    }
+
+    pub fn turn(&self) -> u32 {
+        self.turn
+    }
+
+    pub fn situation(&self) -> Option<&Situation> {
+        self.situation.as_ref()
+    }
+
+    /// Whether to start with Windows, if that is up to the user: only a first
+    /// installation asks, and only if nothing starts already. Everything else
+    /// leaves it as it is.
+    pub fn autostart(&self) -> Option<bool> {
+        let situation = self.situation.as_ref()?;
+        let is_asked = situation.plan == Plan::Fresh
+            && situation.starts_with_windows != StartsWithWindows::Yes;
+        is_asked.then_some(self.autostart)
+    }
+
+    pub fn delete_settings(&self) -> bool {
+        self.delete_settings
+    }
+
+    pub fn problem(&self) -> Option<&Reason> {
+        self.problem.as_ref()
+    }
+
+    /// What the process ends with once the window has closed.
+    pub fn exit_code(&self) -> i32 {
+        self.exit_code
+    }
+
+    pub fn found(&mut self, found: Found, now: Instant) {
+        if self.screen != Screen::Loading {
+            return;
+        }
+        let screen = match found {
+            Found::Situation(situation) => {
+                self.autostart = situation.starts_with_windows == StartsWithWindows::No;
+                let screen = match &situation.plan {
+                    Plan::Refuse { installed } => Screen::Refused(installed.clone()),
+                    Plan::Fresh | Plan::Update { .. } | Plan::Reinstall => Screen::Ready,
+                };
+                self.situation = Some(situation);
+                screen
+            }
+            Found::Installation(Ok(Some(installation))) => Screen::Confirm(installation),
+            Found::Installation(Ok(None)) => Screen::NotInstalled,
+            // As the uninstallation itself would put it.
+            Found::Installation(Err(error)) => {
+                Screen::Incomplete(vec![Left::Program(error.into())])
+            }
+        };
+        self.exit_code = match &screen {
+            Screen::Refused(_) => exit_code::NEWER_INSTALLED,
+            Screen::NotInstalled => UninstallOutcome::NotInstalled.exit_code(),
+            Screen::Incomplete(left) => UninstallOutcome::Incomplete(left.clone()).exit_code(),
+            _ => exit_code::CANCELLED,
+        };
+        self.show(screen, now);
+        // There was no button that anybody could have meant.
+        self.settled = now;
+    }
+
+    pub fn toggle_autostart(&mut self) {
+        if self.screen == Screen::Ready {
+            self.autostart = !self.autostart;
+        }
+    }
+
+    pub fn toggle_delete_settings(&mut self) {
+        if matches!(self.screen, Screen::Confirm(_)) {
+            self.delete_settings = !self.delete_settings;
+        }
+    }
+
+    /// A button was pressed.
+    pub fn press(&mut self, action: Action, now: Instant) -> Option<Command> {
+        if now < self.settled {
+            return None;
+        }
+        match (action, &self.screen) {
+            (Action::Install, Screen::Ready) | (Action::Retry, Screen::InstallFailed(_)) => {
+                Some(self.install(now))
+            }
+            (Action::Uninstall, Screen::Confirm(_))
+            | (Action::Retry, Screen::Incomplete(_) | Screen::Busy) => {
+                self.work(Screen::Uninstalling, now);
+                Some(Command::Uninstall(UninstallOptions {
+                    delete_settings: self.delete_settings,
+                }))
+            }
+            (Action::Open, Screen::Installed(installed)) => {
+                let exe = installed.exe.clone();
+                self.open(exe)
+            }
+            (Action::Open, Screen::Refused(_)) => {
+                let exe = self.situation.as_ref()?.exe.clone();
+                self.open(exe)
+            }
+            (Action::Cancel, _) if self.can_cancel() => {
+                self.cancel();
+                None
+            }
+            (Action::Close, _) => self.leave(),
+            _ => None,
+        }
+    }
+
+    /// The Escape key: cancels if there is something to cancel.
+    pub fn escape(&mut self) -> Option<Command> {
+        if self.can_cancel() {
+            self.cancel();
+            return None;
+        }
+        self.leave()
+    }
+
+    /// The window is to be closed, by whatever means.
+    pub fn leave(&mut self) -> Option<Command> {
+        if self.is_cancellable() {
+            self.cancel();
+            self.is_leaving = true;
+        }
+        (!self.is_working() && !self.is_opening).then_some(Command::Close)
+    }
+
+    pub fn progress(&mut self, progress: Progress) {
+        if let Screen::Installing(shown) | Screen::Uninstalling(shown) = &mut self.screen {
+            *shown = progress;
+        }
+    }
+
+    pub fn finished(&mut self, outcome: Outcome, now: Instant) -> Option<Command> {
+        if !self.is_working() {
+            return None;
+        }
+        self.outcome = Some(outcome);
+        self.tick(now)
+    }
+
+    /// The answer to [`Command::Open`].
+    pub fn opened(&mut self, result: Result<(), Reason>) -> Option<Command> {
+        self.is_opening = false;
+        self.problem = result.err();
+        self.problem.is_none().then_some(Command::Close)
+    }
+
+    /// When [`Self::tick`] should be called next.
+    pub fn wake(&self, now: Instant) -> Option<Instant> {
+        if self.outcome.is_some() {
+            return Some(self.since + self.hold);
+        }
+        (self.can_cancel() && now < self.settled).then_some(self.settled)
+    }
+
+    /// Goes on to what has been waiting for its time.
+    pub fn tick(&mut self, now: Instant) -> Option<Command> {
+        if now < self.since + self.hold {
+            return None;
+        }
+        match self.outcome.take()? {
+            Outcome::Install(result) => self.end_install(result, now),
+            Outcome::Uninstall(outcome) => {
+                self.exit_code = outcome.exit_code();
+                let screen = match outcome {
+                    UninstallOutcome::Done => Screen::Removed,
+                    UninstallOutcome::Incomplete(left) => Screen::Incomplete(left),
+                    UninstallOutcome::NotInstalled => Screen::NotInstalled,
+                    UninstallOutcome::Busy => Screen::Busy,
+                };
+                self.show(screen, now);
+                None
+            }
+        }
+    }
+
+    pub fn is_working(&self) -> bool {
+        matches!(self.screen, Screen::Installing(_) | Screen::Uninstalling(_))
+    }
+
+    /// The part of the work to show, from 0 to 1. Takes at least as long as the
+    /// work is shown for, or a bar would jump to its end and wait there.
+    pub fn done(&self, now: Instant) -> f32 {
+        let (Screen::Installing(progress) | Screen::Uninstalling(progress)) = &self.screen else {
+            return 0.0;
+        };
+        let elapsed = now.saturating_duration_since(self.since);
+        if elapsed >= self.hold {
+            progress.fraction
+        } else {
+            progress.fraction.min(elapsed.div_duration_f32(self.hold))
+        }
+    }
+
+    /// Whether the installation can still be stopped, and has not been.
+    pub fn can_cancel(&self) -> bool {
+        self.is_cancellable() && self.cancel.as_ref().is_some_and(|it| !it.is_cancelled())
+    }
+
+    /// Whether there is a button for that. Not before it can be pressed: most
+    /// of the time it would only light up for a moment.
+    pub fn shows_cancel(&self, now: Instant) -> bool {
+        self.is_cancellable() && now >= self.settled
+    }
+
+    fn is_cancellable(&self) -> bool {
+        let is_going_on = self.outcome.is_none();
+        matches!(&self.screen, Screen::Installing(it) if it.step.can_cancel() && is_going_on)
+    }
+
+    fn cancel(&mut self) {
+        if let Some(cancel) = &self.cancel {
+            cancel.cancel();
+        }
+    }
+
+    fn install(&mut self, now: Instant) -> Command {
+        let options = InstallOptions {
+            autostart: self.autostart() == Some(true),
+        };
+        // A new one each time: the last one may have been used.
+        let cancel = Cancel::default();
+        self.cancel = Some(cancel.clone());
+        self.is_leaving = false;
+        self.work(Screen::Installing, now);
+        Command::Install(options, cancel)
+    }
+
+    fn work(&mut self, screen: impl FnOnce(Progress) -> Screen, now: Instant) {
+        self.outcome = None;
+        let start = Progress {
+            step: Step::Prepare,
+            fraction: 0.0,
+        };
+        self.show(screen(start), now);
+    }
+
+    fn open(&mut self, exe: PathBuf) -> Option<Command> {
+        if std::mem::replace(&mut self.is_opening, true) {
+            return None;
+        }
+        self.problem = None;
+        Some(Command::Open(exe))
+    }
+
+    fn end_install(&mut self, result: Result<Installed, Failure>, now: Instant) -> Option<Command> {
+        self.cancel = None;
+        let is_leaving = std::mem::take(&mut self.is_leaving);
+        self.exit_code = match &result {
+            Ok(_) => exit_code::DONE,
+            Err(failure) => failure.exit_code(),
+        };
+        let screen = match result {
+            // Also if it was cancelled too late: then this is worth knowing.
+            Ok(installed) => Screen::Installed(installed),
+            Err(failure) if failure.is_undone() => match failure.reason {
+                Reason::Cancelled if is_leaving => return Some(Command::Close),
+                Reason::Cancelled => Screen::Ready,
+                Reason::NewerInstalled(version) => Screen::Refused(version),
+                _ => Screen::InstallFailed(failure),
+            },
+            Err(failure) => Screen::InstallFailed(failure),
+        };
+        self.show(screen, now);
+        None
+    }
+
+    fn show(&mut self, screen: Screen, now: Instant) {
+        self.screen = screen;
+        self.turn += 1;
+        self.since = now;
+        self.settled = now + SETTLE;
+        self.problem = None;
+    }
+}
+
+#[cfg(test)]
+mod tests;

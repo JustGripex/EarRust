@@ -119,6 +119,8 @@ pub struct IconButton {
     glyph: &'static str,
     label: SharedString,
     size: Pixels,
+    /// Usually that of the theme.
+    glyph_size: Option<Pixels>,
     focus: Option<FocusHandle>,
     tab_stop: bool,
     on_click: OnClick,
@@ -136,6 +138,7 @@ impl IconButton {
             glyph,
             label: label.into(),
             size: px(30.0),
+            glyph_size: None,
             focus: None,
             tab_stop: true,
             on_click,
@@ -144,6 +147,12 @@ impl IconButton {
 
     pub fn size(mut self, size: Pixels) -> Self {
         self.size = size;
+        self
+    }
+
+    /// For a symbol that fills its box more than others do.
+    pub fn glyph_size(mut self, size: Pixels) -> Self {
+        self.glyph_size = Some(size);
         self
     }
 
@@ -167,6 +176,7 @@ impl RenderOnce for IconButton {
             glyph,
             label,
             size,
+            glyph_size,
             focus,
             tab_stop,
             on_click,
@@ -190,7 +200,11 @@ impl RenderOnce for IconButton {
                     .size(square(size, theme))
                     .bg(feedback_fill(theme, phase))
                     .tooltip(Tooltip::text(tooltip))
-                    .child(icon(glyph, theme.metric.text_icon, color))
+                    .child(icon(
+                        glyph,
+                        glyph_size.unwrap_or(theme.metric.text_icon),
+                        color,
+                    ))
             },
         )
     }
@@ -345,7 +359,9 @@ pub struct TextButton {
     text: SharedString,
     focus: Option<FocusHandle>,
     primary: bool,
+    large: bool,
     enabled: bool,
+    description: Option<SharedString>,
     on_click: OnClick,
 }
 
@@ -356,7 +372,9 @@ impl TextButton {
             text: text.into(),
             focus: None,
             primary: false,
+            large: false,
             enabled: true,
+            description: None,
             on_click,
         }
     }
@@ -370,6 +388,23 @@ impl TextButton {
     /// Whether it is the one thing to do next, which gets the accent.
     pub fn primary(mut self, primary: bool) -> Self {
         self.primary = primary;
+        self
+    }
+
+    /// For a window with little else in it.
+    pub fn large(mut self) -> Self {
+        self.large = true;
+        self
+    }
+
+    /// How high such a button is.
+    pub fn large_height(theme: &Theme) -> Pixels {
+        theme.metric.text_body * 1.6 + px(15.0)
+    }
+
+    /// What a screen reader says after the name.
+    pub fn description(mut self, description: impl Into<SharedString>) -> Self {
+        self.description = Some(description.into());
         self
     }
 
@@ -388,7 +423,9 @@ impl RenderOnce for TextButton {
             text,
             focus,
             primary,
+            large,
             enabled,
+            description,
             on_click,
         } = self;
         let on_click = if enabled {
@@ -405,10 +442,23 @@ impl RenderOnce for TextButton {
             cx,
             move |element, phase, theme| {
                 let color = theme.color;
+                let metric = theme.metric;
+                let element = if large {
+                    element
+                        .h(Self::large_height(theme))
+                        .min_w(px(200.0))
+                        .px(px(16.0))
+                        .text_size(metric.text_body)
+                } else {
+                    element
+                        .h(metric.text_small * 2.0)
+                        .px(px(8.0))
+                        .text_size(metric.text_small)
+                };
                 let element = element
-                    .h(theme.metric.text_small * 2.0)
-                    .px(px(8.0))
-                    .text_size(theme.metric.text_small)
+                    .when_some(description, |element, description| {
+                        element.aria_description(description)
+                    })
                     .whitespace_nowrap()
                     .child(text);
                 if !enabled {

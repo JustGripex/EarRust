@@ -227,6 +227,62 @@ table! {
         pub starting: &'static str,
         pub unavailable: &'static str,
         pub unavailable_hint: &'static str,
+        /// The windows that install EarRust and take it away again. This is the
+        /// title of both.
+        pub setup_title: &'static str,
+        pub setup_install: &'static str,
+        pub setup_update: &'static str,
+        pub setup_reinstall: &'static str,
+        /// {} is a folder.
+        pub setup_location: &'static str,
+        /// {} is a version.
+        pub setup_found: &'static str,
+        pub setup_newer: &'static str,
+        pub setup_working: &'static str,
+        /// A copy that runs is asked to quit first.
+        pub setup_closing: &'static str,
+        /// After a failure or a click on `cancel`.
+        pub setup_undoing: &'static str,
+        pub setup_done: &'static str,
+        /// Where to find it: next to the clock, or behind the arrow that shows
+        /// hidden icons.
+        pub setup_done_hint: &'static str,
+        pub setup_open: &'static str,
+        pub close: &'static str,
+        pub setup_failed: &'static str,
+        /// Reasons why it did not work, one sentence each. `not_writable` and
+        /// `update_in_progress` are among them.
+        pub setup_still_running: &'static str,
+        pub setup_no_space: &'static str,
+        /// {} is a number.
+        pub setup_error: &'static str,
+        pub setup_unexpected: &'static str,
+        /// Something could not be put back after a failure.
+        pub setup_not_undone: &'static str,
+        /// {} is a file.
+        pub setup_backup: &'static str,
+        pub uninstall: &'static str,
+        pub uninstall_question: &'static str,
+        pub uninstall_settings: &'static str,
+        pub uninstall_working: &'static str,
+        pub uninstall_done: &'static str,
+        pub uninstall_kept: &'static str,
+        pub uninstall_failed: &'static str,
+        /// Above a list of the texts below that begin with `left`.
+        pub uninstall_left: &'static str,
+        pub not_installed: &'static str,
+        pub left_program: &'static str,
+        /// Its file is gone, but it goes on until then.
+        pub left_running: &'static str,
+        pub left_startup: &'static str,
+        pub left_shortcut: &'static str,
+        pub left_settings: &'static str,
+        /// {} is a folder in these three.
+        pub left_in_use: &'static str,
+        pub left_own_files: &'static str,
+        pub left_folder: &'static str,
+        /// Where Windows lists programs, under that name in its settings.
+        pub left_entry: &'static str,
     }
 }
 

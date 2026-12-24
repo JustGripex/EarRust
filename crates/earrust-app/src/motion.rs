@@ -22,7 +22,7 @@ pub const SWITCH: Duration = Duration::from_millis(220);
 /// Critically damped, settles in roughly 120 ms: hover and press feedback.
 const FEEDBACK: SpringConfig = SpringConfig::new(2300.0, 96.0, 1.0);
 /// Settles in roughly 220 ms: sliders and toggles reacting to outside changes.
-const VALUE: SpringConfig = SpringConfig::new(620.0, 46.0, 1.0);
+pub const VALUE: SpringConfig = SpringConfig::new(620.0, 46.0, 1.0);
 
 pub fn feedback<T: SpringTarget>(target: T) -> SpringAnimation<T> {
     SpringAnimation::new(FEEDBACK).to(target)

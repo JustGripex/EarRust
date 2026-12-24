@@ -9,11 +9,13 @@ mod footer;
 mod group_header;
 mod input_card;
 mod live;
+mod logo_mark;
 mod notice;
 mod option_picker;
 mod output_card;
 mod percent;
 mod picker_row;
+mod progress;
 mod route_button;
 mod settings_page;
 mod slider;
@@ -28,8 +30,9 @@ mod update_pill;
 use std::rc::Rc;
 
 use gpui::{
-    AnimationExt, App, FontFallbacks, FontFeatures, FontWeight, IntoElement, KeyDownEvent,
-    ParentElement, Pixels, Rgba, SharedString, Styled, Window, div,
+    AnimationExt, App, Font, FontFallbacks, FontFeatures, FontWeight, IntoElement, KeyDownEvent,
+    ParentElement, Pixels, Rgba, SharedString, Styled, TextRun, Window, WindowTextSystem, div,
+    font,
 };
 
 use crate::engine::Change;
@@ -40,16 +43,20 @@ pub use avatar::Avatar;
 pub use button::{IconButton, MuteButton, TextButton};
 pub use device_trigger::{DeviceChip, DeviceTrigger, OnKey, OnTrigger};
 pub use footer::Footer;
+pub(crate) use footer::version_chip;
 pub use group_header::GroupHeader;
 pub use input_card::{InputCard, InputControls, NoInput, Recorders};
 pub use live::{Live, LiveSpot};
+pub use logo_mark::{LogoMark, LogoMotion, LogoPose};
 pub use notice::Notice;
 pub use option_picker::{OptionRow, OptionTrigger};
 pub use output_card::{Numeral, OutputCard, OutputControls};
 pub use percent::Percent;
 pub use picker_row::{OnPointer, PickerDetails, PickerRow};
+pub(crate) use progress::progress_bar;
 pub use route_button::RouteButton;
 pub use settings_page::{SettingsPage, SettingsScroll};
+pub(crate) use settings_page::{card, hint, title};
 pub use slider::{Slider, SliderSize};
 pub use spectrum::SpectrumBars;
 pub use state_dot::StateDot;
@@ -96,6 +103,9 @@ pub mod glyph {
     pub const CLOCK: &str = "\u{E823}";
     pub const INFO: &str = "\u{E946}";
     pub const STAR: &str = "\u{E734}";
+    pub const CLOSE: &str = "\u{E8BB}";
+    /// From something to what it becomes.
+    pub const FORWARD: &str = "\u{E72A}";
 
     const HEADPHONES: &str = "\u{E7F6}";
     const HEADSET: &str = "\u{E95B}";
@@ -200,6 +210,24 @@ pub trait Typography: Styled + Sized {
 }
 
 impl<T: Styled> Typography for T {}
+
+/// How wide a line of [`Typography::text_font`] gets.
+pub fn text_width(
+    text: &SharedString,
+    size: Pixels,
+    language_font: Option<&str>,
+    system: &WindowTextSystem,
+) -> Pixels {
+    let run = TextRun {
+        len: text.len(),
+        font: Font {
+            fallbacks: Some(text_fallbacks(language_font)),
+            ..font(TEXT_FONT)
+        },
+        ..Default::default()
+    };
+    system.shape_line(text.clone(), size, &[run], None).width
+}
 
 #[cfg(test)]
 mod tests {

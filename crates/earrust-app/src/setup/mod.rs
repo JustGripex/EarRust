@@ -23,6 +23,7 @@ mod outcome;
 mod progress;
 mod startup;
 mod system;
+pub mod ui;
 mod uninstall;
 
 use std::io;
