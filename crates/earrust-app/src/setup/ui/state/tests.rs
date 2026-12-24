@@ -707,6 +707,21 @@ fn trying_again_before_the_beginning_looks_again() {
 }
 
 #[test]
+fn a_program_that_had_to_quit_for_nothing_is_not_forgotten() {
+    let mut bench = Bench::uninstalling();
+    bench.end(incomplete(&[
+        Left::Program(Reason::NotWritable),
+        Left::NotRestarted(Reason::DiskFull),
+    ]));
+    let kept = Kept {
+        reason: Some(Reason::NotWritable),
+        not_restarted: Some(Reason::DiskFull),
+    };
+    assert_eq!(*bench.screen(), Screen::NotRemoved(kept));
+    assert!(bench.machine.can_retry());
+}
+
+#[test]
 fn a_folder_that_is_not_ours_does_not_count_as_left() {
     let foreign = || Left::ForeignFolder(r"D:\Tools".into());
     let mut bench = Bench::uninstalling();

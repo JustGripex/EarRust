@@ -37,7 +37,8 @@ const EXTRAS: [&str; 7] = [
     "foreign-folder",
     // Windows lists it, but somebody has deleted the program.
     "program-gone",
-    // EarRust was running, and cannot be started again after the installation.
+    // EarRust was running and cannot be started again, neither after it was
+    // installed nor after it could not be removed.
     "not-startable",
     // An installation that could not be undone.
     "not-undone",
@@ -156,12 +157,11 @@ impl Page {
                     registration.location = PathBuf::from(r"D:\Portable tools");
                 }
             }),
-            ("not-startable", _) => installed().running_from(Fake::new().exe()).failing(
-                Call::Start,
-                When::Always,
+            ("not-startable", _) => installed()
+                .running_from(Fake::new().exe())
                 // Blocked by an administrator.
-                Trouble::Os(1260),
-            ),
+                .failing(Call::Start, When::Always, Trouble::Os(1260))
+                .failing(Call::RemoveProgram, When::Always, Trouble::NotWritable),
             ("program-gone", _) => installed().with(|machine, _| machine.programs.clear()),
             (_, Mode::Install) => Fake::new(),
             (_, Mode::Uninstall) => installed(),
@@ -276,6 +276,7 @@ mod tests {
             "install:fresh:done",
             "install:running:done",
             "install:not-startable:done",
+            "uninstall:not-startable:left",
             "uninstall:leftovers@465",
             "install:no-space:failed",
             "uninstall:same",

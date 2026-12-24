@@ -183,6 +183,23 @@ fn a_program_that_had_to_quit_for_nothing_is_not_unchanged() {
 }
 
 #[test]
+fn a_folder_that_was_moved_can_be_moved_back() {
+    let linked = Reason::Linked;
+    let install = Shown::failed(linked.clone(), Recovery::Complete).face();
+    assert_eq!(install.head.title, english().setup_failed);
+    assert_eq!(lines(&install), [english().setup_linked]);
+    let uninstall = Shown::left(vec![Left::Program(linked)]).face();
+    assert_eq!(uninstall.head.title, english().uninstall_refused);
+    assert_eq!(
+        lines(&uninstall),
+        [english().setup_linked, english().uninstall_unchanged]
+    );
+    for face in [install, uninstall] {
+        assert_eq!(labels(&face), [Some("Try again"), Some("Close")]);
+    }
+}
+
+#[test]
 fn windows_is_told_what_it_waits_for() {
     let mut shown = Shown::new(Mode::Install, "fresh");
     assert_eq!(block_reason(&shown.machine, english()), None);
@@ -210,6 +227,7 @@ fn every_reason_has_a_text() {
         (Reason::NotWritable, english().not_writable),
         (Reason::DiskFull, english().setup_no_space),
         (Reason::OtherUser, english().setup_other_user),
+        (Reason::Linked, english().setup_linked),
         (other(Some(1392)), "Windows reported an error (1392)"),
         (
             other(Some(-2_147_467_259)),

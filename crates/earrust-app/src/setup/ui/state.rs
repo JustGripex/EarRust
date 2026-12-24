@@ -550,8 +550,10 @@ impl Machine {
 fn what_is_left(left: Vec<Left>) -> Screen {
     let mut kept = Kept::default();
     for left in &left {
-        if let Left::Program(reason) = left {
-            kept.reason = Some(reason.clone());
+        match left {
+            Left::Program(reason) => kept.reason = Some(reason.clone()),
+            Left::NotRestarted(reason) => kept.not_restarted = Some(reason.clone()),
+            _ => {}
         }
     }
     match &left[..] {
