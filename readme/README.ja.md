@@ -43,7 +43,7 @@
 </p>
 
 [EarTrumpet](https://github.com/File-New-Project/EarTrumpet) に着想を得た再実装で、Rust でゼロから書かれています。
-単一のポータブルな `earrust.exe`（約 8 MB）で、インストールは不要です。
+単一の `earrust.exe`（約 8 MB）で、小さなセットアップでインストールすることも、ポータブルなファイルとして使うこともできます。
 
 ## ✨ 機能
 
@@ -74,7 +74,7 @@
 <tr>
 <!-- languages: the list in crates/earrust-app/src/strings.rs -->
 <td width="50%" valign="top"><b>14 の表示言語</b><br>English、Deutsch、Español、Français、Italiano、Polski、Português (Brasil)、Türkçe、Русский、Українська、日本語、한국어、简体中文、繁體中文。既定では Windows の言語を使用します。</td>
-<td width="50%" valign="top"><b>単一のファイル</b><br>インストールするものはありません。<code>earrust.exe</code> をダウンロードして実行するだけです。</td>
+<td width="50%" valign="top"><b>単一のファイル</b><br>セットアップがインストールするのは <code>earrust.exe</code> 1 つだけです。インストールしたくない場合は、このファイルをダウンロードして実行するだけです。</td>
 </tr>
 </table>
 
@@ -82,17 +82,34 @@
 
 ## 📦 ダウンロード
 
-[最新リリースのページ](https://github.com/JustGripex/EarRust/releases/latest)から `earrust.exe` をダウンロードして実行してください。
-インストーラーはありません。ファイルは、ずっと置いておけるフォルダーに入れてください。
-更新時にはファイルがその場所で置き換えられ、「サインイン時に自動的に起動」もそのパスを記憶するためです。
+[最新リリースのページ](https://github.com/JustGripex/EarRust/releases/latest)から `EarRustSetup.exe` をダウンロードしてダブルクリックしてください。
+セットアップは、EarRust を自分のユーザー アカウントだけに、`%LOCALAPPDATA%\Programs\EarRust` へインストールします。
+スタート メニューに追加され、希望すればサインイン時に自動的に起動します。管理者権限は不要です。
+インストール後は Windows の **設定 > アプリ > インストールされているアプリ** に表示され、そこからアンインストールできます。
 Windows 11 向けに作られており、Windows 10 では試していません。
-ファイルは署名されていないため、初回の実行時に Windows SmartScreen の警告が表示されることがあります。
 
-各リリースには `earrust.exe.sha256` というファイルが付属しています。ダウンロードしたファイルのハッシュをこれと照合するには、次のコマンドを使います。
+セットアップも、下で説明するポータブルなファイルも署名されていないため、初回の実行時に Windows SmartScreen の警告が表示されることがあります。
+上記のページからダウンロードしたファイルであれば、**詳細情報** をクリックしてから **実行** をクリックしてください。
+
+各リリースには `EarRustSetup.exe.sha256` と `earrust.exe.sha256` というファイルが付属しています。ダウンロードしたファイルのハッシュを対応するファイルと照合するには、次のコマンドを使います。
 
 ```powershell
-(Get-FileHash earrust.exe -Algorithm SHA256).Hash
+(Get-FileHash EarRustSetup.exe -Algorithm SHA256).Hash
 ```
+
+### インストールせずに使う
+
+インストールしたくない場合は、同じページからポータブルな `earrust.exe` をダウンロードして実行してください。
+ファイルは、ずっと置いておけるフォルダーに入れてください。
+更新時にはファイルがその場所で置き換えられ、「サインイン時に自動的に起動」もそのパスを記憶するためです。
+削除するには、「サインイン時に自動的に起動」がオンの場合はオフにし、EarRust を終了してからファイルを削除します。
+
+### アンインストール
+
+Windows の **設定 > アプリ > インストールされているアプリ** を開き、そこで EarRust をアンインストールします。
+設定は、削除するためのチェック ボックスをオンにしない限り残ります。
+実行中のプログラムは自分自身を削除できないため、一時ファイルのフォルダーに `EarRust-uninstall-<数字>.exe` というファイルが 1 つだけ残りますが、
+Windows のクリーンアップか次回のセットアップで削除されます。
 
 ## 🧪 実際のデバイスに触れずに試す
 
@@ -109,8 +126,12 @@ Windows 11 向けに作られており、Windows 10 では試していません�
 | `--theme light\|dark`, `--accent #rrggbb`, `--high-contrast`, `--text-scale 2` | 外観を固定する |
 | `--reduce-motion` | アニメーションをオフにする |
 | `--lang tr`, `--lang de`, `--lang zh-CN` … | 言語を固定する |
+| `--install` | セットアップ ウィンドウを開く |
+| `--uninstall` | アンインストール ウィンドウを開く |
+| `--quiet` | `--install` または `--uninstall` と併用すると、ウィンドウを表示せずに実行する |
 
-これらのオプションを付けて起動した EarRust は、普段実行している EarRust とは別のものとして扱われます。
+最後の 3 つはセットアップ用のオプションで、インストールされている EarRust を変更します。
+それ以外のオプションを付けて起動した EarRust は、普段実行している EarRust とは別のものとして扱われます。
 2 つを並べて実行できます。
 
 ## 🔧 設定

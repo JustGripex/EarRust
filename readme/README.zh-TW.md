@@ -43,7 +43,7 @@
 </p>
 
 本專案的靈感來自 [EarTrumpet](https://github.com/File-New-Project/EarTrumpet)，是以 Rust
-從頭撰寫的重新實作。只有一個可攜式的 `earrust.exe`（約 8 MB），不需要安裝。
+從頭撰寫的重新實作。只有一個 `earrust.exe`（約 8 MB），可以用小巧的安裝程式安裝，也可以當作可攜式檔案直接使用。
 
 ## ✨ 功能特色
 
@@ -74,7 +74,7 @@
 <tr>
 <!-- languages: the list in crates/earrust-app/src/strings.rs -->
 <td width="50%" valign="top"><b>14 種介面語言</b><br>English、Deutsch、Español、Français、Italiano、Polski、Português (Brasil)、Türkçe、Русский、Українська、日本語、한국어、简体中文與繁體中文。預設使用 Windows 的語言。</td>
-<td width="50%" valign="top"><b>單一檔案</b><br>不需要安裝；下載 <code>earrust.exe</code> 後直接執行即可。</td>
+<td width="50%" valign="top"><b>單一檔案</b><br>安裝程式只會安裝一個 <code>earrust.exe</code>；如果不想安裝，下載這個檔案後直接執行即可。</td>
 </tr>
 </table>
 
@@ -82,17 +82,25 @@
 
 ## 📦 下載
 
-請從[最新版本的頁面](https://github.com/JustGripex/EarRust/releases/latest)下載 `earrust.exe`
-並執行。沒有安裝程式；請將檔案放在可以長期存放的資料夾，因為更新時會在原位置取代該檔案，「登入 Windows 時啟動」也會記住這個路徑。EarRust 是針對
-Windows 11 撰寫，並未在
-Windows 10 上試用過。檔案沒有數位簽章，因此第一次執行時
-Windows SmartScreen 可能會顯示警告。
+請從[最新版本的頁面](https://github.com/JustGripex/EarRust/releases/latest)下載 `EarRustSetup.exe`
+並按兩下執行。安裝程式只會為您的使用者帳戶安裝 EarRust，位置是 `%LOCALAPPDATA%\Programs\EarRust`；它會將 EarRust 加入 [開始] 功能表，並可依您的選擇在登入 Windows 時啟動。
+不需要系統管理員權限。安裝後，EarRust 會出現在 Windows 的**設定 > 應用程式 > 已安裝的應用程式**中，可以在那裡解除安裝。EarRust 是針對 Windows 11 撰寫，並未在 Windows 10 上試用過。
 
-每個版本都附有 `earrust.exe.sha256` 檔案。若要將下載檔案的雜湊值與它比對，請執行：
+安裝程式與下文的可攜式檔案都沒有數位簽章，因此第一次執行時 Windows SmartScreen 可能會顯示警告。如果檔案是從上述頁面下載的，請按一下**其他資訊**，再按一下**仍要執行**。
+
+每個版本都附有 `EarRustSetup.exe.sha256` 與 `earrust.exe.sha256` 檔案。若要將下載檔案的雜湊值與對應的檔案比對，請執行：
 
 ```powershell
-(Get-FileHash earrust.exe -Algorithm SHA256).Hash
+(Get-FileHash EarRustSetup.exe -Algorithm SHA256).Hash
 ```
+
+### 不安裝直接使用
+
+如果不想安裝，請從同一個頁面下載可攜式的 `earrust.exe` 並執行。請將檔案放在可以長期存放的資料夾，因為更新時會在原位置取代該檔案，「登入 Windows 時啟動」也會記住這個路徑。若要移除，請先關閉「登入 Windows 時啟動」（如果已開啟），結束 EarRust，然後刪除該檔案。
+
+### 解除安裝
+
+在 Windows 中開啟**設定 > 應用程式 > 已安裝的應用程式**，然後解除安裝 EarRust。除非您勾選刪除設定的核取方塊，否則設定會保留。執行中的程式無法刪除自己，因此暫存資料夾中會留下一個名為 `EarRust-uninstall-<數字>.exe` 的檔案，之後由 Windows 清理，或在下次安裝時刪除。
 
 ## 🧪 在不影響實際裝置的情況下試用
 
@@ -109,8 +117,11 @@ Windows SmartScreen 可能會顯示警告。
 | `--theme light\|dark`, `--accent #rrggbb`, `--high-contrast`, `--text-scale 2` | 固定外觀 |
 | `--reduce-motion` | 關閉動畫效果 |
 | `--lang tr`, `--lang de`, `--lang zh-CN` … | 固定語言 |
+| `--install` | 開啟安裝視窗 |
+| `--uninstall` | 開啟解除安裝視窗 |
+| `--quiet` | 與 `--install` 或 `--uninstall` 一起使用：不顯示視窗直接執行 |
 
-以這些選項啟動的 EarRust
+最後三個選項屬於安裝程式，會變更已安裝的 EarRust。以其他選項啟動的 EarRust
 與平常執行的那一份各自獨立，兩者可以同時執行。
 
 ## 🔧 設定

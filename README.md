@@ -43,7 +43,8 @@
 </p>
 
 [EarTrumpet](https://github.com/File-New-Project/EarTrumpet)'ten esinlenen, Rust ile sıfırdan
-yazılan bir yeniden uygulama. Tek bir taşınabilir `earrust.exe` (yaklaşık 8 MB), kurulum gerektirmez.
+yazılan bir yeniden uygulama. Tek bir `earrust.exe` (yaklaşık 8 MB); ister küçük bir
+kurulumla, ister taşınabilir dosya olarak.
 
 ## ✨ Neler yapar
 
@@ -74,7 +75,7 @@ yazılan bir yeniden uygulama. Tek bir taşınabilir `earrust.exe` (yaklaşık 8
 <tr>
 <!-- languages: the list in crates/earrust-app/src/strings.rs -->
 <td width="50%" valign="top"><b>14 arayüz dili</b><br>English, Deutsch, Español, Français, Italiano, Polski, Português (Brasil), Türkçe, Русский, Українська, 日本語, 한국어, 简体中文 ve 繁體中文. Varsayılan olarak Windows'un dilini kullanır.</td>
-<td width="50%" valign="top"><b>Tek dosya</b><br>Kurulum yoktur; <code>earrust.exe</code> dosyasını indirip çalıştırmak yeterlidir.</td>
+<td width="50%" valign="top"><b>Tek dosya</b><br>Kurulum tek bir <code>earrust.exe</code> yerleştirir; kurmak istemezseniz o dosyayı indirip çalıştırmak yeterlidir.</td>
 </tr>
 </table>
 
@@ -84,18 +85,36 @@ yazılan bir yeniden uygulama. Tek bir taşınabilir `earrust.exe` (yaklaşık 8
 
 ## 📦 İndirme
 
-[Son sürümün sayfasından](https://github.com/JustGripex/EarRust/releases/latest) `earrust.exe`
-dosyasını indirip çalıştırın. Kurulum yoktur; dosyayı kalıcı duracağı bir klasöre koyun, çünkü
-güncellemeler dosyayı olduğu yerde değiştirir ve "Windows ile başlat" o yolu kaydeder. Windows 11
-için yazıldı; Windows 10'da denenmedi. Dosya imzalı değildir, bu yüzden ilk çalıştırmada Windows
-SmartScreen uyarı gösterebilir.
+[Son sürümün sayfasından](https://github.com/JustGripex/EarRust/releases/latest) `EarRustSetup.exe`
+dosyasını indirip çift tıklayın. Kurulum, EarRust'ı yalnızca sizin kullanıcı hesabınız için
+`%LOCALAPPDATA%\Programs\EarRust` klasörüne kurar, Başlat menüsüne ekler ve isterseniz Windows ile
+başlatır. Yönetici hakları gerekmez. EarRust, Windows'ta **Ayarlar > Uygulamalar > Yüklü uygulamalar**
+listesinde görünür ve oradan kaldırılabilir. Windows 11 için yazıldı; Windows 10'da denenmedi.
 
-Her sürümün yanında `earrust.exe.sha256` dosyası bulunur. İndirdiğiniz dosyanın özetini onunla
-karşılaştırmak için:
+Kurulum dosyası da aşağıdaki taşınabilir dosya da imzalı değildir, bu yüzden ilk çalıştırmada Windows
+SmartScreen uyarı gösterebilir. Dosyayı yukarıdaki sayfadan indirdiyseniz **Ek bilgi**'ye, ardından
+**Yine de çalıştır**'a tıklayın.
+
+Her sürümün yanında `EarRustSetup.exe.sha256` ve `earrust.exe.sha256` dosyaları bulunur. İndirdiğiniz
+dosyanın özetini onunla karşılaştırmak için:
 
 ```powershell
-(Get-FileHash earrust.exe -Algorithm SHA256).Hash
+(Get-FileHash EarRustSetup.exe -Algorithm SHA256).Hash
 ```
+
+### Kurmadan kullanma
+
+Bir şey kurmak istemiyorsanız aynı sayfadan taşınabilir `earrust.exe` dosyasını indirip çalıştırın.
+Dosyayı kalıcı duracağı bir klasöre koyun, çünkü güncellemeler dosyayı olduğu yerde değiştirir ve
+"Windows ile başlat" o yolu kaydeder. Kaldırmak için "Windows ile başlat" açıksa kapatın, EarRust'tan
+çıkın ve dosyayı silin.
+
+### Kaldırma
+
+Windows'ta **Ayarlar > Uygulamalar > Yüklü uygulamalar** bölümünü açıp EarRust'ı kaldırın. Silinmeleri
+için kutuyu işaretlemediğiniz sürece ayarlarınız korunur. Çalışan bir program kendini silemediği için
+geçici dosyalar klasöründe `EarRust-uninstall-<sayı>.exe` adlı tek bir dosya kalır; onu Windows zamanla
+ya da bir sonraki kurulum siler.
 
 ## 🧪 Gerçek cihazlara dokunmadan deneme
 
@@ -112,8 +131,12 @@ karşılaştırmak için:
 | `--theme light\|dark`, `--accent #rrggbb`, `--high-contrast`, `--text-scale 2` | Görünümü sabitler |
 | `--reduce-motion` | Animasyonları kapatır |
 | `--lang tr`, `--lang de`, `--lang zh-CN` … | Dili sabitler |
+| `--install` | Kurulum penceresini açar |
+| `--uninstall` | Kaldırma penceresini açar |
+| `--quiet` | `--install` ya da `--uninstall` ile birlikte: işi pencere açmadan yapar |
 
-Bu seçeneklerle başlayan kopya, asıl çalışan EarRust'tan ayrı sayılır; ikisi yan yana çalışabilir.
+Son üç seçenek kuruluma aittir ve kurulu EarRust'ı değiştirir. Diğer seçeneklerle başlayan kopya, asıl
+çalışan EarRust'tan ayrı sayılır; ikisi yan yana çalışabilir.
 
 ## 🔧 Ayarlar
 
