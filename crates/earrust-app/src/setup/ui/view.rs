@@ -29,8 +29,9 @@ use crate::theme::Theme;
 
 const TITLE_BAR: Pixels = px(40.0);
 const LOGO: Pixels = px(88.0);
-/// For a screen that is too low for everything.
+/// For a screen that is too low for everything, and for one that is even lower.
 const SMALL_LOGO: Pixels = px(56.0);
+const TINY_LOGO: Pixels = px(32.0);
 /// Left and right of the content.
 const MARGIN: Pixels = px(28.0);
 /// How far a new part of a screen travels while it appears.
@@ -71,6 +72,7 @@ struct Leaving {
     since: Instant,
     /// Which parts are different now. The others have not moved.
     parts: [bool; 3],
+    scroll: ScrollHandle,
 }
 
 pub(super) struct SetupView {
@@ -85,8 +87,12 @@ pub(super) struct SetupView {
     secondary_focus: FocusHandle,
     /// Of the progress, for the time in which there is no button.
     progress_focus: FocusHandle,
-    /// Of the list of what is left.
-    list_scroll: ScrollHandle,
+    /// Of everything between the logo and the buttons, which can be too much for
+    /// a low screen.
+    scroll: ScrollHandle,
+    /// The size of the window in which that was laid out. `None` if something else
+    /// is there now.
+    laid_out: Option<Size<Pixels>>,
     /// Until something in the machine is due.
     wake: Option<Task<()>>,
 }
@@ -121,7 +127,8 @@ impl SetupView {
             primary_focus: tab_stop(cx),
             secondary_focus: tab_stop(cx),
             progress_focus: cx.focus_handle(),
-            list_scroll: ScrollHandle::new(),
+            scroll: ScrollHandle::new(),
+            laid_out: None,
             wake: None,
         };
         view.focus_main(window, cx);
@@ -190,10 +197,16 @@ impl SetupView {
                 *entered = now + LEAVE / 2;
             }
         }
+        self.laid_out = None;
+        let scroll = self.scroll.clone();
+        if is_turned {
+            self.scroll = ScrollHandle::new();
+        }
         self.leaving = Some(Leaving {
             face: before,
             since: now,
             parts,
+            scroll,
         });
     }
 
@@ -237,8 +250,8 @@ impl SetupView {
             "escape" => self.act(window, cx, Machine::escape),
             "tab" if event.keystroke.modifiers.shift => window.focus_prev(cx),
             "tab" => window.focus_next(cx),
-            "down" => self.scroll_list(1.0),
-            "up" => self.scroll_list(-1.0),
+            "down" => self.scroll(1.0),
+            "up" => self.scroll(-1.0),
             // After a click next to the buttons.
             "enter" if self.root_focus.is_focused(window) && !event.is_held => {
                 self.focus_main(window, cx);
@@ -250,11 +263,11 @@ impl SetupView {
     }
 
     /// By this many lines, or about that.
-    fn scroll_list(&self, lines: f32) {
-        let mut offset = self.list_scroll.offset();
-        let end = self.list_scroll.max_offset().y;
+    fn scroll(&self, lines: f32) {
+        let mut offset = self.scroll.offset();
+        let end = self.scroll.max_offset().y;
         offset.y = (offset.y - px(24.0) * lines).clamp(-end, px(0.0));
-        self.list_scroll.set_offset(offset);
+        self.scroll.set_offset(offset);
     }
 
     fn pose(&self, now: Instant) -> LogoPose {
@@ -339,21 +352,47 @@ impl SetupView {
 
     /// All of a face below the title bar. The one that is leaving takes no
     /// focus and is not read out.
-    fn layer(&self, face: Face, look: &Look, shown: [Shown; 3], cx: &Context<Self>) -> Div {
+    fn layer(
+        &self,
+        face: Face,
+        look: &Look,
+        shown: [Shown; 3],
+        scroll: &ScrollHandle,
+        cx: &Context<Self>,
+    ) -> Div {
         let is_live = shown.iter().any(|part| part.is_live);
         let spoken = is_live.then(|| face.spoken(look.language.strings));
         let Face { head, body, foot } = face;
-        let is_list = matches!(body, Body::List(_));
+        let is_low = look.is_tight || matches!(body, Body::List(_));
         let label = head.title.clone();
-        let logo_space = look.logo + look.logo_top + px(16.0);
-        div()
-            .absolute()
-            .inset_0()
+        let logo_space = look.logo + look.logo_top + if look.is_tight { px(8.0) } else { px(16.0) };
+        // As it was laid out in the last frame, and not before every part is in
+        // its place.
+        let visible = scroll.bounds().size.height;
+        let content = visible + scroll.max_offset().y;
+        let is_settled = shown.iter().all(|part| part.is_live && part.offset == 0.0);
+        let bar = scroll_indicator(visible, content, -scroll.offset().y)
+            .filter(|_| is_settled)
+            .map(|(top, length)| {
+                div()
+                    .absolute()
+                    .right(px(6.0))
+                    .top(top)
+                    .h(length)
+                    .w(px(3.0))
+                    .rounded_full()
+                    .bg(look.theme.color.scrollbar)
+            });
+        // Whatever there is to say, the buttons below it stay in the window.
+        let middle = div()
+            .id(if is_live { "middle" } else { "leaving-middle" })
+            .size_full()
+            .overflow_y_scroll()
+            .track_scroll(scroll)
             .px(MARGIN)
             .flex()
             .flex_col()
             .items_center()
-            .child(div().flex_none().h(logo_space))
             .child(
                 shown[HEAD].apply(div().flex_none().w_full().child(draw_head(
                     head,
@@ -364,18 +403,38 @@ impl SetupView {
             .child(
                 shown[BODY].apply(
                     div()
-                        .flex_1()
-                        .min_h_0()
+                        .flex_grow(1.0)
+                        .flex_shrink_0()
                         .w_full()
+                        .flex()
+                        .flex_col()
+                        .items_center()
                         .child(self.body(body, label, look, is_live, cx)),
                 ),
+            );
+        div()
+            .absolute()
+            .inset_0()
+            .flex()
+            .flex_col()
+            .child(div().flex_none().h(logo_space))
+            .child(
+                div()
+                    .flex_1()
+                    .min_h_0()
+                    .w_full()
+                    .relative()
+                    .child(middle)
+                    .children(bar),
             )
             .child(
                 shown[FOOT].apply(
                     div()
                         .flex_none()
                         .w_full()
-                        .child(self.foot(foot, is_list, spoken, look, cx)),
+                        .px(MARGIN)
+                        .when(is_low, |foot| foot.pt(px(10.0)))
+                        .child(self.foot(foot, is_low, spoken, look, cx)),
                 ),
             )
     }
@@ -389,7 +448,8 @@ impl SetupView {
         cx: &Context<Self>,
     ) -> AnyElement {
         let place = div()
-            .size_full()
+            .flex_grow(1.0)
+            .w_full()
             .flex()
             .flex_col()
             .items_center()
@@ -411,12 +471,13 @@ impl SetupView {
                         .w(px(240.0)),
                 )
                 .into_any_element(),
-            Body::List(items) => list(items, look, &self.list_scroll),
+            Body::List(items) => list(items, look),
         }
     }
 
     /// `is_low` leaves out the row below the button if there is nothing in it.
-    /// Elsewhere it keeps the button in its place; a list needs the room.
+    /// Elsewhere it keeps the button in its place; a list and a low window need
+    /// the room.
     fn foot(
         &self,
         foot: Foot,
@@ -492,6 +553,10 @@ impl SetupView {
 struct Look {
     theme: Theme,
     language: &'static Translation,
+    /// Not everything has the room that it should have.
+    is_tight: bool,
+    /// So much is missing that what is only nice to know is left out.
+    is_tiny: bool,
     logo: Pixels,
     logo_top: Pixels,
     /// For the content, between the margins.
@@ -504,12 +569,20 @@ impl Look {
         let theme = *cx.global::<Theme>();
         let language = ActiveLanguage::get(cx);
         let viewport = window.viewport_size();
+        let missing = natural_size(&theme).height - viewport.height;
         // Rounding alone must not change anything.
-        let is_tight = viewport.height < natural_size(&theme).height - px(8.0);
+        let is_tight = missing > px(8.0);
+        let is_tiny = missing > px(80.0);
         Self {
             theme,
             language,
-            logo: if is_tight { SMALL_LOGO } else { LOGO },
+            is_tight,
+            is_tiny,
+            logo: match (is_tight, is_tiny) {
+                (_, true) => TINY_LOGO,
+                (true, false) => SMALL_LOGO,
+                (false, false) => LOGO,
+            },
             logo_top: if is_tight { px(0.0) } else { px(10.0) },
             width: viewport.width - MARGIN * 2.0,
             text_system: window.text_system().clone(),
@@ -604,7 +677,7 @@ impl Shown {
 fn draw_head(head: Head, look: &Look, spoken: Option<SharedString>) -> impl IntoElement + use<> {
     let (color, metric) = (look.theme.color, look.theme.metric);
     let title = if head.is_name {
-        let size = metric.text_body * 2.0;
+        let size = metric.text_body * if look.is_tiny { 1.5 } else { 2.0 };
         div()
             .child(head.title)
             .display_font(look.language.font)
@@ -618,7 +691,10 @@ fn draw_head(head: Head, look: &Look, spoken: Option<SharedString>) -> impl Into
             .text_size(size)
             .line_height(size * 1.3)
     };
-    let lines = head.lines.into_iter().enumerate().map(|(index, line)| {
+    // Below its name, that is what the program is for.
+    let has_lines = !(head.is_name && look.is_tiny);
+    let lines = head.lines.into_iter().filter(|_| has_lines);
+    let lines = lines.enumerate().map(|(index, line)| {
         if line.path.is_some() {
             return look
                 .line(("line", index), line, metric.text_small)
@@ -668,6 +744,7 @@ fn switch_card(face: SwitchFace, look: &Look, on_toggle: OnClick) -> impl IntoEl
         Setting::Autostart => ("autostart", glyph::STARTUP),
         Setting::DeleteSettings => ("delete-settings", glyph::SETTINGS),
     };
+    let hint_text = face.hint.filter(|_| !look.is_tiny);
     card(theme).w_full().child(
         div()
             .pl(px(14.0))
@@ -688,32 +765,19 @@ fn switch_card(face: SwitchFace, look: &Look, on_toggle: OnClick) -> impl IntoEl
                     .flex()
                     .flex_col()
                     .child(title(theme, face.title.into()))
-                    .children(face.hint.map(|text| hint(theme, text))),
+                    .children(hint_text.map(|text| hint(theme, text))),
             )
             .child(Switch::new(id, face.on, face.title, on_toggle)),
     )
 }
 
 /// What is left after an uninstallation. Usually all of it fits; below a long
-/// title or on a low screen it scrolls.
-fn list(items: Vec<Line>, look: &Look, scroll: &ScrollHandle) -> AnyElement {
+/// title or on a low screen it scrolls together with that.
+fn list(items: Vec<Line>, look: &Look) -> AnyElement {
     let (color, metric) = (look.theme.color, look.theme.metric);
     let padding = px(14.0);
     let bullet = px(16.0);
     let width = look.width - padding * 2.0 - bullet - px(2.0);
-    // As it was laid out in the last frame.
-    let visible = scroll.bounds().size.height;
-    let content = visible + scroll.max_offset().y;
-    let bar = scroll_indicator(visible, content, -scroll.offset().y).map(|(top, length)| {
-        div()
-            .absolute()
-            .right(px(3.0))
-            .top(top)
-            .h(length)
-            .w(px(3.0))
-            .rounded_full()
-            .bg(color.scrollbar)
-    });
     let rows = items.into_iter().enumerate().map(|(index, line)| {
         div()
             .flex_none()
@@ -728,9 +792,8 @@ fn list(items: Vec<Line>, look: &Look, scroll: &ScrollHandle) -> AnyElement {
             .child(look.line_within(("left", index), line, metric.text_small, width))
     });
     div()
-        .size_full()
+        .w_full()
         .pt(px(6.0))
-        .pb(px(10.0))
         .flex()
         .flex_col()
         .gap(px(4.0))
@@ -738,25 +801,11 @@ fn list(items: Vec<Line>, look: &Look, scroll: &ScrollHandle) -> AnyElement {
         .child(
             card(&look.theme)
                 .w_full()
-                .flex_initial()
-                .min_h_0()
-                .overflow_hidden()
-                .relative()
-                .child(
-                    div()
-                        .id("left")
-                        .min_h_0()
-                        .overflow_y_scroll()
-                        .track_scroll(scroll)
-                        .px(padding)
-                        .py(px(6.0))
-                        .flex()
-                        .flex_col()
-                        .gap(px(3.0))
-                        .text_color(color.text_secondary)
-                        .children(rows),
-                )
-                .children(bar),
+                .px(padding)
+                .py(px(6.0))
+                .gap(px(3.0))
+                .text_color(color.text_secondary)
+                .children(rows),
         )
         .into_any_element()
 }
@@ -766,10 +815,11 @@ impl Render for SetupView {
         let now = Instant::now();
         let look = Look::new(window, cx);
         let theme = look.theme;
-        // Whether there is more of a list than can be seen is only known after
-        // it was laid out once.
-        let is_list = matches!(self.machine.screen(), Screen::Incomplete(_));
-        let mut is_moving = is_list && self.list_scroll.bounds().size.height <= px(0.0);
+        // Whether there is more than can be seen is only known after it was laid
+        // out once. One more frame shows that, whatever comes of it.
+        let layout = Some(window.viewport_size());
+        let mut is_moving = self.laid_out != layout;
+        self.laid_out = layout;
 
         let heights = if theme.reduce_motion {
             LogoMark::STILL
@@ -805,7 +855,10 @@ impl Render for SetupView {
                         is_live: false,
                     });
                     let face = old.face.clone();
-                    leaving = Some(self.layer(face, &look, shown, cx).id("leaving"));
+                    leaving = Some(
+                        self.layer(face, &look, shown, &old.scroll, cx)
+                            .id("leaving"),
+                    );
                 } else {
                     self.leaving = None;
                 }
@@ -823,7 +876,7 @@ impl Render for SetupView {
             .justify_center()
             .child(LogoMark::new(heights, look.logo));
         let live = self
-            .layer(self.face(now, cx), &look, entering, cx)
+            .layer(self.face(now, cx), &look, entering, &self.scroll, cx)
             .id("live");
         div()
             .size_full()
