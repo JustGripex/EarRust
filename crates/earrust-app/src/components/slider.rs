@@ -26,6 +26,9 @@ const STEP: f32 = 0.02;
 /// Change per Page Up/Down press.
 const LARGE_STEP: f32 = 0.10;
 
+/// Callback invoked when a volume adjustment finishes.
+type OnCommit = Rc<dyn Fn(&mut Window, &mut App)>;
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum SliderSize {
     /// The device volume.
@@ -140,6 +143,7 @@ pub struct Slider {
     target: Target,
     list: Option<Rc<ListScroll>>,
     on_change: OnChange,
+    on_commit: Option<OnCommit>,
 }
 
 impl Slider {
@@ -163,7 +167,14 @@ impl Slider {
             target,
             list: None,
             on_change,
+            on_commit: None,
         }
+    }
+
+    /// Called when a volume adjustment finishes (mouse release, wheel notch, or key press).
+    pub fn on_commit(mut self, callback: impl Fn(&mut Window, &mut App) + 'static) -> Self {
+        self.on_commit = Some(Rc::new(callback));
+        self
     }
 
     /// Leaves the wheel to the surrounding list while that is scrolling.
@@ -198,6 +209,7 @@ impl RenderOnce for Slider {
             target,
             list,
             on_change,
+            on_commit,
         } = self;
         let theme = *cx.global::<Theme>();
         let state = window.use_keyed_state(id.clone(), cx, |_, _| SliderState::new(target.clone()));
@@ -230,7 +242,8 @@ impl RenderOnce for Slider {
             }
         };
         let wheel = {
-            let (state, on_change) = (state.clone(), on_change.clone());
+            let (state, on_change, on_commit) =
+                (state.clone(), on_change.clone(), on_commit.clone());
             move |event: &ScrollEvent, window: &mut Window, cx: &mut App| {
                 if list
                     .as_ref()
@@ -247,11 +260,14 @@ impl RenderOnce for Slider {
                 });
                 if let Some(delta) = step {
                     on_change(Change::By(delta), window, cx);
+                    if let Some(on_commit) = &on_commit {
+                        on_commit(window, cx);
+                    }
                 }
             }
         };
         let key = {
-            let on_change = on_change.clone();
+            let (on_change, on_commit) = (on_change.clone(), on_commit.clone());
             move |event: &KeyDownEvent, window: &mut Window, cx: &mut App| {
                 if event.keystroke.modifiers.modified() {
                     return;
@@ -259,6 +275,9 @@ impl RenderOnce for Slider {
                 if let Some(change) = change_for_key(&event.keystroke.key) {
                     cx.stop_propagation();
                     on_change(change, window, cx);
+                    if let Some(on_commit) = &on_commit {
+                        on_commit(window, cx);
+                    }
                 }
             }
         };
@@ -309,7 +328,16 @@ impl RenderOnce for Slider {
                                         focused,
                                     };
                                     element.child(track(
-                                        look, theme, drag, bounds, live, state, on_change,
+                                        look,
+                                        theme,
+                                        drag,
+                                        bounds,
+                                        live,
+                                        state,
+                                        Callbacks {
+                                            on_change,
+                                            on_commit,
+                                        },
                                     ))
                                 },
                             ))
@@ -330,6 +358,11 @@ struct Look {
     focused: bool,
 }
 
+struct Callbacks {
+    on_change: OnChange,
+    on_commit: Option<OnCommit>,
+}
+
 fn track(
     look: Look,
     theme: Theme,
@@ -337,14 +370,14 @@ fn track(
     bounds: Rc<Cell<Bounds<Pixels>>>,
     live: Option<Rc<LiveSpot>>,
     state: gpui::Entity<SliderState>,
-    on_change: OnChange,
+    callbacks: Callbacks,
 ) -> impl IntoElement {
     canvas(
         move |area, _, _| bounds.set(area),
         move |area, (), window, _| {
             paint(area, &look, &theme, live.as_deref(), window);
             if let Some(drag) = drag {
-                follow_pointer(area, look.size, drag, state, on_change, window);
+                follow_pointer(area, look.size, drag, state, callbacks, window);
             }
         },
     )
@@ -357,16 +390,24 @@ fn follow_pointer(
     size: SliderSize,
     drag: Drag,
     state: gpui::Entity<SliderState>,
-    on_change: OnChange,
+    callbacks: Callbacks,
     window: &mut Window,
 ) {
+    let Callbacks {
+        on_change,
+        on_commit,
+    } = callbacks;
     let release = state.clone();
-    let stop = |state: &gpui::Entity<SliderState>, cx: &mut App| {
+    let stop = |state: &gpui::Entity<SliderState>, cx: &mut App| -> bool {
         state.update(cx, |state, cx| {
-            state.drag = None;
-            cx.notify();
-        });
+            let was_dragging = state.drag.take().is_some();
+            if was_dragging {
+                cx.notify();
+            }
+            was_dragging
+        })
     };
+    let commit_move = on_commit.clone();
     window.on_mouse_event(move |event: &MouseMoveEvent, phase, window, cx| {
         if phase != DispatchPhase::Capture {
             return;
@@ -376,12 +417,20 @@ fn follow_pointer(
             on_change(Change::To(value), window, cx);
         } else {
             // The button was released where we could not see it.
-            stop(&state, cx);
+            if stop(&state, cx)
+                && let Some(on_commit) = &commit_move
+            {
+                on_commit(window, cx);
+            }
         }
     });
-    window.on_mouse_event(move |event: &MouseUpEvent, phase, _, cx| {
-        if phase == DispatchPhase::Capture && event.button == MouseButton::Left {
-            stop(&release, cx);
+    window.on_mouse_event(move |event: &MouseUpEvent, phase, window, cx| {
+        if phase == DispatchPhase::Capture
+            && event.button == MouseButton::Left
+            && stop(&release, cx)
+            && let Some(on_commit) = &on_commit
+        {
+            on_commit(window, cx);
         }
     });
 }

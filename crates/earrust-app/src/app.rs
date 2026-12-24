@@ -264,14 +264,19 @@ impl Shell {
     }
 
     fn nudge_default_device(&self, delta: f32, cx: &mut Context<Self>) {
+        let mut feedback = false;
         self.mixer.update(cx, |mixer, cx| {
             if let Some(device) = mixer.default_device(Flow::Output) {
                 let target = Target::Device {
                     device: device.id.clone(),
                 };
                 mixer.change_volume(&target, Change::By(delta), cx);
+                feedback = mixer.source() == Source::System;
             }
         });
+        if feedback {
+            platform::play_volume_feedback();
+        }
     }
 
     /// Has the icons ready by the time the flyout opens.
