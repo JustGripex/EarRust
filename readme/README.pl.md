@@ -131,16 +131,26 @@ Kroki publikowania wydania oraz zasady, które nie mogą się już nigdy zmieni�
 
 ## ⚡ Wydajność
 
-Zmierzono na procesorze Ryzen 5 5600X z ekranem 143 Hz; wartości w procentach jednego rdzenia:
+Zmierzono na procesorze Ryzen 5 5600X (12 wątków) z ekranem 143 Hz. Pierwsza kolumna dotycząca procesora
+to procent jednego rdzenia, a druga to udział w całym procesorze, czyli wartość, którą pokazuje Menedżer
+zadań.
 
-| Stan | Procesor | Pamięć |
-| --- | --- | --- |
-| W obszarze powiadomień, panel zamknięty | 0% | 17–20 MB |
-| Panel otwarty, cisza | około 1,3% | około 79 MB |
-| Panel otwarty, widmo w ruchu (`--demo`) | około 5,8% | około 56 MB |
+| Stan | Jeden rdzeń | Cały procesor (Menedżer zadań) | Pamięć (zestaw roboczy) | Pamięć własna (prywatny zestaw roboczy) |
+| --- | --- | --- | --- | --- |
+| W obszarze powiadomień, panel ani razu nieotwarty | 0% | 0% | około 19 MB | około 3 MB |
+| W obszarze powiadomień, po otwarciu i zamknięciu panelu | 0% | 0% | około 32 MB | około 5 MB |
+| Panel otwarty, cisza | około 1,1% | około 0,09% | około 66 MB | około 20 MB |
+| Panel otwarty, poziomy w ruchu (`--demo`) | około 4,2% | około 0,35% | około 56 MB | około 17 MB |
 
 Gdy poziomy się zmieniają, odrysowywane są tylko zmienione fragmenty, a nie całe okno; klatki, w których
 nie ma nic do zrobienia, są pomijane.
+
+Zestaw roboczy to w większości pliki systemu Windows i sterownika karty graficznej współdzielone z
+innymi programami; pamięć należącą wyłącznie do EarRust pokazuje ostatnia kolumna. Wiersz `--demo`
+zmierzono z fikcyjnymi urządzeniami, a muzykę w tym trybie generuje sam program; wynik nie obejmuje
+kosztu odczytu poziomów prawdziwych urządzeń. Gdy panel jest otwarty, menedżer okien systemu Windows
+(`dwm.exe`) też pracuje nieco więcej, o około 2% jednego rdzenia; po zamknięciu panelu to również
+ustaje.
 
 ## 🔨 Budowanie ze źródeł
 

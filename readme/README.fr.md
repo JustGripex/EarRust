@@ -131,16 +131,26 @@ Les étapes de publication d’une version, ainsi que les règles qui ne doivent
 
 ## ⚡ Performances
 
-Mesures effectuées sur un Ryzen 5 5600X avec un écran à 143 Hz ; en pourcentage d’un cœur :
+Mesures effectuées sur un Ryzen 5 5600X (12 threads) avec un écran à 143 Hz. Des deux colonnes
+consacrées au processeur, la première donne le pourcentage d’un seul cœur ; la seconde, la part du
+processeur entier, celle qu’affiche le Gestionnaire des tâches.
 
-| État | Processeur | Mémoire |
-| --- | --- | --- |
-| Dans la zone de notification, panneau fermé | 0 % | 17–20 Mo |
-| Panneau ouvert, aucun son | environ 1,3 % | environ 79 Mo |
-| Panneau ouvert, spectre en mouvement (`--demo`) | environ 5,8 % | environ 56 Mo |
+| État | Un cœur | Processeur entier (Gestionnaire des tâches) | Mémoire (plage de travail) | Mémoire propre (plage de travail privée) |
+| --- | --- | --- | --- | --- |
+| Dans la zone de notification, panneau jamais ouvert | 0 % | 0 % | environ 19 Mo | environ 3 Mo |
+| Dans la zone de notification, après ouverture et fermeture du panneau | 0 % | 0 % | environ 32 Mo | environ 5 Mo |
+| Panneau ouvert, aucun son | environ 1,1 % | environ 0,09 % | environ 66 Mo | environ 20 Mo |
+| Panneau ouvert, niveaux en mouvement (`--demo`) | environ 4,2 % | environ 0,35 % | environ 56 Mo | environ 17 Mo |
 
 Lorsque les niveaux changent, seules les parties modifiées sont redessinées, et non toute la fenêtre ; les
 images où il n’y a rien à faire sont ignorées.
+
+La plage de travail se compose surtout de fichiers de Windows et du pilote graphique partagés avec
+d’autres programmes ; la mémoire propre à EarRust figure dans la dernière colonne. La ligne `--demo` a
+été mesurée avec des périphériques fictifs, et EarRust génère aussi la musique dans ce mode ; elle ne
+comprend pas le coût de la lecture des niveaux de périphériques réels. Tant que le panneau est ouvert,
+le gestionnaire de fenêtres de Windows (`dwm.exe`) travaille lui aussi un peu plus, environ 2 % d’un
+cœur ; cela cesse également à la fermeture du panneau.
 
 ## 🔨 Compiler depuis les sources
 

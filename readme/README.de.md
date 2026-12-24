@@ -131,16 +131,26 @@ Die Schritte zum Veröffentlichen einer Version und die Regeln, die sich nie wie
 
 ## ⚡ Leistung
 
-Gemessen auf einem Ryzen 5 5600X mit einem 143-Hz-Bildschirm; in Prozent eines Kerns:
+Gemessen auf einem Ryzen 5 5600X (12 Threads) mit einem 143-Hz-Bildschirm. Die erste Prozessorspalte
+gibt den Anteil an einem einzelnen Kern in Prozent an, die zweite den Anteil am gesamten Prozessor, wie
+ihn der Task-Manager anzeigt.
 
-| Zustand | CPU | Arbeitsspeicher |
-| --- | --- | --- |
-| Im Infobereich, Panel geschlossen | 0 % | 17–20 MB |
-| Panel offen, kein Ton | etwa 1,3 % | etwa 79 MB |
-| Panel offen, Spektrum in Bewegung (`--demo`) | etwa 5,8 % | etwa 56 MB |
+| Zustand | Ein Kern | Gesamter Prozessor (Task-Manager) | Arbeitsspeicher (Arbeitssatz) | Eigener Speicher (privater Arbeitssatz) |
+| --- | --- | --- | --- | --- |
+| Im Infobereich, Panel noch nie geöffnet | 0 % | 0 % | etwa 19 MB | etwa 3 MB |
+| Im Infobereich, nachdem das Panel geöffnet und geschlossen wurde | 0 % | 0 % | etwa 32 MB | etwa 5 MB |
+| Panel offen, kein Ton | etwa 1,1 % | etwa 0,09 % | etwa 66 MB | etwa 20 MB |
+| Panel offen, Pegel in Bewegung (`--demo`) | etwa 4,2 % | etwa 0,35 % | etwa 56 MB | etwa 17 MB |
 
 Ändern sich die Pegel, werden nur die geänderten Teile neu gezeichnet, nicht das ganze Fenster; Frames,
 in denen nichts zu tun ist, werden übersprungen.
+
+Der Arbeitssatz besteht größtenteils aus Dateien von Windows und dem Grafiktreiber, die mit anderen
+Programmen geteilt werden; den Speicher, der allein EarRust gehört, zeigt die letzte Spalte. Die Zeile
+mit `--demo` wurde mit erfundenen Geräten gemessen, und auch die Musik erzeugt EarRust dabei selbst; der
+Aufwand für das Auslesen der Pegel echter Geräte ist nicht enthalten. Solange das Panel offen ist,
+arbeitet auch der Fenstermanager von Windows (`dwm.exe`) etwas mehr, etwa 2 % eines Kerns; mit dem
+Schließen des Panels endet auch das.
 
 ## 🔨 Aus dem Quellcode bauen
 

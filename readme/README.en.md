@@ -131,16 +131,25 @@ The steps for publishing a release, and the rules that must never change again, 
 
 ## ⚡ Performance
 
-Measured on a Ryzen 5 5600X with a 143 Hz display; percent of one core:
+Measured on a Ryzen 5 5600X (12 threads) with a 143 Hz display. The first processor column is the
+percentage of a single core; the second is the share of the whole processor, which is what Task Manager
+shows.
 
-| State | CPU | Memory |
-| --- | --- | --- |
-| In the tray, panel closed | 0% | 17–20 MB |
-| Panel open, silent | about 1.3% | about 79 MB |
-| Panel open, spectrum moving (`--demo`) | about 5.8% | about 56 MB |
+| State | One core | Whole processor (Task Manager) | Memory (working set) | Own memory (private working set) |
+| --- | --- | --- | --- | --- |
+| In the tray, panel never opened | 0% | 0% | about 19 MB | about 3 MB |
+| In the tray, after the panel was opened and closed | 0% | 0% | about 32 MB | about 5 MB |
+| Panel open, silent | about 1.1% | about 0.09% | about 66 MB | about 20 MB |
+| Panel open, levels moving (`--demo`) | about 4.2% | about 0.35% | about 56 MB | about 17 MB |
 
 When levels change, only the parts that change are redrawn, not the whole window; display frames with
 nothing to do are skipped.
+
+Most of the working set is Windows and graphics driver files that are shared with other programs; the
+memory that belongs to EarRust alone is in the last column. The `--demo` row was measured with made-up
+devices, and EarRust generates the music itself in that mode; it does not include the cost of reading
+the levels of real devices. While the panel is open, the Windows window manager (`dwm.exe`) also does
+extra work, about 2% of one core; that ends too when the panel closes.
 
 ## 🔨 Building from source
 

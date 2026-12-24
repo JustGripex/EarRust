@@ -133,16 +133,24 @@ Sürüm yayımlama adımları ve bir daha değiştirilmemesi gereken kurallar
 
 ## ⚡ Performans
 
-Ryzen 5 5600X, 143 Hz ekranda ölçüldü; bir çekirdeğin yüzdesi:
+Ryzen 5 5600X (12 iş parçacığı), 143 Hz ekranda ölçüldü. İşlemci sütunlarından ilki tek bir çekirdeğin
+yüzdesidir; ikincisi Görev Yöneticisi'nin gösterdiği, işlemcinin tamamına göre paydır.
 
-| Durum | İşlemci | Bellek |
-| --- | --- | --- |
-| Tepside, panel kapalı | %0 | 17–20 MB |
-| Panel açık, sessiz | yaklaşık %1,3 | yaklaşık 79 MB |
-| Panel açık, spektrum hareketli (`--demo`) | yaklaşık %5,8 | yaklaşık 56 MB |
+| Durum | Tek çekirdek | İşlemcinin tamamı (Görev Yöneticisi) | Bellek (çalışma kümesi) | Kendine ait bellek (özel çalışma kümesi) |
+| --- | --- | --- | --- | --- |
+| Tepside, panel hiç açılmadı | %0 | %0 | yaklaşık 19 MB | yaklaşık 3 MB |
+| Tepside, panel açılıp kapatıldıktan sonra | %0 | %0 | yaklaşık 32 MB | yaklaşık 5 MB |
+| Panel açık, sessiz | yaklaşık %1,1 | yaklaşık %0,09 | yaklaşık 66 MB | yaklaşık 20 MB |
+| Panel açık, seviyeler hareketli (`--demo`) | yaklaşık %4,2 | yaklaşık %0,35 | yaklaşık 56 MB | yaklaşık 17 MB |
 
 Seviyeler değişirken pencerenin tamamı değil, yalnızca değişen parçalar yeniden çizilir; yapacak iş
 olmayan ekran kareleri atlanır.
+
+Çalışma kümesinin çoğu Windows'un ve ekran kartı sürücüsünün başka programlarla paylaşılan dosyalarıdır;
+uygulamanın yalnızca kendine ait belleği son sütundadır. `--demo` satırı uydurma cihazlarla ölçüldü ve
+müziğini de kendi üretir; gerçek cihazların seviyesini okumanın maliyetini içermez. Panel açıkken
+Windows'un pencere yöneticisi (`dwm.exe`) de bir çekirdeğin yaklaşık %2'si kadar ek çalışır; panel
+kapanınca bu da biter.
 
 ## 🔨 Kaynaktan derleme
 

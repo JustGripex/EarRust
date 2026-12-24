@@ -131,16 +131,26 @@ I passaggi per pubblicare una versione, e le regole che non devono mai più camb
 
 ## ⚡ Prestazioni
 
-Misurate su un Ryzen 5 5600X con uno schermo a 143 Hz; percentuale di un core:
+Misurate su un Ryzen 5 5600X (12 thread) con uno schermo a 143 Hz. La prima colonna del processore è la
+percentuale di un singolo core; la seconda è la quota dell'intero processore, cioè quella mostrata da
+Gestione attività.
 
-| Stato | CPU | Memoria |
-| --- | --- | --- |
-| Nell'area di notifica, pannello chiuso | 0% | 17–20 MB |
-| Pannello aperto, nessun suono | circa 1,3% | circa 79 MB |
-| Pannello aperto, spettro in movimento (`--demo`) | circa 5,8% | circa 56 MB |
+| Stato | Un core | Intero processore (Gestione attività) | Memoria (working set) | Memoria propria (working set privato) |
+| --- | --- | --- | --- | --- |
+| Nell'area di notifica, pannello mai aperto | 0% | 0% | circa 19 MB | circa 3 MB |
+| Nell'area di notifica, dopo aver aperto e chiuso il pannello | 0% | 0% | circa 32 MB | circa 5 MB |
+| Pannello aperto, nessun suono | circa 1,1% | circa 0,09% | circa 66 MB | circa 20 MB |
+| Pannello aperto, livelli in movimento (`--demo`) | circa 4,2% | circa 0,35% | circa 56 MB | circa 17 MB |
 
 Quando i livelli cambiano, vengono ridisegnate solo le parti che cambiano, non l'intera finestra; i
 fotogrammi dello schermo in cui non c'è nulla da fare vengono saltati.
+
+Il working set è formato per la maggior parte da file di Windows e del driver grafico condivisi con
+altri programmi; la memoria che appartiene solo a EarRust è nell'ultima colonna. La riga `--demo` è
+stata misurata con dispositivi fittizi e in questa modalità EarRust genera da sé anche la musica; non
+comprende il costo della lettura dei livelli di dispositivi reali. Mentre il pannello è aperto, anche il
+gestore delle finestre di Windows (`dwm.exe`) lavora un po' di più, circa il 2% di un core; quando il
+pannello si chiude, finisce anche questo.
 
 ## 🔨 Compilare dal codice sorgente
 

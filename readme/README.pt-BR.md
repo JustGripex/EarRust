@@ -131,16 +131,26 @@ Os passos para publicar uma versão, e as regras que nunca mais devem mudar, est
 
 ## ⚡ Desempenho
 
-Medido em um Ryzen 5 5600X com um monitor de 143 Hz; porcentagem de um núcleo:
+Medido em um Ryzen 5 5600X (12 threads) com um monitor de 143 Hz. A primeira coluna do processador é a
+porcentagem de um único núcleo; a segunda é a parcela do processador inteiro, que é o que o Gerenciador
+de Tarefas mostra.
 
-| Estado | CPU | Memória |
-| --- | --- | --- |
-| Na área de notificação, painel fechado | 0% | 17–20 MB |
-| Painel aberto, sem som | cerca de 1,3% | cerca de 79 MB |
-| Painel aberto, espectro em movimento (`--demo`) | cerca de 5,8% | cerca de 56 MB |
+| Estado | Um núcleo | Processador inteiro (Gerenciador de Tarefas) | Memória (conjunto de trabalho) | Memória própria (conjunto de trabalho particular) |
+| --- | --- | --- | --- | --- |
+| Na área de notificação, painel nunca aberto | 0% | 0% | cerca de 19 MB | cerca de 3 MB |
+| Na área de notificação, depois de abrir e fechar o painel | 0% | 0% | cerca de 32 MB | cerca de 5 MB |
+| Painel aberto, sem som | cerca de 1,1% | cerca de 0,09% | cerca de 66 MB | cerca de 20 MB |
+| Painel aberto, níveis em movimento (`--demo`) | cerca de 4,2% | cerca de 0,35% | cerca de 56 MB | cerca de 17 MB |
 
 Quando os níveis mudam, só as partes que mudam são redesenhadas, não a janela inteira; os quadros da tela
 em que não há nada a fazer são ignorados.
+
+A maior parte do conjunto de trabalho são arquivos do Windows e do driver de vídeo compartilhados com
+outros programas; a memória que é só do EarRust está na última coluna. A linha `--demo` foi medida com
+dispositivos fictícios e, nesse modo, o EarRust também gera a própria música; ela não inclui o custo de
+ler os níveis de dispositivos reais. Enquanto o painel está aberto, o gerenciador de janelas do Windows
+(`dwm.exe`) também trabalha um pouco mais, cerca de 2% de um núcleo; quando o painel é fechado, isso
+também termina.
 
 ## 🔨 Compilar a partir do código-fonte
 

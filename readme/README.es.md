@@ -131,16 +131,26 @@ Los pasos para publicar una versión, y las reglas que no deben volver a cambiar
 
 ## ⚡ Rendimiento
 
-Medido en un Ryzen 5 5600X con una pantalla de 143 Hz; porcentaje de un núcleo:
+Medido en un Ryzen 5 5600X (12 hilos) con una pantalla de 143 Hz. La primera columna del procesador es
+el porcentaje de un solo núcleo; la segunda es la parte del procesador completo, que es lo que muestra
+el Administrador de tareas.
 
-| Estado | CPU | Memoria |
-| --- | --- | --- |
-| En el área de notificación, panel cerrado | 0 % | 17–20 MB |
-| Panel abierto, sin sonido | alrededor del 1,3 % | alrededor de 79 MB |
-| Panel abierto, espectro en movimiento (`--demo`) | alrededor del 5,8 % | alrededor de 56 MB |
+| Estado | Un núcleo | Procesador completo (Administrador de tareas) | Memoria (espacio de trabajo) | Memoria propia (espacio de trabajo privado) |
+| --- | --- | --- | --- | --- |
+| En el área de notificación, panel nunca abierto | 0 % | 0 % | alrededor de 19 MB | alrededor de 3 MB |
+| En el área de notificación, tras abrir y cerrar el panel | 0 % | 0 % | alrededor de 32 MB | alrededor de 5 MB |
+| Panel abierto, sin sonido | alrededor del 1,1 % | alrededor del 0,09 % | alrededor de 66 MB | alrededor de 20 MB |
+| Panel abierto, niveles en movimiento (`--demo`) | alrededor del 4,2 % | alrededor del 0,35 % | alrededor de 56 MB | alrededor de 17 MB |
 
 Cuando cambian los niveles, solo se vuelven a dibujar las partes que cambian, no toda la ventana; los
 fotogramas de pantalla en los que no hay nada que hacer se omiten.
+
+La mayor parte del espacio de trabajo son archivos de Windows y del controlador gráfico compartidos con
+otros programas; la memoria que es solo de EarRust está en la última columna. La fila de `--demo` se
+midió con dispositivos ficticios y, en ese modo, EarRust también genera la música; no incluye el coste
+de leer los niveles de dispositivos reales. Mientras el panel está abierto, el administrador de ventanas
+de Windows (`dwm.exe`) también trabaja algo más, alrededor del 2 % de un núcleo; al cerrar el panel, eso
+también termina.
 
 ## 🔨 Compilar desde el código fuente
 
