@@ -12,8 +12,8 @@ use gpui::{
 use super::button::square;
 use super::device_trigger::{NAME_TOOLTIP_DELAY, device_name, device_subtitle};
 use super::{
-    DeviceChip, IconButton, MuteButton, OnChange, OnClick, Percent, Slider, SliderSize, TextButton,
-    Tooltip, Typography, glyph, icon, on_mute_key,
+    DeviceChip, IconButton, MuteButton, OnChange, OnClick, OnCommit, Percent, Slider, SliderSize,
+    TextButton, Tooltip, Typography, glyph, icon, on_mute_key,
 };
 use crate::engine::Target;
 use crate::flyout::Layout;
@@ -240,6 +240,8 @@ pub struct PickerDetails {
     pub target: Target,
     pub list: Rc<ListScroll>,
     pub on_volume: OnChange,
+    /// Told once the user has changed the volume, if that is to be heard.
+    pub on_commit: Option<OnCommit>,
     pub on_mute: OnClick,
     pub on_calls: OnClick,
     pub strings: &'static Strings,
@@ -277,7 +279,8 @@ impl RenderOnce for PickerDetails {
                         self.on_volume,
                     )
                     .muted(self.muted)
-                    .in_list(self.list),
+                    .in_list(self.list)
+                    .when_some(self.on_commit, Slider::on_commit),
                 ),
             )
             .child(Percent {

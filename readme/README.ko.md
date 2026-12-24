@@ -116,8 +116,8 @@ Windows 10에서는 사용해 보지 않았습니다. 파일에 서명이 없으
 ## 🔧 설정
 
 설정은 `%APPDATA%\EarRust\settings.ini`에 `key = value` 형식의 줄로 저장됩니다. 항목은 `animations`,
-`language`, `check_updates`입니다. 파일은 설정을 변경할 때만 기록되며, 인식할 수 없는 줄은
-그대로 유지됩니다. "로그인할 때 자동으로 시작"은 설정 페이지에 있습니다.
+`spectrum`, `volume_sound`, `language`, `check_updates`입니다. 파일은 설정을 변경할 때만 기록되며,
+인식할 수 없는 줄은 그대로 유지됩니다. "로그인할 때 자동으로 시작"은 설정 페이지에 있습니다.
 
 ## 🔄 업데이트
 

@@ -12,6 +12,8 @@ use crate::theme::Theme;
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum SettingsRow {
     Animations,
+    Spectrum,
+    VolumeSound,
     Autostart,
     Language,
     Update,
@@ -21,8 +23,10 @@ pub enum SettingsRow {
 }
 
 impl SettingsRow {
-    pub const ALL: [Self; 7] = [
+    pub const ALL: [Self; 9] = [
         Self::Animations,
+        Self::Spectrum,
+        Self::VolumeSound,
         Self::Autostart,
         Self::Language,
         Self::Update,
@@ -50,6 +54,8 @@ impl Layout {
     /// Rows with a slider and a mute button.
     pub const MASTER_CONTROLS: Pixels = px(36.0);
     pub const ROW_CONTROLS: Pixels = px(32.0);
+    /// Settings in the first card, the language included.
+    const OPTIONS: usize = 5;
     /// Tallest the flyout gets, however large the screen.
     const MAX_HEIGHT: f32 = 760.0;
 
@@ -229,20 +235,25 @@ impl Layout {
         self.option_height() * languages as f32 + Self::PICKER_MARGIN * 2.0
     }
 
+    /// Enough to see that it scrolls, and little enough that at the usual text
+    /// size the page does not have to scroll as well.
+    fn min_languages_height(self) -> Pixels {
+        self.option_height() * 3.5
+    }
+
     /// The open list of languages. It takes the room that the settings leave
     /// and scrolls on its own. Where they leave none, the page scrolls too.
     pub fn open_languages_height(self, languages: usize, available: f32) -> Pixels {
         let room = px(self.max_height(available)) - self.settings_height(px(0.0));
-        // Enough to see that it scrolls.
-        let least = self.option_height() * 4.5;
-        self.languages_height(languages).min(room.max(least))
+        self.languages_height(languages)
+            .min(room.max(self.min_languages_height()))
     }
 
-    /// Everything below the header of the settings page: three options in one
+    /// Everything below the header of the settings page: the options in one
     /// card, the updates in another and two links in the last one. `languages`
     /// is how high the list of them is right now.
     pub fn settings_content_height(self, languages: Pixels) -> Pixels {
-        self.settings_card_height(3)
+        self.settings_card_height(Self::OPTIONS)
             + languages
             + Self::CARD_GAP
             + self.settings_card_height(2)
@@ -267,15 +278,18 @@ impl Layout {
     /// language includes the list that unfolds below it.
     pub fn settings_row(self, row: SettingsRow, languages: Pixels) -> Range<Pixels> {
         let options = px(0.0);
-        let updates = options + self.settings_card_height(3) + languages + Self::CARD_GAP;
+        let updates =
+            options + self.settings_card_height(Self::OPTIONS) + languages + Self::CARD_GAP;
         let links = updates + self.settings_card_height(2) + Self::CARD_GAP;
         let setting = self.setting_height() + Self::CARD_BORDER;
         let link = self.link_height() + Self::CARD_BORDER;
         // The card, and what is above the row in it.
         let (card, above) = match row {
             SettingsRow::Animations => (options, px(0.0)),
-            SettingsRow::Autostart => (options, setting),
-            SettingsRow::Language => (options, setting * 2.0),
+            SettingsRow::Spectrum => (options, setting),
+            SettingsRow::VolumeSound => (options, setting * 2.0),
+            SettingsRow::Autostart => (options, setting * 3.0),
+            SettingsRow::Language => (options, setting * 4.0),
             SettingsRow::Update => (updates, px(0.0)),
             SettingsRow::CheckUpdates => (updates, setting),
             SettingsRow::SoundSettings => (links, px(0.0)),
@@ -322,7 +336,9 @@ mod tests {
                 assert_eq!(rows[0].start, Layout::CARD_BORDER);
                 // Below the last row there is its card's border and the version.
                 assert_eq!(
-                    rows[6].end + Layout::CARD_BORDER + layout.about_height(),
+                    rows[SettingsRow::ALL.len() - 1].end
+                        + Layout::CARD_BORDER
+                        + layout.about_height(),
                     layout.settings_content_height(list)
                 );
             }
@@ -338,7 +354,12 @@ mod tests {
             assert_eq!(few, layout.languages_height(3), "as high as needed");
             let many = layout.open_languages_height(60, available);
             let most = px(layout.max_height(available));
-            assert_eq!(layout.settings_height(many), most, "{scale}");
+            let height = layout.settings_height(many);
+            if many > layout.min_languages_height() {
+                assert_eq!(height, most, "{scale}");
+            } else {
+                assert!(scale > 1.0 && height >= most, "{scale}");
+            }
             // On a small screen the page scrolls, but never without the row in
             // sight that the list belongs to.
             for available in [500.0, 700.0] {
@@ -346,7 +367,7 @@ mod tests {
                 let row = layout.settings_row(SettingsRow::Language, list);
                 let room = px(available) - layout.page_header_height();
                 assert!(row.end - row.start <= room, "{scale} on {available}");
-                assert!(list >= layout.option_height() * 4.0);
+                assert!(list >= layout.min_languages_height());
             }
         }
     }

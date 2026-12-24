@@ -6,7 +6,7 @@ use gpui::{
     SharedString, StyleRefinement, Styled, Window, div, px, relative,
 };
 
-use super::{MuteButton, OnChange, OnClick, Slider, SliderSize, Typography};
+use super::{MuteButton, OnChange, OnClick, OnCommit, Slider, SliderSize, Typography};
 use crate::engine::Target;
 use crate::flyout::Layout;
 use crate::motion;
@@ -129,6 +129,8 @@ pub struct OutputControls {
     /// What the slider controls.
     pub target: Target,
     pub on_volume: OnChange,
+    /// Told once the user has changed the volume.
+    pub on_commit: OnCommit,
     pub on_mute: OnClick,
     pub strings: &'static Strings,
 }
@@ -167,6 +169,7 @@ impl RenderOnce for OutputControls {
                         self.target,
                         self.on_volume,
                     )
+                    .on_commit(self.on_commit)
                     .muted(muted),
                 ),
             )

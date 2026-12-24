@@ -17,11 +17,11 @@ use super::super::pointer_guard::{PointerGuard, ScreenPoint};
 use super::pane::{of, place, place_as};
 use super::{FlyoutView, duration, scroll_indicator, scrollbar, tab_stop};
 use crate::components::{
-    DeviceTrigger, InputCard, InputControls, Live, NoInput, Numeral, OnClick, OnPointer,
+    DeviceTrigger, InputCard, InputControls, Live, NoInput, Numeral, OnClick, OnCommit, OnPointer,
     OutputCard, OutputControls, PickerDetails, PickerRow, Recorders, SpectrumBars, glyph,
     on_mute_key,
 };
-use crate::engine::Target;
+use crate::engine::{Target, VolumeSound};
 use crate::motion::{self, Easing};
 use crate::platform::window_fx::NativeWindow;
 use crate::theme::Theme;
@@ -361,6 +361,7 @@ impl FlyoutView {
             focus: self.output.volume_focus.clone(),
             target: target.clone(),
             on_volume: self.change_volume(target.clone()),
+            on_commit: follow_with_sound(),
             on_mute: self.toggle_mute(target),
             strings: self.strings,
         };
@@ -603,6 +604,7 @@ impl FlyoutView {
             target: target.clone(),
             list: panel.list_scroll.clone(),
             on_volume: self.change_volume(target.clone()),
+            on_commit: is_heard(device).then(follow_with_sound),
             on_mute: self.toggle_mute(target),
             on_calls: Rc::new(move |_, cx| {
                 mixer.update(cx, |mixer, cx| mixer.use_for_calls(&id, cx));
@@ -610,6 +612,15 @@ impl FlyoutView {
             strings: self.strings,
         }
     }
+}
+
+/// Whether the sound about a new volume comes out of this very device.
+fn is_heard(device: &DeviceInfo) -> bool {
+    device.flow == Flow::Output && device.is_default
+}
+
+fn follow_with_sound() -> OnCommit {
+    Rc::new(|adjustment, _, cx| VolumeSound::follow(adjustment, cx))
 }
 
 pub(super) fn ids(devices: &[DeviceInfo]) -> Vec<&str> {
@@ -653,4 +664,29 @@ fn frame(
         })
         .child(content)
         .into_any_element()
+}
+
+#[cfg(test)]
+mod tests {
+    use earrust_core::FormFactor;
+
+    use super::*;
+
+    #[test]
+    fn only_the_default_output_is_heard() {
+        let device = |flow, is_default| DeviceInfo {
+            id: "a".into(),
+            name: "a".into(),
+            volume: 0.5,
+            muted: false,
+            flow,
+            is_default,
+            is_default_communications: true,
+            form_factor: FormFactor::Speakers,
+            apps: Vec::new(),
+        };
+        assert!(is_heard(&device(Flow::Output, true)));
+        assert!(!is_heard(&device(Flow::Output, false)));
+        assert!(!is_heard(&device(Flow::Input, true)));
+    }
 }

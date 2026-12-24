@@ -64,6 +64,8 @@ pub struct SettingsPage {
     pub back_focus: FocusHandle,
     pub on_back: OnClick,
     pub on_animations: OnClick,
+    pub on_spectrum: OnClick,
+    pub on_volume_sound: OnClick,
     pub on_autostart: OnClick,
     pub on_sound_settings: OnClick,
     pub on_star: OnClick,
@@ -118,6 +120,38 @@ impl RenderOnce for SettingsPage {
                     .into_any_element(),
                 )
                 .render(SettingsRow::Animations, &scroll, &theme),
+            )
+            .child(divider(&theme))
+            .child(
+                row(
+                    glyph::SPECTRUM,
+                    strings.spectrum,
+                    Some(strings.spectrum_hint),
+                    Switch::new(
+                        "spectrum",
+                        self.settings.spectrum,
+                        strings.spectrum,
+                        self.on_spectrum,
+                    )
+                    .into_any_element(),
+                )
+                .render(SettingsRow::Spectrum, &scroll, &theme),
+            )
+            .child(divider(&theme))
+            .child(
+                row(
+                    glyph::RINGER,
+                    strings.volume_sound,
+                    Some(strings.volume_sound_hint),
+                    Switch::new(
+                        "volume-sound",
+                        self.settings.volume_sound,
+                        strings.volume_sound,
+                        self.on_volume_sound,
+                    )
+                    .into_any_element(),
+                )
+                .render(SettingsRow::VolumeSound, &scroll, &theme),
             )
             .child(divider(&theme))
             .child(

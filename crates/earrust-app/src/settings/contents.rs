@@ -7,6 +7,8 @@
 use super::{Language, Settings};
 
 const ANIMATIONS: &str = "animations";
+const SPECTRUM: &str = "spectrum";
+const VOLUME_SOUND: &str = "volume_sound";
 const LANGUAGE: &str = "language";
 const CHECK_UPDATES: &str = "check_updates";
 
@@ -38,6 +40,12 @@ impl Contents {
                 ANIMATIONS => {
                     settings.animations = parse_switch(value).unwrap_or(settings.animations);
                 }
+                SPECTRUM => {
+                    settings.spectrum = parse_switch(value).unwrap_or(settings.spectrum);
+                }
+                VOLUME_SOUND => {
+                    settings.volume_sound = parse_switch(value).unwrap_or(settings.volume_sound);
+                }
                 LANGUAGE => {
                     settings.language = Language::from_tag(value).unwrap_or(settings.language);
                 }
@@ -65,6 +73,16 @@ impl Contents {
                 ANIMATIONS,
                 switch(settings.animations),
                 settings.animations != old.animations,
+            ),
+            (
+                SPECTRUM,
+                switch(settings.spectrum),
+                settings.spectrum != old.spectrum,
+            ),
+            (
+                VOLUME_SOUND,
+                switch(settings.volume_sound),
+                settings.volume_sound != old.volume_sound,
             ),
             (LANGUAGE, language.tag(), language != old.language),
             (
@@ -146,13 +164,13 @@ mod tests {
 
     fn all() -> impl Iterator<Item = Settings> {
         Language::all().flat_map(|language| {
-            [(true, true), (true, false), (false, true), (false, false)].map(
-                |(animations, check_updates)| Settings {
-                    animations,
-                    language,
-                    check_updates,
-                },
-            )
+            (0..16).map(move |bits| Settings {
+                animations: bits & 1 != 0,
+                spectrum: bits & 2 != 0,
+                volume_sound: bits & 4 != 0,
+                language,
+                check_updates: bits & 8 != 0,
+            })
         })
     }
 
@@ -167,9 +185,9 @@ mod tests {
     }
 
     #[test]
-    fn a_file_from_before_updates_existed_turns_the_check_on() {
+    fn a_setting_that_the_file_does_not_know_yet_is_on() {
         let settings = read("# EarRust settings\nanimations = off\nlanguage = tr\n");
-        assert!(settings.check_updates);
+        assert!(settings.check_updates && settings.volume_sound && settings.spectrum);
         assert!(!settings.animations);
     }
 
@@ -179,7 +197,8 @@ mod tests {
             let new = contents(nothing).with(Settings::default());
             assert_eq!(
                 String::from_utf8_lossy(new.bytes()),
-                "# EarRust settings\nanimations = on\nlanguage = system\ncheck_updates = on\n"
+                "# EarRust settings\nanimations = on\nspectrum = on\nvolume_sound = on\n\
+                 language = system\ncheck_updates = on\n"
             );
         }
     }
@@ -192,6 +211,7 @@ mod tests {
             "animations = off",
             "animations = off\nanimations = on\nanimations = maybe\n",
             "language = xx\nanimations\n= on\n",
+            "volume_sound = off\nspectrum = maybe\n",
             "\u{feff}check_updates=no\r\nlanguage = tr\r\n",
             "a\0n\0i\0m\0=\0\r\0\n\0",
         ] {
@@ -213,12 +233,15 @@ mod tests {
 
         let changed = contents.with(Settings {
             animations: false,
+            spectrum: false,
+            volume_sound: false,
             language: Language::System,
             check_updates: false,
         });
         let expected =
             b"\xef\xbb\xbf; mine\r\nfuture = 12\r\n\r\n  Animations = x\r\n\tanimations= off  \r\n\
-            # off for now\r\n\xff\xfe raw\r\nlanguage = xx\r\nlast\r\ncheck_updates = off\r\n";
+            # off for now\r\n\xff\xfe raw\r\nlanguage = xx\r\nlast\r\nspectrum = off\r\nvolume_sound = off\r\n\
+            check_updates = off\r\n";
         assert_eq!(
             String::from_utf8_lossy(changed.bytes()),
             String::from_utf8_lossy(expected)

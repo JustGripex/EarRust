@@ -7,14 +7,14 @@ use std::time::Instant;
 
 use gpui::{
     AnimationExt, App, Bounds, DispatchPhase, ElementId, FocusHandle, InteractiveElement,
-    IntoElement, KeyDownEvent, MouseButton, MouseMoveEvent, MouseUpEvent, ParentElement, Pixels,
-    Point, RenderOnce, Role, ScrollEvent, SharedString, SpringPlayback, StatefulInteractiveElement,
-    Styled, Window, canvas, div, fill, point, px, size,
+    IntoElement, KeyDownEvent, KeyUpEvent, MouseButton, MouseMoveEvent, MouseUpEvent,
+    ParentElement, Pixels, Point, RenderOnce, Role, ScrollEvent, SharedString, SpringPlayback,
+    StatefulInteractiveElement, Styled, Window, canvas, div, fill, point, px, size,
 };
 
 use super::OnChange;
 use super::live::{Lit, LiveSpot, Thumb};
-use crate::engine::{Change, Target};
+use crate::engine::{Adjustment, Change, Target};
 use crate::motion;
 use crate::platform;
 use crate::theme::Theme;
@@ -25,6 +25,9 @@ use crate::wheel::{self, ListScroll, WheelSteps};
 const STEP: f32 = 0.02;
 /// Change per Page Up/Down press.
 const LARGE_STEP: f32 = 0.10;
+
+/// Handler for a volume that the user has changed, and not merely touched.
+pub type OnCommit = Rc<dyn Fn(Adjustment, &mut Window, &mut App)>;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum SliderSize {
@@ -59,7 +62,18 @@ struct SliderState {
     bounds: Rc<Cell<Bounds<Pixels>>>,
     hovered: bool,
     drag: Option<Drag>,
+    /// Whether the drag has changed the value so far.
+    changed: bool,
+    key: Option<HeldKey>,
     wheel: WheelSteps,
+}
+
+/// The key that changes the value and is down.
+#[derive(Debug, PartialEq)]
+struct HeldKey {
+    name: String,
+    /// Whether it has changed the value so far.
+    changed: bool,
 }
 
 impl SliderState {
@@ -69,7 +83,44 @@ impl SliderState {
             bounds: Rc::default(),
             hovered: false,
             drag: None,
+            changed: false,
+            key: None,
             wheel: WheelSteps::default(),
+        }
+    }
+
+    fn grab(&mut self, drag: Drag) {
+        self.drag = Some(drag);
+        self.changed = false;
+        self.key = None;
+    }
+
+    /// Lets go of the thumb. Returns whether the value was changed by the drag,
+    /// or `None` if there was none.
+    fn release(&mut self) -> Option<bool> {
+        self.drag.take().map(|_| self.changed)
+    }
+
+    /// A key went down, or repeats itself. If there is another one already, it
+    /// takes over from that, as the repeating does.
+    fn press_key(&mut self, name: &str, repeats: bool, changed: bool) {
+        // The same one cannot go down twice: that it came up went unseen.
+        let before = (self.key.take()).filter(|key| repeats || key.name != name);
+        self.key = Some(HeldKey {
+            name: name.to_owned(),
+            changed: changed || before.is_some_and(|key| key.changed),
+        });
+    }
+
+    /// A key came up. Returns whether that ends a change of the value.
+    fn release_key(&mut self, name: &str) -> bool {
+        (self.key.take_if(|key| key.name == name)).is_some_and(|key| key.changed)
+    }
+
+    /// Without the keyboard nobody tells when the key comes up.
+    fn follow_focus(&mut self, has_keyboard: bool) {
+        if !has_keyboard {
+            self.key = None;
         }
     }
 
@@ -78,6 +129,7 @@ impl SliderState {
         if self.target != *target {
             self.target = target.clone();
             self.drag = None;
+            self.key = None;
             self.wheel = WheelSteps::default();
         }
     }
@@ -140,6 +192,7 @@ pub struct Slider {
     target: Target,
     list: Option<Rc<ListScroll>>,
     on_change: OnChange,
+    on_commit: Option<OnCommit>,
 }
 
 impl Slider {
@@ -163,7 +216,16 @@ impl Slider {
             target,
             list: None,
             on_change,
+            on_commit: None,
         }
+    }
+
+    /// To be told of every change that is complete: when the button is up again,
+    /// and as a step, which others may follow, when a key is or after a notch of
+    /// the wheel.
+    pub fn on_commit(mut self, on_commit: OnCommit) -> Self {
+        self.on_commit = Some(on_commit);
+        self
     }
 
     /// Leaves the wheel to the surrounding list while that is scrolling.
@@ -198,11 +260,14 @@ impl RenderOnce for Slider {
             target,
             list,
             on_change,
+            on_commit,
         } = self;
         let theme = *cx.global::<Theme>();
         let state = window.use_keyed_state(id.clone(), cx, |_, _| SliderState::new(target.clone()));
+        let has_keyboard = focus.is_focused(window) && window.is_window_active();
         let (bounds, hovered, drag) = state.update(cx, |state, _| {
             state.retarget(&target);
+            state.follow_focus(has_keyboard);
             (state.bounds.clone(), state.hovered, state.drag)
         });
         let dragging = drag.is_some();
@@ -221,16 +286,19 @@ impl RenderOnce for Slider {
             move |event: &gpui::MouseDownEvent, window: &mut Window, cx: &mut App| {
                 let (drag, jump) = Drag::begin(bounds.get(), size, value, event.position);
                 state.update(cx, |state, cx| {
-                    state.drag = Some(drag);
+                    state.grab(drag);
                     cx.notify();
                 });
-                if let Some(value) = jump {
-                    on_change(Change::To(value), window, cx);
+                if let Some(value) = jump
+                    && on_change(Change::To(value), window, cx)
+                {
+                    state.update(cx, |state, _| state.changed = true);
                 }
             }
         };
         let wheel = {
-            let (state, on_change) = (state.clone(), on_change.clone());
+            let (state, on_change, on_commit) =
+                (state.clone(), on_change.clone(), on_commit.clone());
             move |event: &ScrollEvent, window: &mut Window, cx: &mut App| {
                 if list
                     .as_ref()
@@ -245,23 +313,43 @@ impl RenderOnce for Slider {
                     // The hand on the thumb decides.
                     state.drag.is_none().then(|| state.wheel.push(notches))?
                 });
-                if let Some(delta) = step {
-                    on_change(Change::By(delta), window, cx);
+                if let Some(delta) = step
+                    && on_change(Change::By(delta), window, cx)
+                    && let Some(on_commit) = &on_commit
+                {
+                    on_commit(Adjustment::Step, window, cx);
                 }
             }
         };
         let key = {
-            let on_change = on_change.clone();
+            let (state, on_change) = (state.clone(), on_change.clone());
             move |event: &KeyDownEvent, window: &mut Window, cx: &mut App| {
                 if event.keystroke.modifiers.modified() {
                     return;
                 }
-                if let Some(change) = change_for_key(&event.keystroke.key) {
+                let name = &event.keystroke.key;
+                if let Some(change) = change_for_key(name) {
                     cx.stop_propagation();
-                    on_change(change, window, cx);
+                    let changed = on_change(change, window, cx);
+                    state.update(cx, |state, _| {
+                        state.press_key(name, event.is_held, changed);
+                    });
                 }
             }
         };
+        // Whatever modifiers there are by now.
+        let key_up = {
+            let (state, on_commit) = (state.clone(), on_commit.clone());
+            move |event: &KeyUpEvent, window: &mut Window, cx: &mut App| {
+                if state.update(cx, |state, _| state.release_key(&event.keystroke.key))
+                    && let Some(on_commit) = &on_commit
+                {
+                    on_commit(Adjustment::Step, window, cx);
+                }
+            }
+        };
+        // A tap can be over before the pointer is tracked, with the next frame.
+        let tap = let_go(state.clone(), on_commit.clone());
         let hover = state.clone();
         let playback = if dragging {
             SpringPlayback::Completed
@@ -287,8 +375,10 @@ impl RenderOnce for Slider {
                 });
             })
             .on_mouse_down(MouseButton::Left, press)
+            .on_mouse_up(MouseButton::Left, move |_, window, cx| tap(window, cx))
             .on_scroll(wheel)
             .on_key_down(key)
+            .on_key_up(key_up)
             .child(div().size_full().with_spring(
                 "value",
                 motion::value(value).playback(playback),
@@ -309,7 +399,16 @@ impl RenderOnce for Slider {
                                         focused,
                                     };
                                     element.child(track(
-                                        look, theme, drag, bounds, live, state, on_change,
+                                        look,
+                                        theme,
+                                        drag,
+                                        bounds,
+                                        live,
+                                        state,
+                                        Callbacks {
+                                            on_change,
+                                            on_commit,
+                                        },
                                     ))
                                 },
                             ))
@@ -330,6 +429,11 @@ struct Look {
     focused: bool,
 }
 
+struct Callbacks {
+    on_change: OnChange,
+    on_commit: Option<OnCommit>,
+}
+
 fn track(
     look: Look,
     theme: Theme,
@@ -337,18 +441,33 @@ fn track(
     bounds: Rc<Cell<Bounds<Pixels>>>,
     live: Option<Rc<LiveSpot>>,
     state: gpui::Entity<SliderState>,
-    on_change: OnChange,
+    callbacks: Callbacks,
 ) -> impl IntoElement {
     canvas(
         move |area, _, _| bounds.set(area),
         move |area, (), window, _| {
             paint(area, &look, &theme, live.as_deref(), window);
             if let Some(drag) = drag {
-                follow_pointer(area, look.size, drag, state, on_change, window);
+                follow_pointer(area, look.size, drag, state, callbacks, window);
             }
         },
     )
     .size_full()
+}
+
+/// Ends the drag, if there is one.
+fn let_go(
+    state: gpui::Entity<SliderState>,
+    on_commit: Option<OnCommit>,
+) -> impl Fn(&mut Window, &mut App) {
+    move |window, cx| {
+        let changed = state.update(cx, |state, cx| state.release().inspect(|_| cx.notify()));
+        if changed == Some(true)
+            && let Some(on_commit) = &on_commit
+        {
+            on_commit(Adjustment::Release, window, cx);
+        }
+    }
 }
 
 /// While dragging, the pointer is tracked wherever it goes.
@@ -357,31 +476,32 @@ fn follow_pointer(
     size: SliderSize,
     drag: Drag,
     state: gpui::Entity<SliderState>,
-    on_change: OnChange,
+    callbacks: Callbacks,
     window: &mut Window,
 ) {
-    let release = state.clone();
-    let stop = |state: &gpui::Entity<SliderState>, cx: &mut App| {
-        state.update(cx, |state, cx| {
-            state.drag = None;
-            cx.notify();
-        });
-    };
+    let Callbacks {
+        on_change,
+        on_commit,
+    } = callbacks;
+    let release = Rc::new(let_go(state.clone(), on_commit));
+    let lost = release.clone();
     window.on_mouse_event(move |event: &MouseMoveEvent, phase, window, cx| {
         if phase != DispatchPhase::Capture {
             return;
         }
         if event.pressed_button == Some(MouseButton::Left) {
             let value = drag.value(area, size, event.position);
-            on_change(Change::To(value), window, cx);
+            if on_change(Change::To(value), window, cx) {
+                state.update(cx, |state, _| state.changed = true);
+            }
         } else {
             // The button was released where we could not see it.
-            stop(&state, cx);
+            lost(window, cx);
         }
     });
-    window.on_mouse_event(move |event: &MouseUpEvent, phase, _, cx| {
+    window.on_mouse_event(move |event: &MouseUpEvent, phase, window, cx| {
         if phase == DispatchPhase::Capture && event.button == MouseButton::Left {
-            stop(&release, cx);
+            release(window, cx);
         }
     });
 }
@@ -540,6 +660,92 @@ mod tests {
         let (drag, jump) = Drag::begin(area(), SliderSize::Row, 0.5, press);
         assert_eq!(jump, Some(0.7));
         assert_eq!(drag.value(area(), SliderSize::Row, press), 0.7);
+    }
+
+    #[test]
+    fn a_release_says_whether_the_drag_has_changed_anything() {
+        let target = Target::Device { device: "a".into() };
+        let mut state = SliderState::new(target);
+        assert_eq!(state.release(), None, "nothing was held");
+        let drag = Drag::begin(area(), SliderSize::Master, 0.5, point(px(117.0), px(10.0))).0;
+        state.grab(drag);
+        assert_eq!(state.release(), Some(false), "a click on the thumb");
+        state.grab(drag);
+        state.changed = true;
+        assert_eq!(state.release(), Some(true));
+        assert_eq!(state.release(), None, "only once");
+        state.grab(drag);
+        assert_eq!(state.release(), Some(false), "each drag starts over");
+    }
+
+    fn slider() -> SliderState {
+        SliderState::new(Target::Device { device: "a".into() })
+    }
+
+    #[test]
+    fn a_held_key_is_reported_once_when_it_comes_up() {
+        // Windows waits before it repeats a key, by half a second or so.
+        let repeats = (0..40).map(|index| 500 + index * 33);
+        let mut state = slider();
+        let mut reported = Vec::new();
+        for ms in 0..2500 {
+            if ms == 0 || repeats.clone().any(|at| at == ms) {
+                // At the end of the track there is nothing left to change.
+                state.press_key("right", ms > 0, ms < 1000);
+            }
+            if ms == 2000 && state.release_key("right") {
+                reported.push(ms);
+            }
+        }
+        assert_eq!(reported, [2000]);
+        assert!(!state.release_key("right"), "only once");
+    }
+
+    #[test]
+    fn a_key_that_changes_nothing_is_silent() {
+        let mut state = slider();
+        for name in ["right", "end", "pageup"] {
+            state.press_key(name, false, false);
+            state.press_key(name, true, false);
+            assert!(!state.release_key(name), "{name}");
+        }
+        assert!(!state.release_key("left"), "it went down somewhere else");
+    }
+
+    #[test]
+    fn of_several_keys_the_last_one_counts() {
+        let mut state = slider();
+        state.press_key("right", false, true);
+        state.press_key("end", false, false);
+        assert!(!state.release_key("right"), "the other one is still down");
+        assert!(state.release_key("end"), "about both");
+        assert_eq!(state.key, None);
+    }
+
+    #[test]
+    fn a_key_whose_end_goes_unseen_leaves_nothing_behind() {
+        let mut state = slider();
+        state.press_key("right", false, true);
+        state.follow_focus(true);
+        assert!(state.key.is_some(), "it is still there");
+        // The focus moves on, and the key comes up elsewhere.
+        state.follow_focus(false);
+        assert_eq!(state.key, None);
+        state.follow_focus(true);
+        assert!(!state.release_key("right"));
+
+        // Nor does another device or the mouse take it over.
+        state.press_key("right", false, true);
+        state.retarget(&Target::Device { device: "b".into() });
+        assert!(!state.release_key("right"));
+        state.press_key("right", false, true);
+        state.grab(Drag::begin(area(), SliderSize::Master, 0.5, point(px(117.0), px(10.0))).0);
+        assert!(!state.release_key("right"));
+
+        // Pressed again, it starts over.
+        state.press_key("right", false, true);
+        state.press_key("right", false, false);
+        assert!(!state.release_key("right"));
     }
 
     #[test]

@@ -4,6 +4,7 @@
 use std::collections::HashMap;
 use std::time::Duration;
 
+use earrust_core::volume::to_percent;
 use earrust_core::{DeviceInfo, DevicePeak, Flow, SessionState, Snapshot};
 use gpui::{Context, Task};
 
@@ -246,11 +247,28 @@ impl Mixer {
         self.rejected_route.take()
     }
 
-    pub fn change_volume(&mut self, target: &Target, change: Change, cx: &mut Context<Self>) {
-        if self.apply_change(target, change) {
-            self.schedule_reconcile(cx);
-            cx.notify();
-        }
+    /// Returns whether the volume is another one now, in whole percents as they
+    /// are shown.
+    pub fn change_volume(
+        &mut self,
+        target: &Target,
+        change: Change,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        self.shows_another(target, |mixer| {
+            if mixer.apply_change(target, change) {
+                mixer.schedule_reconcile(cx);
+                cx.notify();
+            }
+        })
+    }
+
+    /// Whether `act` makes a difference to the volume that is shown.
+    fn shows_another(&mut self, target: &Target, act: impl FnOnce(&mut Self)) -> bool {
+        let shown = |mixer: &Self| mixer.lookup(target).map(|(volume, _)| to_percent(volume));
+        let before = shown(self);
+        act(self);
+        shown(self) != before
     }
 
     pub fn toggle_mute(&mut self, target: &Target, cx: &mut Context<Self>) {
@@ -597,6 +615,43 @@ mod tests {
         assert!(!mixer.apply_change(&target, Change::By(f32::NAN)));
         assert!(!mixer.apply_change(&target, Change::To(f32::INFINITY)));
         assert_eq!(mixer.lookup(&target), Some((0.68, false)));
+    }
+
+    /// Only what comes back as `true` is heard.
+    #[test]
+    fn a_change_that_shows_nothing_new_is_told_apart() {
+        let adjust = |from: f32, change| {
+            let (mut mixer, _commands) = mixer(outputs(vec![device("d", from, true)]));
+            let target = device_target("d");
+            mixer.shows_another(&target, |mixer| {
+                mixer.apply_change(&target, change);
+            })
+        };
+        for (from, change) in [
+            (1.0, Change::By(0.02)),
+            (0.0, Change::By(-0.02)),
+            (1.0, Change::To(1.0)),
+            (0.5, Change::To(0.5)),
+            // What Windows makes of a round number, and back to that.
+            (0.999_999, Change::By(0.02)),
+            (0.503, Change::To(0.5)),
+            (0.5, Change::By(f32::NAN)),
+        ] {
+            assert!(!adjust(from, change), "{from}: {change:?}");
+        }
+        for (from, change) in [
+            (0.99, Change::By(0.02)),
+            (0.01, Change::By(-0.02)),
+            (0.5, Change::By(0.01)),
+            (0.5, Change::To(0.6)),
+        ] {
+            assert!(adjust(from, change), "{from}: {change:?}");
+        }
+        let (mut mixer, _commands) = mixer(outputs(Vec::new()));
+        let missing = device_target("d");
+        assert!(!mixer.shows_another(&missing, |mixer| {
+            mixer.apply_change(&missing, Change::To(0.3));
+        }));
     }
 
     #[test]

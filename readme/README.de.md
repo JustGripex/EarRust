@@ -116,8 +116,9 @@ verwenden; beide können nebeneinander laufen.
 ## 🔧 Einstellungen
 
 Die Einstellungen stehen als Zeilen der Form `key = value` in `%APPDATA%\EarRust\settings.ini`: `animations`,
-`language` und `check_updates`. Die Datei wird nur geschrieben, wenn eine Einstellung geändert wird; nicht
-erkannte Zeilen bleiben unverändert erhalten. „Mit Windows starten“ befindet sich auf der Einstellungsseite.
+`spectrum`, `volume_sound`, `language` und `check_updates`. Die Datei wird nur geschrieben, wenn eine
+Einstellung geändert wird; nicht erkannte Zeilen bleiben unverändert erhalten. „Mit Windows starten“ befindet
+sich auf der Einstellungsseite.
 
 ## 🔄 Updates
 

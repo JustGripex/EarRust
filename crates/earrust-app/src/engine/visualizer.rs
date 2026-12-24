@@ -1,6 +1,6 @@
 //! Feeds the bars. Captures the spectrum of the output device in use for as
-//! long as this exists, i.e. while the flyout is open, and makes do with the
-//! peak values whenever there is no spectrum.
+//! long as it is to listen, i.e. while the bars are in sight and the user wants
+//! a spectrum, and makes do with the peak values whenever there is none.
 
 use std::f32::consts::TAU;
 use std::sync::Arc;
@@ -49,6 +49,9 @@ enum State {
 
 pub struct Visualizer {
     start: Starter,
+    /// Whether to capture anything at all.
+    listens: bool,
+    /// What is captured, or will be.
     device: Option<String>,
     state: State,
     retry_delay: Duration,
@@ -80,6 +83,7 @@ impl Visualizer {
     fn with_starter(start: Starter) -> Self {
         Self {
             start,
+            listens: true,
             device: None,
             state: State::Idle {
                 retry_at: Instant::now(),
@@ -112,9 +116,19 @@ impl Visualizer {
         }
     }
 
-    /// Listens to `device` from now on. Returns at once; there is something to
-    /// hear a little later.
+    /// Whether to capture the device that it follows. If not, what is running
+    /// stops at once. Otherwise it starts with the next step.
+    pub fn listen(&mut self, listens: bool, now: Instant) {
+        self.listens = listens;
+        if !listens {
+            self.follow(None, now);
+        }
+    }
+
+    /// Listens to `device` from now on, if it is to listen. Returns at once;
+    /// there is something to hear a little later.
     pub fn follow(&mut self, device: Option<&str>, now: Instant) {
+        let device = device.filter(|_| self.listens);
         if self.device.as_deref() != device {
             self.device = device.map(str::to_owned);
             self.retry_delay = FIRST_RETRY_DELAY;
@@ -377,6 +391,80 @@ mod tests {
         wait_for_running(&studio, 1);
         drop(visualizer);
         wait_for_running(&studio, 0);
+    }
+
+    #[test]
+    fn nothing_is_captured_unless_it_is_to_listen() {
+        let studio = Arc::new(Studio::default());
+        let mut visualizer = visualizer(&studio);
+        let now = Instant::now();
+        visualizer.listen(false, now);
+        visualizer.follow(Some("a"), now);
+        for frame in 0..600 {
+            // Long enough for a retry, and with a change of the device.
+            let device = if frame < 300 { "a" } else { "b" };
+            visualizer.step(Some(device), (0.8, 0.0), STEP, now + STEP * frame);
+        }
+        let heights = *visualizer.bars().heights();
+        assert!(heights[15] > 0.5 && heights[16] == 0.0, "the peaks");
+        assert!(studio.started.lock().unwrap().is_empty());
+
+        // From now on it does, and with the device of that moment.
+        visualizer.listen(true, now);
+        step_until(&mut visualizer, Some("b"), now, is_live);
+        assert_eq!(*studio.started.lock().unwrap(), ["b"]);
+        // That is over at once, without another step.
+        visualizer.listen(false, now);
+        wait_for_running(&studio, 0);
+    }
+
+    /// The user turns to the settings and back, or switches the spectrum off
+    /// and on again.
+    #[test]
+    fn a_break_ends_the_capture_and_starts_it_once_afterwards() {
+        let studio = Arc::new(Studio::default());
+        let mut visualizer = visualizer(&studio);
+        let now = Instant::now();
+        step_until(&mut visualizer, Some("a"), now, is_live);
+        for round in 2..5 {
+            visualizer.listen(false, now);
+            wait_for_running(&studio, 0);
+            for _ in 0..50 {
+                // Asked for again with every frame of the way back.
+                visualizer.listen(true, now);
+                visualizer.step(Some("a"), (0.0, 0.0), STEP, now);
+            }
+            step_until(&mut visualizer, Some("a"), now, is_live);
+            assert_eq!(studio.started.lock().unwrap().len(), round);
+            assert_eq!(studio.running.load(Ordering::SeqCst), 1);
+        }
+    }
+
+    /// The break begins before the capture has.
+    #[test]
+    fn a_capture_that_comes_too_late_is_stopped() {
+        let studio = Arc::new(Studio::default());
+        let (open, opened) = sync_channel::<()>(0);
+        let opened = Mutex::new(opened);
+        let inner = visualizer(&studio).start.clone();
+        let mut visualizer = Visualizer::with_starter(Arc::new(move |device| {
+            let _ = opened.lock().unwrap().recv();
+            inner(device)
+        }));
+        let now = Instant::now();
+        visualizer.follow(Some("a"), now);
+        visualizer.listen(false, now);
+        open.send(()).expect("being opened");
+        for _ in 0..500 {
+            if !studio.started.lock().unwrap().is_empty() {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(2));
+        }
+        assert_eq!(studio.started.lock().unwrap().len(), 1);
+        wait_for_running(&studio, 0);
+        visualizer.step(Some("a"), (0.0, 0.0), STEP, now);
+        assert!(!is_live(&visualizer));
     }
 
     #[test]

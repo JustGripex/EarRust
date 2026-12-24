@@ -13,9 +13,11 @@ pub mod window_fx;
 use earrust_update::REPOSITORY;
 use gpui::App;
 use windows::Win32::Foundation::RECT;
+use windows::Win32::Media::Audio::{PlaySoundW, SND_ALIAS, SND_ASYNC, SND_NODEFAULT, SND_SYSTEM};
 use windows::Win32::UI::WindowsAndMessaging::{
     SPI_GETWHEELSCROLLLINES, SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS, SystemParametersInfoW,
 };
+use windows::core::w;
 
 use crate::flyout::Rect;
 
@@ -63,6 +65,20 @@ pub fn wheel_lines() -> u32 {
         )
     };
     if read.is_ok() { lines } else { 0 }
+}
+
+/// Plays the "Default Beep" of the Windows sound scheme, so that the user can
+/// hear how loud the output is now. The volume slider of Windows does the same.
+/// Without such a sound in the scheme it is silent.
+///
+/// It belongs to the system sounds, which have a volume of their own in the list
+/// of apps. A session of our own would never show up there.
+pub fn play_volume_feedback() {
+    let flags = SND_ALIAS | SND_ASYNC | SND_NODEFAULT | SND_SYSTEM;
+    // SAFETY: the name is a string constant with a null at its end. It says
+    // which sound of the scheme to play, so there is no module, and no memory
+    // of ours that would have to outlive the call.
+    let _ = unsafe { PlaySoundW(w!("SystemDefault"), None, flags) };
 }
 
 #[cfg(test)]

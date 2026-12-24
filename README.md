@@ -118,8 +118,9 @@ Bu seçeneklerle başlayan kopya, asıl çalışan EarRust'tan ayrı sayılır; 
 ## 🔧 Ayarlar
 
 Ayarlar `%APPDATA%\EarRust\settings.ini` dosyasında `anahtar = değer` satırları olarak durur:
-`animations`, `language` ve `check_updates`. Dosya yalnızca bir ayar değiştirildiğinde yazılır;
-tanınmayan satırlar olduğu gibi korunur. "Windows ile başlat" seçeneği ayarlar sayfasındadır.
+`animations`, `spectrum`, `volume_sound`, `language` ve `check_updates`. Dosya yalnızca bir ayar
+değiştirildiğinde yazılır; tanınmayan satırlar olduğu gibi korunur. "Windows ile başlat" seçeneği
+ayarlar sayfasındadır.
 
 ## 🔄 Güncelleme
 
