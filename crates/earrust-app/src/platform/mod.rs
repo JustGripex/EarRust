@@ -4,7 +4,9 @@ pub mod dll_search;
 pub mod instance;
 pub mod locale;
 pub mod menu;
+pub mod registry;
 pub mod run_key;
+pub mod shortcut;
 pub mod taskbar;
 pub mod window_fx;
 

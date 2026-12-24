@@ -1,5 +1,7 @@
 //! Start with Windows through the current user's `Run` registry key.
 
+use std::io;
+
 use anyhow::Result;
 use windows::Win32::Foundation::ERROR_FILE_NOT_FOUND;
 use windows::Win32::System::Registry::{
@@ -8,8 +10,10 @@ use windows::Win32::System::Registry::{
 };
 use windows::core::{PCWSTR, w};
 
+use super::registry::Registry;
 use super::wide;
 use crate::autostart::Autostart;
+use crate::setup::StartupEntry;
 
 const RUN: PCWSTR = w!("Software\\Microsoft\\Windows\\CurrentVersion\\Run");
 /// Where Task Manager and the Settings app note that an entry is switched off.
@@ -104,6 +108,27 @@ impl Autostart for RunKey {
         }
         // The user just asked for it here, which overrules an older "off".
         self.delete(APPROVED)
+    }
+}
+
+/// The entry as it is, whichever program it starts. A setup uses this instead of
+/// [`RunKey`], which knows only the program that is running.
+pub fn entry(registry: &Registry) -> io::Result<StartupEntry> {
+    Ok(StartupEntry {
+        command: registry.text(RUN, VALUE)?,
+        approval: registry.bytes(APPROVED, VALUE)?,
+    })
+}
+
+/// Makes the entry exactly this.
+pub fn set_entry(registry: &Registry, entry: &StartupEntry) -> io::Result<()> {
+    match &entry.command {
+        Some(command) => registry.set_text(RUN, VALUE, command)?,
+        None => registry.delete_value(RUN, VALUE)?,
+    }
+    match &entry.approval {
+        Some(approval) => registry.set_bytes(APPROVED, VALUE, approval),
+        None => registry.delete_value(APPROVED, VALUE),
     }
 }
 

@@ -13,7 +13,7 @@
 //! What the installed program consists of, and what must not change about it,
 //! is in [`layout`].
 
-// The command line, the windows and the real `System` follow.
+// The command line and the windows follow.
 #![allow(dead_code, unused_imports)]
 
 mod fake;
@@ -24,10 +24,12 @@ mod progress;
 mod startup;
 mod system;
 mod uninstall;
+mod windows;
 
 use std::io;
 use std::path::Path;
 
+pub use self::windows::Windows;
 pub use earrust_update::Cancel;
 pub use fake::{Call, Fake, Machine, Trouble, When};
 pub use install::{

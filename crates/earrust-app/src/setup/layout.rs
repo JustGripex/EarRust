@@ -24,6 +24,9 @@ const SETTINGS_FILES: [&str; 4] = [
 /// The command line switch that Windows starts the installed program with.
 const UNINSTALL: &str = "--uninstall";
 const QUIET: &str = "--quiet";
+/// Followed by a folder: everything is done in there instead, see
+/// [`Windows::sandbox`](super::Windows::sandbox).
+const SANDBOX: &str = "--sandbox";
 
 /// The folders of the current user, as Windows names them.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -103,6 +106,14 @@ pub enum Value {
 impl Registration {
     /// Everything that is in the registry key.
     pub fn values(&self) -> Vec<(&'static str, Value)> {
+        self.values_in(None)
+    }
+
+    /// The same for a copy that was installed in a sandbox, which its
+    /// uninstallation has to find again.
+    pub fn values_in(&self, sandbox: Option<&Path>) -> Vec<(&'static str, Value)> {
+        let sandbox = sandbox.map(|folder| format!(" {SANDBOX} {}", quoted(folder)));
+        let sandbox = sandbox.unwrap_or_default();
         let text = |text: &str| Value::Text(text.to_owned());
         let exe = self.location.join(ASSET_NAME);
         let exe = exe.display();
@@ -119,11 +130,11 @@ impl Registration {
             ),
             (
                 "UninstallString",
-                Value::Text(format!("\"{exe}\" {UNINSTALL}")),
+                Value::Text(format!("\"{exe}\" {UNINSTALL}{sandbox}")),
             ),
             (
                 "QuietUninstallString",
-                Value::Text(format!("\"{exe}\" {UNINSTALL} {QUIET}")),
+                Value::Text(format!("\"{exe}\" {UNINSTALL} {QUIET}{sandbox}")),
             ),
             ("InstallDate", text(&self.date)),
             ("URLInfoAbout", text(&project)),
@@ -142,6 +153,14 @@ pub fn installed_exe(registration: &Registration) -> Option<PathBuf> {
     // A relative path would depend on where this process happens to be.
     let location = &registration.location;
     location.is_absolute().then(|| location.join(ASSET_NAME))
+}
+
+/// A path as an argument on a command line. No path has quotes in it, but one
+/// that ends in a backslash would hide the quote after it.
+pub fn quoted(path: &Path) -> String {
+    let text = path.display().to_string();
+    let backslashes = text.len() - text.trim_end_matches('\\').len();
+    format!("\"{text}{}\"", "\\".repeat(backslashes))
 }
 
 /// Rounded up, as Windows shows it.
@@ -205,6 +224,32 @@ mod tests {
                 r"NoRepair:1",
             ]
         );
+    }
+
+    #[test]
+    fn a_sandbox_is_found_again() {
+        let registration = Registration {
+            location: r"C:\Try it\Programs\EarRust".into(),
+            ..Registration::default()
+        };
+        let sandbox = Path::new(r"C:\Try it");
+        let changed: Vec<_> = registration
+            .values_in(Some(sandbox))
+            .into_iter()
+            .filter(|value| !registration.values().contains(value))
+            .collect();
+        let command = |rest: &str| {
+            let exe = r#""C:\Try it\Programs\EarRust\earrust.exe""#;
+            Value::Text(format!(r#"{exe} {rest} --sandbox "C:\Try it""#))
+        };
+        assert_eq!(
+            changed,
+            [
+                ("UninstallString", command("--uninstall")),
+                ("QuietUninstallString", command("--uninstall --quiet")),
+            ]
+        );
+        assert_eq!(quoted(Path::new("C:\\")), r#""C:\\""#);
     }
 
     #[test]
