@@ -10,16 +10,16 @@ use super::bridge::Source;
 use crate::platform;
 use crate::preferences::Preferences;
 
-/// Steps of a wheel or a key follow each other faster than this, unless they
-/// are meant one by one.
+/// Steps of a wheel follow each other faster than this, unless they are meant
+/// one by one.
 const PAUSE: Duration = Duration::from_millis(200);
 
 /// How the user has changed a volume.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Adjustment {
-    /// By a notch of the wheel or a key. More may follow.
+    /// By a notch of the wheel. More may follow, and nothing tells the last.
     Step,
-    /// By dragging or clicking, and the button is up again.
+    /// With a button of the mouse or a key that is up again now.
     Release,
 }
 
@@ -193,9 +193,8 @@ mod tests {
     #[test]
     fn steps_are_heard_once_and_after_the_last() {
         assert_eq!(played(&[(10, Step)]), [210]);
-        // A key that is held down.
-        let held: Vec<_> = (0..60).map(|index| (500 + index * 33, Step)).collect();
-        assert_eq!(played(&held), [500 + 59 * 33 + 200]);
+        let long: Vec<_> = (0..60).map(|index| (500 + index * 33, Step)).collect();
+        assert_eq!(played(&long), [500 + 59 * 33 + 200]);
         // With a break in between.
         assert_eq!(played(&[(0, Step), (150, Step), (900, Step)]), [350, 1100]);
     }
