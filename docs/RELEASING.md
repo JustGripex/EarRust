@@ -4,6 +4,10 @@ Pushing a `v*` tag builds `earrust.exe` and publishes it as a release of
 [JustGripex/EarRust](https://github.com/JustGripex/EarRust). Running copies find it there and
 update themselves. The work is done by [`release.yml`](../.github/workflows/release.yml).
 
+A release has four files: `earrust.exe`, which is the portable program and the update for every
+copy, `EarRustSetup.exe`, which is the same file under the name that makes it a setup, and a
+`.sha256` file for each of them.
+
 ## Once
 
 - Recommended before the first release: **Settings > Releases > Enable release immutability**.
@@ -34,7 +38,8 @@ EarRust is licensed under AGPL-3.0-or-later. Each release links the source code 
 `LICENSE` file in it, which is how those who receive the exe get its source.
 
 The tag must be `v` followed by exactly the version in `Cargo.toml`, otherwise the run stops before
-building. A version such as `0.3.0-beta.1` becomes a pre-release, which the app does not offer.
+building. A version such as `0.3.0-beta.1` becomes a pre-release, which the app does not offer; see
+[Trying a release first](#trying-a-release-first).
 
 After the build the run also stops if
 
@@ -46,6 +51,10 @@ After the build the run also stops if
 - `earrust.exe` could load DLLs from the folder it was downloaded to: it lacks the load flag `0800`,
   or one of the DLLs listed as `DELAYED` in [`build.rs`](../crates/earrust-app/build.rs) is not
   delay-loaded. The step in the workflow repeats that list.
+
+`EarRustSetup.exe` is copied from `earrust.exe` after these checks, so they hold for it too. Before
+anything is public the run stops if the two differ in a single byte, or if the draft on GitHub does
+not have exactly the four files, with the sizes and digests of ours.
 
 The run marks the release as the latest only if it is stable and no published stable release has a
 higher version. Installed copies only see the latest release. So a `0.1.5` published after `0.2.0`
@@ -62,6 +71,68 @@ download, the release itself is fine: see
 [When no copy updates any more](#when-no-copy-updates-any-more). Otherwise withdraw it as described
 below.
 
+### After the release
+
+After publishing, the run only looks at what the updater needs. Nothing starts the setup, so look at
+that yourself, best in a virtual machine or in a Windows account that has no EarRust:
+
+1. Both programs are there and are the same file. The three hashes have to be equal:
+
+   ```powershell
+   $release = 'https://github.com/JustGripex/EarRust/releases/latest/download'
+   foreach ($file in 'earrust.exe', 'EarRustSetup.exe', 'EarRustSetup.exe.sha256') {
+     curl.exe -sSfLO "$release/$file"
+   }
+   (Get-FileHash earrust.exe, EarRustSetup.exe -Algorithm SHA256).Hash
+   Get-Content EarRustSetup.exe.sha256
+   ```
+
+2. Download `EarRustSetup.exe` with a browser and double-click it. SmartScreen may warn, but Windows
+   does not ask for an administrator. The setup window opens, not the tray icon.
+3. Install. EarRust is in the Start menu and starts from there, and
+   **Settings > Apps > Installed apps** shows it with the new version.
+4. Run the setup once more while EarRust is running. It offers to reinstall, closes EarRust and
+   starts it again when it is done.
+5. Change a setting, then uninstall EarRust from *Installed apps* and keep the settings. The program,
+   its folder, the shortcut and the entry are gone, and `%APPDATA%\EarRust\settings.ini` is still
+   there.
+6. Install the release before this one, if it has a setup, and let it update itself. After the
+   restart *Installed apps* shows the new version.
+
+## Trying a release first
+
+The setup itself needs no release. Build the program, give the copy its name and let it write below
+a folder of its own instead of the real places:
+
+```powershell
+cargo build --release -p earrust-app
+Copy-Item target\release\earrust.exe EarRustSetup.exe
+.\EarRustSetup.exe --sandbox C:\Temp\earrust-sandbox
+.\EarRustSetup.exe --uninstall --sandbox C:\Temp\earrust-sandbox
+```
+
+That folder then has a registry file and a lock of its own. Only programs that run from inside it
+are closed, and what the setup starts is a demo, so this is safe next to a real EarRust.
+
+The workflow can only be tried by running it, for example after changing it. A pre-release does that
+without reaching anybody's copy:
+
+1. On a branch, set the version to one that has not been used, such as `0.3.0-beta.1`, run
+   `cargo check --workspace` and commit both files.
+2. Tag that commit `v0.3.0-beta.1` and push the tag. The run takes the workflow from the tagged commit,
+   so the change need not be on `main`.
+3. The run goes through every step, marks the release as a pre-release and not as the latest, and
+   checks that installed copies are not offered it.
+4. Go through [After the release](#after-the-release) with the files from the page of the pre-release:
+   links with `latest` still lead to the last stable one.
+
+It is public all the same: everybody sees it on the releases page, and whoever watches the
+repository gets a message. With immutable releases its number is used up, so take `-beta.2` for the
+next try. A copy that was installed from it updates itself to `0.3.0` when that is out. A setup of a
+lower version refuses to replace it; uninstall it first.
+
+What a pre-release does not try is being marked as the latest and being offered as an update.
+
 ## How the updater finds and verifies a release
 
 1. It asks `https://api.github.com/repos/JustGripex/EarRust/releases/latest`, without an account and
@@ -69,7 +140,8 @@ below.
    there is no release yet and counts as up to date.
 2. `tag_name` must be a higher version than the running one.
 3. The asset named `earrust.exe` is downloaded over HTTPS, following redirects to GitHub's own
-   download hosts only.
+   download hosts only. The name is compared exactly, capitals included, and every other asset is
+   ignored, wherever it is in the list. So `EarRustSetup.exe` changes nothing for any copy.
 4. The file may have at most 64 MiB. Its size and SHA-256 must equal the `size` and `digest` that
    the API reports. GitHub computes the digest when the file is uploaded. `earrust.exe.sha256` is
    for people who download by hand; the updater ignores it.
@@ -110,6 +182,74 @@ Until the old process has ended there are two tray icons, for a second or two. A
 started without `--after-update` also removes old files only once it is up: until then they may be
 all there is.
 
+## Installed copies
+
+`EarRustSetup.exe` is the program itself; its name makes it a setup. These start one:
+
+- **A file whose name starts with `EarRustSetup`**, in capitals or small letters, so also a second
+  download named `EarRustSetup (1).exe`. It opens the setup window.
+- **`--install`** opens the same window under any name, **`--uninstall`** the one for uninstalling.
+- **`--quiet`** with one of them does it without a window. With the name of a setup `--quiet` alone
+  installs.
+
+Of the other flags, only those for the look go with a setup: `--theme`, `--accent`,
+`--high-contrast`, `--no-transparency`, `--reduce-motion`, `--text-scale` and `--lang`. Every other
+combination, such as `--quiet` alone under an ordinary name or `--install` with `--demo`, is an
+error with exit code 1. It never starts the app instead.
+
+### What a setup does
+
+It works for the current user, needs no administrator rights and writes
+
+- the program, to `%LOCALAPPDATA%\Programs\EarRust\earrust.exe`,
+- the shortcut `EarRust.lnk` in the Start menu,
+- the entry for *Installed apps*, under
+  `HKCU\Software\Microsoft\Windows\CurrentVersion\Uninstall\EarRust`,
+- the start-up entry, the same that the settings page of the app writes. The window has a switch for
+  it, but only when EarRust is not installed yet and no copy starts with Windows; a quiet setup turns
+  it on in that case. An entry that starts a portable copy leads to the installed one afterwards. One
+  that the user has switched off in Task Manager stays off unless they use the switch. A setup never
+  removes an entry and never touches one of another program.
+
+An older version is updated. The same version is installed again, which repairs it: a damaged
+`earrust.exe` is replaced and a missing one put back. A newer version is refused; it has to be
+uninstalled first.
+
+A running EarRust is closed for this, a portable one too. After an update or a reinstallation the
+installed one is started again by itself; after a first installation the window offers to open it. A
+quiet setup starts it if EarRust was running before, and nothing otherwise. If something fails,
+everything is put back as it was.
+
+A setup refuses to work, with a message of its own and exit code 1,
+
+- as another user than the one who is signed in, which happens when an administrator enters their
+  password for it, and as an account of Windows itself such as SYSTEM, which tools that distribute
+  programs use. EarRust would be installed for an account that nobody uses it with.
+- if the folder `EarRust` is a link to another place.
+
+An installed copy updates itself exactly like a portable one, from the asset `earrust.exe`; no setup
+runs. The new version brings the entry in *Installed apps* up to date when it starts, so until then
+that list shows the old one.
+
+### What uninstalling removes
+
+It removes the program, the files of the updater next to it, the shortcut, the entry in *Installed
+apps* and the start-up entry. The start-up entry stays if it leads to another copy. This also works
+when the entry in *Installed apps* is lost, as long as the program in the usual folder is not
+damaged; if it is, run a setup first. It leaves
+
+- **the settings** in `%APPDATA%\EarRust`, unless the user turns on *Also delete my settings*. A
+  portable copy uses the same ones. A quiet uninstall always keeps them.
+- **files that are not ours** in the program folder, and with them the folder. That still counts as
+  done. The folder is only removed when it is empty.
+- **one file `EarRust-uninstall-<number>.exe`** in the folder for temporary files, if the installed
+  copy uninstalls itself, which it does from *Installed apps*. A running program cannot delete itself,
+  so it moves itself there, or next to the program folder if the temporary files are on another drive.
+  The next setup removes it, if Windows has not cleaned it up before. Uninstalling with another copy,
+  such as `EarRustSetup.exe --uninstall`, leaves none.
+
+A portable copy is none of this: it is one file, and *Installed apps* does not know it.
+
 ## What must never change
 
 Installed copies contain the rules in this guide and cannot be told about new ones. Break one of
@@ -117,6 +257,7 @@ these, and they stay on their version for ever or lose what the user has set. Lo
 to change:
 
 - [the release, the workflow or the repository](#the-release)
+- [setup, uninstall or what they write](#setup-and-uninstall)
 - [requests to GitHub](#requests-to-github)
 - [command line, manifest or how the program starts](#how-a-new-version-is-started)
 - [start-up, quitting or exit codes](#what-a-new-version-has-to-do)
@@ -128,6 +269,9 @@ to change:
 ### The release
 
 - **The asset name** `earrust.exe`, one self-contained file.
+- **The names of the setup**, `EarRustSetup.exe` and `EarRustSetup.exe.sha256`. No copy looks for them,
+  but the readme files and other people's links do. The setup stays byte for byte the same file as
+  `earrust.exe`.
 - **The size limit**: `earrust.exe` never has more than 64 MiB. A higher limit in a new version does
   not help the copies that are already installed.
 - **The tag format** `v1.2.3`.
@@ -139,6 +283,39 @@ to change:
   follows, but only until a repository exists under the old name again. Never reuse the old name.
   Never rename the account: that frees its old name, and whoever registers it could ship updates to
   every old copy.
+
+### Setup and uninstall
+
+What a setup writes stays on the computer and is used by every later version: to update, to repair
+and to uninstall. Under other names a later version would not find it.
+
+- **The name rule**: a file whose name starts with `EarRustSetup`, in any case, is a setup. No other
+  download may start like that.
+- **The flags** `--install`, `--uninstall`, `--quiet` and, for development, `--sandbox <folder>`.
+- **The uninstall commands** `"<exe>" --uninstall` and `"<exe>" --uninstall --quiet`. They are in the
+  registry of every user with an installed copy, and Windows runs them with whatever version is there
+  by then. So never publish a version that registers an uninstall command without accepting
+  `--uninstall`, and never one that no longer accepts it.
+- **`--uninstall --quiet` never deletes the settings.** Whoever runs it has not been asked.
+- **The exit codes** of a setup or an uninstall, for scripts: 0 done, also when there was nothing to
+  uninstall; 1 failed, or the flags do not go together; 1223 the user closed the window without doing
+  it; 1618 another setup or an update is running; 1638 a newer version is installed, only from a
+  setup.
+- **The program folder**: `EarRust` in the user's program folder, usually `%LOCALAPPDATA%\Programs`,
+  and in it `earrust.exe`. Uninstall recognises its installation by the name of the folder and leaves
+  any other one as it is.
+- **The registry key** `HKCU\Software\Microsoft\Windows\CurrentVersion\Uninstall\EarRust` with the
+  values `DisplayName`, `DisplayVersion`, `Publisher`, `DisplayIcon`, `InstallLocation`,
+  `UninstallString`, `QuietUninstallString`, `InstallDate`, `URLInfoAbout`, `HelpLink`, `URLUpdateInfo`,
+  `EstimatedSize`, `NoModify` and `NoRepair`.
+- **The shortcut** `EarRust.lnk` in the folder `Programs` of the user's Start menu.
+- **The file that is left**: `EarRust-uninstall-<pid>.exe`, in the folder for temporary files or next
+  to the program folder. The next setup finds it by this name.
+- **The mutex** `Local\EarRust.Setup`: a setup or an uninstall is running in this Windows session.
+
+Setup and uninstall also rely on [the files next to the program](#files-next-to-the-program), on
+[the settings files and the start-up entry](#settings) and on
+[the tray window](#other-copies-that-are-running).
 
 ### Requests to GitHub
 
@@ -177,6 +354,9 @@ By an old version, with `CreateProcess`:
   version does not know or cannot use is reported on stderr and ignored. A development run stays
   one: `--demo`, `--demo-empty`, `--read-only` and `--config` still count when another flag is
   ignored.
+- **Be the app after `--after-update`**, never a setup, whatever the file is called and whatever other
+  flags there are. A portable copy that somebody has renamed to `EarRustSetup…` survives its own
+  update this way, although its next ordinary start is a setup.
 - **Share the mutex** `Local\EarRust.SingleInstance`: open it while the old version still holds it,
   and keep it. With `--after-update` an existing mutex does not mean that another copy is running.
 - **Report in**, within 60 seconds and only when it is up: set the event
@@ -190,14 +370,22 @@ By an old version, with `CreateProcess`:
 ### Files next to the program
 
 - **The names**: `earrust.exe.update-part` (a download), `.update-new` (verified), `.update-old` and
-  `.update-old2` to `.update-old9` (previous versions), `.update-lock`. A new version removes what
-  the old one left, and under other names it would stay there for ever. The clean-up touches nothing
-  else; a file such as `earrust.exe.old` belongs to the user.
+  `.update-old2` to `.update-old9` (versions that are out of use), `.update-lock`. A new version
+  removes what the old one left, and under other names it would stay there for ever. The clean-up
+  touches nothing else; a file such as `earrust.exe.old` belongs to the user.
+- **A backup name does not mean an older version.** Usually it is the previous one. But a new version
+  that did not start is taken back to `.update-new`, and if it still runs from there when the next
+  update or setup begins, that one moves it to the first free backup name.
 - **Hands off until the old process has ended.** Until then it may have to put its file back.
 - **The lock** is not the file `.update-lock` but having it open without sharing it. Whoever changes
   one of the other files has to hold it. Windows releases it when the process ends, and a file that
   was left behind means nothing. The old version holds it from the download until the new one has
   reported in.
+- **Setup and uninstall** use the same lock and the same file names: a setup holds `.update-lock`
+  from staging its copy (`.update-part`, then `.update-new`) until it is final, and keeps a replaced
+  program as `.update-old` until then. An uninstall holds the lock while it moves `earrust.exe` out of
+  the folder and deletes the files with these names, so renaming any of them would break setup and
+  uninstall as well as updates.
 
 ### Settings
 
@@ -214,11 +402,17 @@ start. So a new version may add to them, but what is there keeps its meaning.
 - **`%APPDATA%\EarRust\settings.ini.last-check`**: when a server was last asked for updates, in
   whole seconds since 1970, and nothing else. An old version ignores anything it cannot read as
   that.
+- **Deleting them**: when asked to, uninstall deletes these two files and what a write that was
+  interrupted leaves, `settings.ini.tmp` and `settings.ini.last-check.tmp`. A version that keeps
+  something in another file has to teach uninstall about it.
 - **Starting with Windows**: the value `EarRust` under
   `HKCU\Software\Microsoft\Windows\CurrentVersion\Run`, whose data is the path of the program in
   quotes and nothing else. A version that gave the value another name would leave two entries, and
   one that added an argument would look switched off to an older version. An entry written by an old
-  version starts every later one, so starting without arguments has to stay valid.
+  version starts every later one, so starting without arguments has to stay valid. Setup and uninstall
+  use the same value, and also the one that Windows keeps under the same name in
+  `…\CurrentVersion\Explorer\StartupApproved\Run` when the user switches the entry off. They take an
+  entry for ours only in this form and if the name of its file contains `earrust`.
 
 ### Other copies that are running
 
@@ -226,6 +420,8 @@ start. So a new version may add to them, but what is there keeps its meaning.
 - **The window class** `EarRust.Tray` and the message `WM_APP + 2`, both parameters 0. A copy that
   finds the mutex sends it to the first window of this class, which then shows the flyout. The copy
   that is running can be older or newer than the one that was started.
+- **`WM_CLOSE` to that window quits EarRust.** A setup or an uninstall asks a running copy to quit
+  this way, whatever version it is, and waits about ten seconds for it. All releases so far do quit.
 
 ### Waiting times
 
@@ -274,13 +470,15 @@ one. Then compare what GitHub does today with [Requests to GitHub](#requests-to-
 
 Neither can be repaired for the copies that are installed: they only accept what they know. Publish
 a version that knows the new host or the new answer, and ask users to download it once by hand from
-the release page. The app has a link to that page next to *Try again*, after a download or a check
-by hand has failed. Prepare for a change as soon as GitHub announces it: every copy that has updated
-before is safe. The last step of the release run fails when a download comes from a new host.
+the release page: the setup for an installed copy, `earrust.exe` for a portable one. The app has a
+link to that page next to *Try again*, after a download or a check by hand has failed. Prepare for a
+change as soon as GitHub announces it: every copy that has updated before is safe. The last step of
+the release run fails when a download comes from a new host.
 
 ## Withdrawing a bad release
 
-Copies never go back to a lower version, so a withdrawn release stays wherever it was installed.
+Copies never go back to a lower version, so a withdrawn release stays wherever it was installed. A
+setup of a lower version refuses to replace it too.
 
 1. Stop it from spreading: edit the release and tick *Set as a pre-release*. This also works for
    immutable releases. Then open
@@ -306,15 +504,34 @@ For users whose EarRust does not start after an update. Three cases need this:
   any more. If it starts, all is well and it cleans up by itself. If it does not, nothing puts the
   old version back.
 
-The previous version is complete, in the same folder, as `earrust.exe.update-old`. If that file is
-not there, download EarRust again instead.
+An installed copy is easier to repair with `EarRustSetup.exe` from the latest release: it puts back
+a missing `earrust.exe` and replaces one that is damaged, older or of the same version. That does
+not help if the latest release is the one that does not start, and it is refused if the program in
+the folder is newer. Then, and for a portable copy, go on here.
+
+The previous version is complete, in the same folder, as `earrust.exe.update-old`. For an installed
+copy that folder is `%LOCALAPPDATA%\Programs\EarRust`. If the file is not there, download EarRust
+again instead.
 
 1. Quit EarRust if it is running.
 2. If there is an `earrust.exe`, delete it.
 3. Rename `earrust.exe.update-old` to `earrust.exe` and start it.
 
 If there are also files such as `earrust.exe.update-old2`, take the one with the highest version:
-**Properties > Details > Product version**.
+**Properties > Details > Product version**. One of them, `earrust.exe.update-old` included, can be
+the very version that did not start. So if the highest one does not start either, try the next lower
+one.
+
+### An interrupted setup
+
+This needs no recovery by hand. When the user signs out or shuts down during a setup, its window
+asks Windows to wait. If the process is ended all the same, a complete program stays in the folder,
+the old or the new one, but the shortcut or the entry in *Installed apps* may be missing. Running
+the setup again repairs that.
+
+If the entry is missing and the program is newer than the setup at hand, that setup only says that a
+newer version is installed. Then take a current setup, or remove the program with
+`EarRustSetup.exe --uninstall`, which needs no entry and works with a setup of any version.
 
 ## What the checks do and do not cover
 
@@ -326,4 +543,5 @@ do not notice a fault that only shows later.
 They do **not** cover a taken-over GitHub account, repository or workflow. The digest comes from the
 same place as the file, and nothing is signed with a key kept elsewhere. Protect the account with a
 passkey or two-factor authentication and be careful with who may push tags. The exe carries no
-Authenticode signature either, so Windows SmartScreen may warn people who download it by hand.
+Authenticode signature either, so Windows SmartScreen may warn people who download it or the setup
+by hand.

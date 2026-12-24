@@ -43,7 +43,8 @@
 </p>
 
 [EarTrumpet](https://github.com/File-New-Project/EarTrumpet)에서 영감을 받아 Rust로 처음부터 새로 작성한
-재구현 프로젝트입니다. 설치가 필요 없는 단일 포터블 파일 `earrust.exe`(약 8 MB)로 제공됩니다.
+재구현 프로젝트입니다. 단일 파일 `earrust.exe`(약 8 MB)로 제공되며, 간단한 설치 프로그램으로 설치하거나
+포터블 파일로 사용할 수 있습니다.
 
 ## ✨ 기능
 
@@ -74,7 +75,7 @@
 <tr>
 <!-- languages: the list in crates/earrust-app/src/strings.rs -->
 <td width="50%" valign="top"><b>14개 인터페이스 언어</b><br>English, Deutsch, Español, Français, Italiano, Polski, Português (Brasil), Türkçe, Русский, Українська, 日本語, 한국어, 简体中文, 繁體中文. 기본적으로 Windows의 언어를 사용합니다.</td>
-<td width="50%" valign="top"><b>단일 파일</b><br>설치할 것이 없습니다. <code>earrust.exe</code>를 다운로드하여 실행하면 됩니다.</td>
+<td width="50%" valign="top"><b>단일 파일</b><br>설치 프로그램은 <code>earrust.exe</code> 하나만 설치합니다. 설치하고 싶지 않다면 이 파일을 다운로드하여 실행하면 됩니다.</td>
 </tr>
 </table>
 
@@ -82,17 +83,33 @@
 
 ## 📦 다운로드
 
-[최신 릴리스 페이지](https://github.com/JustGripex/EarRust/releases/latest)에서 `earrust.exe`를 다운로드하여
-실행하세요. 설치 프로그램은 없습니다. 업데이트할 때 파일이 그 자리에서 교체되고 "로그인할 때 자동으로 시작"도
-해당 경로를 기억하므로, 파일을 계속 둘 수 있는 폴더에 넣으세요. Windows 11용으로 작성되었으며
-Windows 10에서는 사용해 보지 않았습니다. 파일에 서명이 없으므로 처음 실행할 때 Windows SmartScreen 경고가
-표시될 수 있습니다.
+[최신 릴리스 페이지](https://github.com/JustGripex/EarRust/releases/latest)에서 `EarRustSetup.exe`를 다운로드하여
+두 번 클릭하세요. 설치 프로그램은 EarRust를 현재 사용자 계정에만, `%LOCALAPPDATA%\Programs\EarRust` 폴더에
+설치하고 시작 메뉴에 추가하며, 원하면 로그인할 때 자동으로 시작되게 합니다. 관리자 권한은 필요하지 않습니다.
+설치한 뒤에는 Windows의 **설정 > 앱 > 설치된 앱**에 EarRust가 표시되며 그곳에서 제거할 수 있습니다.
+Windows 11용으로 작성되었으며 Windows 10에서는 사용해 보지 않았습니다.
 
-모든 릴리스에는 `earrust.exe.sha256` 파일이 함께 제공됩니다. 다운로드한 파일의 해시를 이 파일과 비교하려면 다음 명령을 사용하세요.
+설치 프로그램과 아래의 포터블 파일 모두 서명이 없으므로 처음 실행할 때 Windows SmartScreen 경고가 표시될 수
+있습니다. 위 페이지에서 다운로드한 파일이라면 **추가 정보**를 클릭한 다음 **실행**을 클릭하세요.
+
+모든 릴리스에는 `EarRustSetup.exe.sha256` 파일과 `earrust.exe.sha256` 파일이 함께 제공됩니다. 다운로드한 파일의 해시를 해당 파일과 비교하려면 다음 명령을 사용하세요.
 
 ```powershell
-(Get-FileHash earrust.exe -Algorithm SHA256).Hash
+(Get-FileHash EarRustSetup.exe -Algorithm SHA256).Hash
 ```
+
+### 설치하지 않고 사용하기
+
+설치하고 싶지 않다면 같은 페이지에서 포터블 파일 `earrust.exe`를 다운로드하여 실행하세요. 업데이트할 때 파일이
+그 자리에서 교체되고 "로그인할 때 자동으로 시작"도 해당 경로를 기억하므로, 파일을 계속 둘 수 있는 폴더에
+넣으세요. 삭제하려면 "로그인할 때 자동으로 시작"이 켜져 있는 경우 끄고, EarRust를 종료한 다음 파일을
+삭제하세요.
+
+### 제거
+
+Windows에서 **설정 > 앱 > 설치된 앱**을 열고 EarRust를 제거하세요. "내 설정도 삭제"를 켜지 않으면 설정은
+그대로 유지됩니다. 실행 중인 프로그램은 자기 자신을 삭제할 수 없으므로 임시 파일 폴더에
+`EarRust-uninstall-<숫자>.exe` 파일 하나가 남으며, 이 파일은 Windows가 정리하거나 다음에 설치할 때 삭제됩니다.
 
 ## 🧪 실제 장치를 건드리지 않고 사용해 보기
 
@@ -109,9 +126,12 @@ Windows 10에서는 사용해 보지 않았습니다. 파일에 서명이 없으
 | `--theme light\|dark`, `--accent #rrggbb`, `--high-contrast`, `--text-scale 2` | 모양 고정 |
 | `--reduce-motion` | 애니메이션 끄기 |
 | `--lang tr`, `--lang de`, `--lang zh-CN` … | 언어 고정 |
+| `--install` | 설치 창 열기 |
+| `--uninstall` | 제거 창 열기 |
+| `--quiet` | `--install` 또는 `--uninstall`과 함께 사용하면 창 없이 실행(설정은 항상 유지됨) |
 
-이러한 옵션으로 시작한 EarRust는 평소에 실행하는 EarRust와 별개로 취급되며, 둘을 나란히 실행할 수
-있습니다.
+마지막 세 옵션은 설치 프로그램용이며 설치된 EarRust를 변경합니다. 나머지 옵션으로 시작한 EarRust는 평소에
+실행하는 EarRust와 별개로 취급되며, 둘을 나란히 실행할 수 있습니다.
 
 ## 🔧 설정
 

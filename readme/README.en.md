@@ -43,7 +43,7 @@
 </p>
 
 A reimplementation inspired by [EarTrumpet](https://github.com/File-New-Project/EarTrumpet), written
-from scratch in Rust. A single portable `earrust.exe` (about 8 MB) that needs no installation.
+from scratch in Rust. A single `earrust.exe` (about 8 MB), with a small setup or as a portable file.
 
 ## ✨ Features
 
@@ -74,7 +74,7 @@ from scratch in Rust. A single portable `earrust.exe` (about 8 MB) that needs no
 <tr>
 <!-- languages: the list in crates/earrust-app/src/strings.rs -->
 <td width="50%" valign="top"><b>14 interface languages</b><br>English, Deutsch, Español, Français, Italiano, Polski, Português (Brasil), Türkçe, Русский, Українська, 日本語, 한국어, 简体中文 and 繁體中文. Uses the language of Windows by default.</td>
-<td width="50%" valign="top"><b>A single file</b><br>There is nothing to install; download <code>earrust.exe</code> and run it.</td>
+<td width="50%" valign="top"><b>A single file</b><br>The setup installs a single <code>earrust.exe</code>; if you would rather not install anything, download that file and run it.</td>
 </tr>
 </table>
 
@@ -82,17 +82,36 @@ from scratch in Rust. A single portable `earrust.exe` (about 8 MB) that needs no
 
 ## 📦 Download
 
-Download `earrust.exe` from the [page of the latest release](https://github.com/JustGripex/EarRust/releases/latest)
-and run it. There is no installer; put the file in a folder where it can stay, because updates replace
-it in place and "Start with Windows" remembers that path. Written for Windows 11; not tried on
-Windows 10. The file is not signed, so Windows SmartScreen may show a warning the first time you run
-it.
+Download `EarRustSetup.exe` from the [page of the latest release](https://github.com/JustGripex/EarRust/releases/latest)
+and double-click it. The setup installs EarRust for your user account only, in
+`%LOCALAPPDATA%\Programs\EarRust`, adds it to the Start menu and, if you like, starts it with Windows.
+It needs no administrator rights. EarRust then appears in Windows under **Settings > Apps > Installed
+apps** and can be uninstalled there. Written for Windows 11; not tried on Windows 10.
 
-Every release comes with a file `earrust.exe.sha256`. To compare the hash of your download with it:
+Neither the setup nor the portable file below is signed, so Windows SmartScreen may show a warning the
+first time you run it. If you downloaded the file from the page above, click **More info** and then
+**Run anyway**.
+
+Every release comes with the files `EarRustSetup.exe.sha256` and `earrust.exe.sha256`. To compare the
+hash of your download with the one that belongs to it:
 
 ```powershell
-(Get-FileHash earrust.exe -Algorithm SHA256).Hash
+(Get-FileHash EarRustSetup.exe -Algorithm SHA256).Hash
 ```
+
+### Without installing
+
+If you would rather not install anything, download the portable `earrust.exe` from the same page and run
+it. Put the file in a folder where it can stay, because updates replace it in place and "Start with
+Windows" remembers that path. To remove it, turn off "Start with Windows" if it is on, quit EarRust and
+delete the file.
+
+### Uninstalling
+
+Open **Settings > Apps > Installed apps** in Windows and uninstall EarRust there. Your settings are kept
+unless you turn on "Also delete my settings". A running program cannot delete itself, so a single file
+named `EarRust-uninstall-<number>.exe` stays in the folder for temporary files until Windows cleans it up
+or the next setup removes it.
 
 ## 🧪 Trying it without touching real devices
 
@@ -109,9 +128,12 @@ Every release comes with a file `earrust.exe.sha256`. To compare the hash of you
 | `--theme light\|dark`, `--accent #rrggbb`, `--high-contrast`, `--text-scale 2` | Fix the appearance |
 | `--reduce-motion` | Turns animations off |
 | `--lang tr`, `--lang de`, `--lang zh-CN` … | Fixes the language |
+| `--install` | Opens the setup window |
+| `--uninstall` | Opens the uninstall window |
+| `--quiet` | Together with `--install` or `--uninstall`: does it without a window; the settings are always kept |
 
-A copy started with these options is separate from the EarRust you normally run; the two can run side
-by side.
+The last three options belong to the setup and change the installed EarRust. A copy started with the
+other options is separate from the EarRust you normally run; the two can run side by side.
 
 ## 🔧 Settings
 

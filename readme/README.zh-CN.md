@@ -43,7 +43,7 @@
 </p>
 
 本项目受 [EarTrumpet](https://github.com/File-New-Project/EarTrumpet) 启发，是用 Rust
-从零编写的重新实现。只有一个便携的 `earrust.exe`（约 8 MB），无需安装。
+从零编写的重新实现。只有一个 `earrust.exe`（约 8 MB），可以用小巧的安装程序安装，也可以作为便携文件直接使用。
 
 ## ✨ 功能
 
@@ -74,7 +74,7 @@
 <tr>
 <!-- languages: the list in crates/earrust-app/src/strings.rs -->
 <td width="50%" valign="top"><b>14 种界面语言</b><br>English、Deutsch、Español、Français、Italiano、Polski、Português (Brasil)、Türkçe、Русский、Українська、日本語、한국어、简体中文和繁體中文。默认使用 Windows 的语言。</td>
-<td width="50%" valign="top"><b>单个文件</b><br>无需安装；下载 <code>earrust.exe</code> 后运行即可。</td>
+<td width="50%" valign="top"><b>单个文件</b><br>安装程序只安装一个 <code>earrust.exe</code>；如果不想安装，下载该文件后运行即可。</td>
 </tr>
 </table>
 
@@ -82,17 +82,25 @@
 
 ## 📦 下载
 
-请从[最新版本的页面](https://github.com/JustGripex/EarRust/releases/latest)下载 `earrust.exe`
-并运行。没有安装程序；请将文件放在可以长期存放的文件夹中，因为更新时会在原位置替换该文件，“随 Windows 启动”也会记住这个路径。EarRust 面向
-Windows 11 编写，未在
-Windows 10 上试用过。该文件没有数字签名，因此首次运行时
-Windows SmartScreen 可能会显示警告。
+请从[最新版本的页面](https://github.com/JustGripex/EarRust/releases/latest)下载 `EarRustSetup.exe`
+并双击运行。安装程序只为您的用户帐户安装 EarRust，位置是 `%LOCALAPPDATA%\Programs\EarRust`；它会将 EarRust 添加到“开始”菜单，并可根据您的选择随 Windows 启动。
+不需要管理员权限。安装后，EarRust 会出现在 Windows 的**设置 > 应用 > 安装的应用**中，可以在那里卸载。EarRust 面向 Windows 11 编写，未在 Windows 10 上试用过。
 
-每个版本都附带一个 `earrust.exe.sha256` 文件。要将所下载文件的哈希值与它进行比对，请运行：
+安装程序和下文的便携文件都没有数字签名，因此首次运行时 Windows SmartScreen 可能会显示警告。如果文件是从上述页面下载的，请点击**更多信息**，然后点击**仍要运行**。
+
+每个版本都附带 `EarRustSetup.exe.sha256` 和 `earrust.exe.sha256` 文件。要将所下载文件的哈希值与对应的文件进行比对，请运行：
 
 ```powershell
-(Get-FileHash earrust.exe -Algorithm SHA256).Hash
+(Get-FileHash EarRustSetup.exe -Algorithm SHA256).Hash
 ```
+
+### 不安装直接使用
+
+如果不想安装，请从同一页面下载便携的 `earrust.exe` 并运行。请将文件放在可以长期存放的文件夹中，因为更新时会在原位置替换该文件，“随 Windows 启动”也会记住这个路径。要移除它，请先关闭“随 Windows 启动”（如果已开启），退出 EarRust，然后删除该文件。
+
+### 卸载
+
+在 Windows 中打开**设置 > 应用 > 安装的应用**，然后卸载 EarRust。除非您打开“同时删除我的设置”，否则设置会保留。正在运行的程序无法删除自身，因此临时文件夹中会留下一个名为 `EarRust-uninstall-<数字>.exe` 的文件，之后由 Windows 清理，或在下次安装时删除。
 
 ## 🧪 在不影响真实设备的情况下试用
 
@@ -109,8 +117,11 @@ Windows SmartScreen 可能会显示警告。
 | `--theme light\|dark`, `--accent #rrggbb`, `--high-contrast`, `--text-scale 2` | 固定外观 |
 | `--reduce-motion` | 关闭动画效果 |
 | `--lang tr`, `--lang de`, `--lang zh-CN` … | 固定语言 |
+| `--install` | 打开安装窗口 |
+| `--uninstall` | 打开卸载窗口 |
+| `--quiet` | 与 `--install` 或 `--uninstall` 一起使用：不显示窗口直接执行；设置始终保留 |
 
-使用这些选项启动的 EarRust
+最后三个选项属于安装程序，会更改已安装的 EarRust。使用其他选项启动的 EarRust
 与平时运行的那一份相互独立，两者可以同时运行。
 
 ## 🔧 设置

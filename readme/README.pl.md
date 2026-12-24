@@ -43,7 +43,7 @@
 </p>
 
 EarRust to napisana od zera w języku Rust reimplementacja inspirowana programem [EarTrumpet](https://github.com/File-New-Project/EarTrumpet).
-Jeden przenośny plik `earrust.exe` (około 8 MB), który nie wymaga instalacji.
+Jeden plik `earrust.exe` (około 8 MB): z małym instalatorem albo w wersji przenośnej.
 
 ## ✨ Funkcje
 
@@ -74,7 +74,7 @@ Jeden przenośny plik `earrust.exe` (około 8 MB), który nie wymaga instalacji.
 <tr>
 <!-- languages: the list in crates/earrust-app/src/strings.rs -->
 <td width="50%" valign="top"><b>14 języków interfejsu</b><br>English, Deutsch, Español, Français, Italiano, Polski, Português (Brasil), Türkçe, Русский, Українська, 日本語, 한국어, 简体中文 i 繁體中文. Domyślnie używany jest język systemu Windows.</td>
-<td width="50%" valign="top"><b>Jeden plik</b><br>Niczego nie trzeba instalować; wystarczy pobrać <code>earrust.exe</code> i uruchomić.</td>
+<td width="50%" valign="top"><b>Jeden plik</b><br>Instalator instaluje jeden plik <code>earrust.exe</code>; jeśli nie chcesz niczego instalować, wystarczy pobrać ten plik i uruchomić.</td>
 </tr>
 </table>
 
@@ -82,17 +82,38 @@ Jeden przenośny plik `earrust.exe` (około 8 MB), który nie wymaga instalacji.
 
 ## 📦 Pobieranie
 
-Pobierz `earrust.exe` ze [strony najnowszego wydania](https://github.com/JustGripex/EarRust/releases/latest)
-i uruchom. Instalatora nie ma; umieść plik w folderze, w którym może zostać na stałe, bo aktualizacje
-podmieniają go na miejscu, a ustawienie „Uruchamiaj z systemem Windows” zapamiętuje tę ścieżkę.
-Program napisano dla systemu Windows 11; w systemie Windows 10 nie był wypróbowany. Plik nie jest podpisany,
-więc przy pierwszym uruchomieniu Windows SmartScreen może wyświetlić ostrzeżenie.
+Pobierz `EarRustSetup.exe` ze [strony najnowszego wydania](https://github.com/JustGripex/EarRust/releases/latest)
+i kliknij plik dwukrotnie. Instalator instaluje EarRust tylko dla Twojego konta użytkownika, w folderze
+`%LOCALAPPDATA%\Programs\EarRust`, dodaje go do menu Start i, jeśli chcesz, uruchamia go z systemem
+Windows. Uprawnienia administratora nie są potrzebne. EarRust pojawia się potem w systemie Windows w
+**Ustawienia > Aplikacje > Zainstalowane aplikacje** i tam można go odinstalować. Program napisano dla
+systemu Windows 11; w systemie Windows 10 nie był wypróbowany.
 
-Do każdego wydania dołączony jest plik `earrust.exe.sha256`. Aby porównać z nim skrót pobranego pliku:
+Ani instalator, ani opisany niżej plik przenośny nie jest podpisany, więc przy pierwszym uruchomieniu
+Windows SmartScreen może wyświetlić ostrzeżenie. Jeśli plik pochodzi z podanej wyżej strony, kliknij
+**Więcej informacji**, a potem **Uruchom mimo to**.
+
+Do każdego wydania dołączone są pliki `EarRustSetup.exe.sha256` i `earrust.exe.sha256`. Aby porównać skrót
+pobranego pliku z odpowiednim z nich:
 
 ```powershell
-(Get-FileHash earrust.exe -Algorithm SHA256).Hash
+(Get-FileHash EarRustSetup.exe -Algorithm SHA256).Hash
 ```
+
+### Bez instalacji
+
+Jeśli nie chcesz niczego instalować, pobierz z tej samej strony przenośny plik `earrust.exe` i uruchom.
+Umieść go w folderze, w którym może zostać na stałe, bo aktualizacje podmieniają go na miejscu, a
+ustawienie „Uruchamiaj z systemem Windows” zapamiętuje tę ścieżkę. Aby go usunąć, wyłącz „Uruchamiaj z
+systemem Windows”, jeśli jest włączone, zamknij EarRust i usuń plik.
+
+### Odinstalowywanie
+
+W systemie Windows otwórz **Ustawienia > Aplikacje > Zainstalowane aplikacje** i tam odinstaluj EarRust.
+Twoje ustawienia zostają, chyba że włączysz „Usuń też moje ustawienia”. Działający program nie może
+usunąć sam siebie, dlatego w folderze plików tymczasowych pozostaje jeden plik o nazwie
+`EarRust-uninstall-<liczba>.exe`, dopóki nie posprząta go system Windows albo nie usunie następna
+instalacja.
 
 ## 🧪 Wypróbowanie bez ruszania prawdziwych urządzeń
 
@@ -109,9 +130,13 @@ Do każdego wydania dołączony jest plik `earrust.exe.sha256`. Aby porównać z
 | `--theme light\|dark`, `--accent #rrggbb`, `--high-contrast`, `--text-scale 2` | Ustalają wygląd na stałe |
 | `--reduce-motion` | Wyłącza animacje |
 | `--lang tr`, `--lang de`, `--lang zh-CN` … | Ustala język na stałe |
+| `--install` | Otwiera okno instalacji |
+| `--uninstall` | Otwiera okno odinstalowywania |
+| `--quiet` | Razem z `--install` lub `--uninstall`: wykonuje to bez okna; ustawienia zawsze zostają |
 
-Kopia uruchomiona z tymi opcjami jest niezależna od programu EarRust używanego na co dzień; obie mogą
-działać obok siebie.
+Trzy ostatnie opcje należą do instalatora i zmieniają zainstalowany program EarRust. Kopia uruchomiona z
+pozostałymi opcjami jest niezależna od programu EarRust używanego na co dzień; obie mogą działać obok
+siebie.
 
 ## 🔧 Ustawienia
 

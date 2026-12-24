@@ -43,7 +43,8 @@
 </p>
 
 Uma reimplementação inspirada no [EarTrumpet](https://github.com/File-New-Project/EarTrumpet), escrita
-do zero em Rust. Um único `earrust.exe` portátil (cerca de 8 MB) que dispensa instalação.
+do zero em Rust. Um único `earrust.exe` (cerca de 8 MB), com um pequeno instalador ou como arquivo
+portátil.
 
 ## ✨ Recursos
 
@@ -74,7 +75,7 @@ do zero em Rust. Um único `earrust.exe` portátil (cerca de 8 MB) que dispensa 
 <tr>
 <!-- languages: the list in crates/earrust-app/src/strings.rs -->
 <td width="50%" valign="top"><b>14 idiomas de interface</b><br>English, Deutsch, Español, Français, Italiano, Polski, Português (Brasil), Türkçe, Русский, Українська, 日本語, 한국어, 简体中文 e 繁體中文. Usa o idioma do Windows por padrão.</td>
-<td width="50%" valign="top"><b>Um único arquivo</b><br>Não há nada para instalar; baixe o <code>earrust.exe</code> e execute-o.</td>
+<td width="50%" valign="top"><b>Um único arquivo</b><br>O instalador instala um único <code>earrust.exe</code>; se preferir não instalar nada, baixe esse arquivo e execute-o.</td>
 </tr>
 </table>
 
@@ -82,17 +83,37 @@ do zero em Rust. Um único `earrust.exe` portátil (cerca de 8 MB) que dispensa 
 
 ## 📦 Download
 
-Baixe o `earrust.exe` na [página da última versão](https://github.com/JustGripex/EarRust/releases/latest)
-e execute-o. Não há instalador; coloque o arquivo em uma pasta onde ele possa ficar, porque as
-atualizações o substituem no mesmo lugar e “Iniciar com o Windows” guarda esse caminho. Escrito para o
-Windows 11; não foi testado no Windows 10. O arquivo não é assinado, por isso o Windows SmartScreen pode
-exibir um aviso na primeira vez que você o executar.
+Baixe o `EarRustSetup.exe` na [página da última versão](https://github.com/JustGripex/EarRust/releases/latest)
+e clique duas vezes nele. O instalador instala o EarRust somente para a sua conta de usuário, em
+`%LOCALAPPDATA%\Programs\EarRust`, adiciona-o ao menu Iniciar e, se você quiser, o inicia com o Windows.
+Não são necessários direitos de administrador. Depois disso, o EarRust aparece no Windows em
+**Configurações > Aplicativos > Aplicativos instalados** e pode ser desinstalado ali. Escrito para o
+Windows 11; não foi testado no Windows 10.
 
-Cada versão vem com um arquivo `earrust.exe.sha256`. Para comparar o hash do seu download com ele:
+Nem o instalador nem o arquivo portátil descrito abaixo são assinados, por isso o Windows SmartScreen
+pode exibir um aviso na primeira vez que você os executar. Se você baixou o arquivo da página acima,
+clique em **Mais informações** e depois em **Executar assim mesmo**.
+
+Cada versão vem com os arquivos `EarRustSetup.exe.sha256` e `earrust.exe.sha256`. Para comparar o hash do
+seu download com o arquivo correspondente:
 
 ```powershell
-(Get-FileHash earrust.exe -Algorithm SHA256).Hash
+(Get-FileHash EarRustSetup.exe -Algorithm SHA256).Hash
 ```
+
+### Sem instalar
+
+Se preferir não instalar nada, baixe o `earrust.exe` portátil na mesma página e execute-o. Coloque o
+arquivo em uma pasta onde ele possa ficar, porque as atualizações o substituem no mesmo lugar e “Iniciar
+com o Windows” guarda esse caminho. Para removê-lo, desative “Iniciar com o Windows” se estiver ativado,
+saia do EarRust e exclua o arquivo.
+
+### Desinstalar
+
+No Windows, abra **Configurações > Aplicativos > Aplicativos instalados** e desinstale o EarRust ali. Suas
+configurações são mantidas, a menos que você ative “Excluir também minhas configurações”. Um programa em
+execução não pode excluir a si mesmo, por isso um único arquivo chamado `EarRust-uninstall-<número>.exe`
+fica na pasta de arquivos temporários até que o Windows a limpe ou a próxima instalação o remova.
 
 ## 🧪 Testar sem mexer nos dispositivos reais
 
@@ -109,9 +130,13 @@ Cada versão vem com um arquivo `earrust.exe.sha256`. Para comparar o hash do se
 | `--theme light\|dark`, `--accent #rrggbb`, `--high-contrast`, `--text-scale 2` | Fixam a aparência |
 | `--reduce-motion` | Desativa as animações |
 | `--lang tr`, `--lang de`, `--lang zh-CN` … | Fixa o idioma |
+| `--install` | Abre a janela de instalação |
+| `--uninstall` | Abre a janela de desinstalação |
+| `--quiet` | Junto com `--install` ou `--uninstall`: faz isso sem abrir uma janela; as configurações são sempre mantidas |
 
-Uma cópia iniciada com essas opções é independente do EarRust que você usa normalmente; as duas podem ser
-executadas lado a lado.
+As três últimas opções pertencem ao instalador e alteram o EarRust instalado. Uma cópia iniciada com as
+outras opções é independente do EarRust que você usa normalmente; as duas podem ser executadas lado a
+lado.
 
 ## 🔧 Configurações
 
