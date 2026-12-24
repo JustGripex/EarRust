@@ -1,7 +1,8 @@
 [workspace]
 resolver = "3"
 members = ["crates/*"]
-# Code of others: not ours to format, lint or test.
+# Code of others: not ours to format or lint. What is changed in it is tested by
+# a step of its own in the workflows, see vendor/README.md.
 exclude = ["vendor"]
 
 [workspace.package]

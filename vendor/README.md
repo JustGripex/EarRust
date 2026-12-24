@@ -70,7 +70,8 @@ Otherwise:
 
 `cargo` warns that the patch was not used if the versions no longer match.
 
-The tests of the two files with most of the change, which the workspace does not run:
+The tests of the two files with most of the change. `cargo test --workspace` leaves them out, so both
+workflows run this in a step of its own. From the root of the repository:
 
 ```powershell
 cargo test --locked --manifest-path vendor/gpui_platform_windows/Cargo.toml --target-dir target/vendor --lib vsync
