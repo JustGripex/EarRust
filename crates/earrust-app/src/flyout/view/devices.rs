@@ -86,6 +86,7 @@ pub(super) fn on_screen(position: Point<Pixels>, window: &Window) -> Option<Scre
 impl FlyoutView {
     /// What has opened the list that is open, if there is one.
     pub(super) fn open_list(&self) -> Option<&FocusHandle> {
+        let languages = (&self.languages.picker, &self.languages.trigger);
         let cards = [&self.output, &self.input]
             .into_iter()
             .map(|panel| (&panel.picker, &panel.trigger_focus));
@@ -95,6 +96,7 @@ impl FlyoutView {
         });
         cards
             .chain(apps)
+            .chain([languages])
             .find(|(picker, _)| picker.is_open())
             .map(|(_, focus)| focus)
     }
@@ -105,13 +107,17 @@ impl FlyoutView {
         self.guard = PointerGuard::new(self.last_press, Instant::now());
     }
 
-    /// Closes all lists, those of the apps as well.
+    /// Closes all lists, on both pages.
     pub(super) fn close_pickers(&mut self, cx: &mut Context<Self>) {
         self.fold_notes(cx);
         let duration = resize_duration(cx);
-        let cards = [&mut self.output.picker, &mut self.input.picker];
+        let single = [
+            &mut self.output.picker,
+            &mut self.input.picker,
+            &mut self.languages.picker,
+        ];
         let apps = (self.rows.iter_mut()).map(|row| &mut row.data.routes.picker);
-        if close_all(cards.into_iter().chain(apps), duration, Instant::now()) {
+        if close_all(single.into_iter().chain(apps), duration, Instant::now()) {
             self.guard_clicks();
             cx.notify();
         }

@@ -85,8 +85,7 @@ impl Store {
 mod tests {
     use std::fs;
 
-    use super::super::Language;
-    use super::super::testing::{Folder, hold};
+    use super::super::testing::{Folder, hold, language};
     use super::*;
 
     const OURS: &str = "animations = off\nlanguage = tr\ncheck_updates = off\n";
@@ -135,7 +134,7 @@ mod tests {
 
         store.refresh();
         assert!(store.is_read());
-        assert_eq!(store.settings().language, Language::Turkish);
+        assert_eq!(store.settings().language, language("tr"));
         assert!(!store.settings().check_updates);
         assert_eq!(text(&folder), OURS, "reading is no reason to write");
     }
@@ -145,8 +144,8 @@ mod tests {
         let folder = folder_with_settings("store-merged");
         let held = hold(folder.file().path());
         let mut store = Store::open(Some(folder.file()));
-        store.change(Change::Language(Language::English));
-        assert_eq!(store.settings().language, Language::English, "in effect");
+        store.change(Change::Language(language("en")));
+        assert_eq!(store.settings().language, language("en"), "in effect");
         assert!(!store.is_read());
         drop(held);
         assert_eq!(text(&folder), OURS);
@@ -154,7 +153,7 @@ mod tests {
         store.refresh();
         let expected = Settings {
             animations: false,
-            language: Language::English,
+            language: language("en"),
             check_updates: false,
         };
         assert_eq!(store.settings(), expected);
@@ -171,10 +170,10 @@ mod tests {
         store.change(Change::Animations(false));
         store.change(Change::Animations(true));
         drop(held);
-        store.change(Change::Language(Language::English));
+        store.change(Change::Language(language("en")));
         let expected = Settings {
             animations: true,
-            language: Language::English,
+            language: language("en"),
             check_updates: false,
         };
         assert!(store.is_read());

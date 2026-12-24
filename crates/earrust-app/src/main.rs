@@ -32,7 +32,7 @@ fn main() -> ExitCode {
     let options = match cli::Options::parse(std::env::args_os().skip(1)) {
         Ok(options) => options,
         Err(problem) => {
-            eprintln!("earrust: {problem}\n\n{}", cli::USAGE);
+            eprintln!("earrust: {problem}\n\n{}", cli::usage());
             return ExitCode::FAILURE;
         }
     };

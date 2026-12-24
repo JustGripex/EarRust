@@ -13,7 +13,6 @@ use crate::components::{
     pill_text,
 };
 use crate::platform;
-use crate::settings::Language;
 use crate::theme::Theme;
 use crate::updates::Updates;
 
@@ -91,23 +90,28 @@ impl FlyoutView {
     fn show_update(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.turn_page(true, window, cx);
         self.update_focus.focus(window, cx);
-        self.reveal_setting(SettingsRow::Update, cx);
+        self.reveal_setting(SettingsRow::Update, Instant::now(), cx);
+    }
+
+    pub(super) fn settings_height(&self, now: Instant, layout: Layout) -> Pixels {
+        layout.settings_page_height(self.languages_height(now, layout), self.max_height)
     }
 
     /// Room for the content of the settings page, between its header and the
     /// end of the flyout.
-    fn settings_room(&self, layout: Layout) -> Pixels {
-        layout.settings_page_height(self.max_height) - layout.page_header_height()
+    fn settings_room(&self, now: Instant, layout: Layout) -> Pixels {
+        self.settings_height(now, layout) - layout.page_header_height()
     }
 
-    pub(super) fn reveal_setting(&self, row: SettingsRow, cx: &App) {
+    pub(super) fn reveal_setting(&self, row: SettingsRow, now: Instant, cx: &App) {
         let layout = Layout::new(cx.global::<Theme>());
+        let languages = self.languages_height(now, layout);
         let handle = &self.settings_scroll.handle;
         let scrolled = reveal(
-            layout.settings_row(row),
+            layout.settings_row(row, languages),
             Layout::CARD_GAP,
-            self.settings_room(layout),
-            layout.settings_content_height(),
+            self.settings_room(now, layout),
+            layout.settings_content_height(languages),
             -handle.offset().y,
         );
         handle.set_offset(point(px(0.0), -scrolled));
@@ -154,12 +158,13 @@ impl FlyoutView {
         }
     }
 
-    pub(super) fn settings_page(&self, cx: &Context<Self>) -> SettingsPage {
+    pub(super) fn settings_page(&self, now: Instant, cx: &Context<Self>) -> SettingsPage {
         let theme = cx.global::<Theme>();
         let layout = Layout::new(theme);
+        let languages = self.languages_height(now, layout);
         let scroll_indicator = indicator(
-            self.settings_room(layout),
-            layout.settings_content_height(),
+            self.settings_room(now, layout),
+            layout.settings_content_height(languages),
             -self.settings_scroll.handle.offset().y,
         )
         .map(|bar| scroll_indicator(bar, theme).into_any_element());
@@ -167,15 +172,13 @@ impl FlyoutView {
         let settings = preferences.settings();
         let starts_with_windows = preferences.starts_with_windows();
         let view = cx.weak_entity();
-        let (animations, language, autostart) = (
-            self.preferences.clone(),
-            self.preferences.clone(),
-            self.preferences.clone(),
-        );
+        let (animations, autostart) = (self.preferences.clone(), self.preferences.clone());
         SettingsPage {
             settings,
             starts_with_windows,
             version: self.updates.read(cx).current().clone(),
+            language: self.languages_trigger(cx),
+            languages: self.languages_list(now, cx),
             updates: self.update_card(settings.check_updates, cx),
             scroll: self.settings_scroll.clone(),
             scroll_indicator,
@@ -187,11 +190,6 @@ impl FlyoutView {
                 animations.update(cx, |preferences, cx| {
                     preferences.set_animations(!settings.animations, cx);
                 });
-            }),
-            on_language: Rc::new(move |index, _, cx| {
-                if let Some(picked) = Language::ALL.get(index) {
-                    language.update(cx, |preferences, cx| preferences.set_language(*picked, cx));
-                }
             }),
             on_autostart: Rc::new(move |_, cx| {
                 autostart.update(cx, |preferences, cx| {

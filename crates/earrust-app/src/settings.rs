@@ -11,7 +11,7 @@ use std::fs::{self, File};
 use std::io::{self, Read, Write};
 use std::path::{Path, PathBuf};
 
-use crate::strings::Strings;
+use crate::strings::{LANGUAGES, Strings, Translation};
 use contents::Contents;
 
 /// In bytes. Far more than there is to say; a larger file is something else.
@@ -22,34 +22,41 @@ pub enum Language {
     /// Whatever Windows is displayed in.
     #[default]
     System,
-    English,
-    Turkish,
+    Fixed(&'static Translation),
 }
 
 impl Language {
-    pub const ALL: [Self; 3] = [Self::System, Self::English, Self::Turkish];
+    /// In the order in which they are offered.
+    pub fn all() -> impl Iterator<Item = Self> {
+        std::iter::once(Self::System).chain(LANGUAGES.iter().map(Self::Fixed))
+    }
 
     /// The tag used in the settings file.
-    fn tag(self) -> &'static str {
+    pub fn tag(self) -> &'static str {
         match self {
             Self::System => "system",
-            Self::English => "en",
-            Self::Turkish => "tr",
+            Self::Fixed(language) => language.tag,
         }
     }
 
-    fn from_tag(tag: &str) -> Option<Self> {
-        Self::ALL
-            .into_iter()
-            .find(|language| language.tag().eq_ignore_ascii_case(tag))
+    pub fn from_tag(tag: &str) -> Option<Self> {
+        Self::all().find(|language| language.tag().eq_ignore_ascii_case(tag))
+    }
+
+    /// What it is called in the list: every language by its own name, so that
+    /// people find theirs whatever the rest is written in.
+    pub fn name(self, strings: &Strings) -> &'static str {
+        match self {
+            Self::System => strings.language_system,
+            Self::Fixed(language) => language.name,
+        }
     }
 
     /// The text table to use; `system` is the Windows display language id.
     pub fn strings(self, system: u16) -> &'static Strings {
         match self {
             Self::System => Strings::for_langid(system),
-            Self::English => Strings::english(),
-            Self::Turkish => Strings::turkish(),
+            Self::Fixed(language) => language.strings,
         }
     }
 }
@@ -203,6 +210,10 @@ pub mod testing {
         }
     }
 
+    pub fn language(tag: &str) -> Language {
+        Language::from_tag(tag).expect("listed")
+    }
+
     /// Nobody else can open the file while the result is around.
     pub fn hold(path: &Path) -> File {
         File::options()
@@ -215,7 +226,7 @@ pub mod testing {
 
 #[cfg(test)]
 mod tests {
-    use super::testing::Folder;
+    use super::testing::{Folder, language};
     use super::*;
 
     fn load(file: &SettingsFile) -> io::Result<Settings> {
@@ -231,7 +242,7 @@ mod tests {
         let folder = Folder::new("round-trip");
         let file = folder.file();
         for animations in [true, false] {
-            for language in Language::ALL {
+            for language in Language::all() {
                 for check_updates in [true, false] {
                     let settings = Settings {
                         animations,
@@ -288,7 +299,7 @@ mod tests {
         let mut bytes = b"language = tr\n#".to_vec();
         bytes.resize(MAX_SIZE as usize, b'x');
         fs::write(&file.path, &bytes).expect("writable");
-        assert_eq!(load(&file).expect("readable").language, Language::Turkish);
+        assert_eq!(load(&file).expect("readable").language, language("tr"));
         // There is no room left for another line.
         let settings = Settings {
             animations: false,
@@ -313,11 +324,33 @@ mod tests {
 
     #[test]
     fn a_picked_language_wins_over_windows() {
-        const GERMAN: u16 = 0x0407;
+        const UNKNOWN: u16 = 0;
         const TURKISH: u16 = 0x041f;
         assert_eq!(Language::System.strings(TURKISH), Strings::turkish());
-        assert_eq!(Language::System.strings(GERMAN), Strings::english());
-        assert_eq!(Language::English.strings(TURKISH), Strings::english());
-        assert_eq!(Language::Turkish.strings(GERMAN), Strings::turkish());
+        assert_eq!(Language::System.strings(UNKNOWN), Strings::english());
+        assert_eq!(language("en").strings(TURKISH), Strings::english());
+        assert_eq!(language("tr").strings(UNKNOWN), Strings::turkish());
+    }
+
+    #[test]
+    fn every_tag_leads_back_to_its_language() {
+        for language in Language::all() {
+            let tag = language.tag();
+            assert_eq!(Language::from_tag(tag), Some(language));
+            assert_eq!(Language::from_tag(&tag.to_uppercase()), Some(language));
+        }
+        assert_eq!(Language::all().count(), LANGUAGES.len() + 1);
+        // Exactly as written, unlike on the command line.
+        for tag in ["", "xx", "en-US", "tr_TR"] {
+            assert_eq!(Language::from_tag(tag), None, "{tag}");
+        }
+    }
+
+    #[test]
+    fn values_from_the_first_version_mean_the_same() {
+        assert_eq!(Language::from_tag("system"), Some(Language::System));
+        for (tag, strings) in [("en", Strings::english()), ("tr", Strings::turkish())] {
+            assert!(std::ptr::eq(language(tag).strings(0), strings), "{tag}");
+        }
     }
 }

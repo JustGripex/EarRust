@@ -106,6 +106,11 @@ impl Layout {
             + Self::PICKER_MARGIN * 2.0
     }
 
+    /// An entry of a list that has nothing but a name.
+    pub fn option_height(self) -> Pixels {
+        self.device_name_height() + px(15.0)
+    }
+
     /// The least of a list that has to fit: enough to see that it scrolls.
     pub fn min_picker_height(self) -> Pixels {
         self.device_row_height() * 2.5
@@ -207,20 +212,32 @@ impl Layout {
         self.text(18.0) + px(26.0)
     }
 
-    pub fn segment_width(self) -> Pixels {
-        self.text(58.0)
-    }
-
     /// A card of settings with dividers between its rows.
     fn settings_card_height(self, rows: usize) -> Pixels {
         self.setting_height() * rows as f32 + Self::CARD_BORDER * (rows + 1) as f32
     }
 
+    /// The list of languages with its margins if nothing had to scroll.
+    pub fn languages_height(self, languages: usize) -> Pixels {
+        self.option_height() * languages as f32 + Self::PICKER_MARGIN * 2.0
+    }
+
+    /// The open list of languages. It takes the room that the settings leave
+    /// and scrolls on its own. Where they leave none, the page scrolls too.
+    pub fn open_languages_height(self, languages: usize, available: f32) -> Pixels {
+        let room = px(self.max_height(available)) - self.settings_height(px(0.0));
+        // Enough to see that it scrolls.
+        let least = self.option_height() * 4.5;
+        self.languages_height(languages).min(room.max(least))
+    }
+
     /// Everything below the header of the settings page: three options in one
-    /// card, the updates in another and a link in the last one.
-    pub fn settings_content_height(self) -> Pixels {
+    /// card, the updates in another and a link in the last one. `languages` is
+    /// how high the list of them is right now.
+    pub fn settings_content_height(self, languages: Pixels) -> Pixels {
         let link = self.link_height() + Self::CARD_BORDER * 2.0;
         self.settings_card_height(3)
+            + languages
             + Self::CARD_GAP
             + self.settings_card_height(2)
             + Self::CARD_GAP
@@ -229,20 +246,22 @@ impl Layout {
     }
 
     /// The settings page if nothing had to scroll.
-    fn settings_height(self) -> Pixels {
-        self.page_header_height() + self.settings_content_height()
+    fn settings_height(self, languages: Pixels) -> Pixels {
+        self.page_header_height() + self.settings_content_height(languages)
     }
 
     /// The settings page on a screen with `available` room; what does not fit
     /// scrolls below the header.
-    pub fn settings_page_height(self, available: f32) -> Pixels {
-        self.settings_height().min(px(self.max_height(available)))
+    pub fn settings_page_height(self, languages: Pixels, available: f32) -> Pixels {
+        self.settings_height(languages)
+            .min(px(self.max_height(available)))
     }
 
-    /// Where a row is within the content of the settings page.
-    pub fn settings_row(self, row: SettingsRow) -> Range<Pixels> {
+    /// Where a row is within the content of the settings page. The one of the
+    /// language includes the list that unfolds below it.
+    pub fn settings_row(self, row: SettingsRow, languages: Pixels) -> Range<Pixels> {
         let options = px(0.0);
-        let updates = options + self.settings_card_height(3) + Self::CARD_GAP;
+        let updates = options + self.settings_card_height(3) + languages + Self::CARD_GAP;
         let links = updates + self.settings_card_height(2) + Self::CARD_GAP;
         let (card, index) = match row {
             SettingsRow::Animations => (options, 0),
@@ -254,7 +273,12 @@ impl Layout {
         };
         let height = self.settings_row_height(row);
         let top = card + Self::CARD_BORDER + (height + Self::CARD_BORDER) * index as f32;
-        top..top + height
+        let unfolded = if row == SettingsRow::Language {
+            languages
+        } else {
+            px(0.0)
+        };
+        top..top + height + unfolded
     }
 
     /// The whole flyout while there is no output; there may be an input.
@@ -280,16 +304,40 @@ mod tests {
     fn rows_of_the_settings_follow_each_other() {
         for scale in [1.0, 1.6, 2.25] {
             let layout = layout(scale);
-            let rows = SettingsRow::ALL.map(|row| layout.settings_row(row));
-            for pair in rows.windows(2) {
-                assert!(pair[0].end < pair[1].start, "{scale}: {pair:?}");
+            for list in [px(0.0), px(77.0), layout.languages_height(15)] {
+                let rows = SettingsRow::ALL.map(|row| layout.settings_row(row, list));
+                for pair in rows.windows(2) {
+                    assert!(pair[0].end < pair[1].start, "{scale}: {pair:?}");
+                }
+                assert_eq!(rows[0].start, Layout::CARD_BORDER);
+                // Below the last row there is its card's border and the version.
+                assert_eq!(
+                    rows[5].end + Layout::CARD_BORDER + layout.about_height(),
+                    layout.settings_content_height(list)
+                );
             }
-            assert_eq!(rows[0].start, Layout::CARD_BORDER);
-            // Below the last row there is its card's border and the version.
-            assert_eq!(
-                rows[5].end + Layout::CARD_BORDER + layout.about_height(),
-                layout.settings_content_height()
-            );
+        }
+    }
+
+    #[test]
+    fn a_long_list_of_languages_does_not_push_the_settings_away() {
+        for scale in [1.0, 1.6, 2.25] {
+            let layout = layout(scale);
+            let available = 1300.0;
+            let few = layout.open_languages_height(3, available);
+            assert_eq!(few, layout.languages_height(3), "as high as needed");
+            let many = layout.open_languages_height(60, available);
+            let most = px(layout.max_height(available));
+            assert_eq!(layout.settings_height(many), most, "{scale}");
+            // On a small screen the page scrolls, but never without the row in
+            // sight that the list belongs to.
+            for available in [500.0, 700.0] {
+                let list = layout.open_languages_height(60, available);
+                let row = layout.settings_row(SettingsRow::Language, list);
+                let room = px(available) - layout.page_header_height();
+                assert!(row.end - row.start <= room, "{scale} on {available}");
+                assert!(list >= layout.option_height() * 4.0);
+            }
         }
     }
 
@@ -314,14 +362,14 @@ mod tests {
     fn the_settings_are_only_as_high_as_the_screen_allows() {
         for scale in [1.0, 1.6, 2.25] {
             let layout = layout(scale);
-            let full = layout.settings_height();
-            assert_eq!(layout.settings_page_height(4000.0), full);
-            assert_eq!(layout.settings_page_height(300.0), px(300.0));
+            let full = layout.settings_height(px(0.0));
+            assert_eq!(layout.settings_page_height(px(0.0), 4000.0), full);
+            assert_eq!(layout.settings_page_height(px(0.0), 300.0), px(300.0));
         }
         // An ordinary screen shows all of them.
         assert_eq!(
-            layout(1.0).settings_page_height(700.0),
-            layout(1.0).settings_height()
+            layout(1.0).settings_page_height(px(0.0), 700.0),
+            layout(1.0).settings_height(px(0.0))
         );
     }
 }

@@ -13,7 +13,7 @@ use super::{
 };
 use crate::engine::{Level, Target};
 use crate::flyout::Layout;
-use crate::strings::Strings;
+use crate::strings::{Strings, fill};
 use crate::theme::Theme;
 
 /// Arranges the parts of the card, which are drawn independently.
@@ -109,7 +109,7 @@ impl Recorders {
 impl RenderOnce for Recorders {
     fn render(self, _: &mut Window, _: &mut App) -> impl IntoElement {
         let names: Vec<&str> = self.apps.iter().map(|app| app.name.as_ref()).collect();
-        let text = format!("{} {}", names.join(", "), self.strings.recording);
+        let text = fill(self.strings.recording, &names.join(", "));
         let icons = self
             .apps
             .into_iter()

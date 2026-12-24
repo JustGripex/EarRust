@@ -4,6 +4,7 @@
 
 mod apps;
 mod devices;
+mod languages;
 mod meter_clock;
 mod pane;
 mod routes;
@@ -21,6 +22,7 @@ use gpui::{
 
 use self::apps::RowData;
 use self::devices::DevicePanel;
+use self::languages::Languages;
 use self::meter_clock::MeterClock;
 use self::pane::{Panes, place, redraw};
 use self::routes::Follow;
@@ -99,6 +101,7 @@ pub struct FlyoutView {
     back_focus: FocusHandle,
     update_focus: FocusHandle,
     settings_scroll: SettingsScroll,
+    languages: Languages,
     scroll: ScrollHandle,
     list_scroll: Rc<ListScroll>,
     max_height: f32,
@@ -176,6 +179,7 @@ impl FlyoutView {
             back_focus: tab_stop(cx),
             update_focus: tab_stop(cx),
             settings_scroll: SettingsScroll::new(cx),
+            languages: Languages::new(now, cx),
             scroll: ScrollHandle::new(),
             list_scroll: Rc::default(),
             max_height,
@@ -286,10 +290,10 @@ impl FlyoutView {
         if self.shows_settings() == settings {
             return;
         }
+        self.close_pickers(cx);
         if settings {
             self.preferences
                 .update(cx, |preferences, cx| preferences.refresh_autostart(cx));
-            self.close_pickers(cx);
             self.settings_scroll
                 .handle
                 .set_offset(gpui::Point::default());
@@ -320,6 +324,7 @@ impl FlyoutView {
         }
         let animating = self.rows.settle(now)
             | unfolding
+            | self.follow_languages(now, cx)
             | self.output.settle(now)
             | self.input.settle(now)
             | self.empty.is_running(now)
@@ -415,7 +420,7 @@ impl FlyoutView {
     /// Height of the window, on the way from one page to the other if need be.
     fn height(&self, now: Instant, layout: &Layout, cx: &App) -> f32 {
         let mixer = self.mixer_height(now, layout, cx);
-        let settings = f32::from(layout.settings_page_height(self.max_height));
+        let settings = f32::from(self.settings_height(now, *layout));
         mixer + (settings - mixer) * self.page.value(now)
     }
 
@@ -492,7 +497,7 @@ impl FlyoutView {
     fn reveal_focused(&self, window: &Window, cx: &App) {
         if self.shows_settings() {
             if let Some(row) = self.settings_scroll.focused(window, cx) {
-                self.reveal_setting(row, cx);
+                self.reveal_setting(row, Instant::now(), cx);
             }
             return;
         }
@@ -622,10 +627,10 @@ impl Render for FlyoutView {
                 .absolute()
                 .top_0()
                 .w_full()
-                .h(layout.settings_page_height(self.max_height))
+                .h(self.settings_height(now, layout))
                 .left(px(PAGE_SHIFT * (1.0 - turned)))
                 .opacity((turned * 2.0 - 1.0).max(0.0))
-                .child(self.settings_page(cx))
+                .child(self.settings_page(now, cx))
         });
         div()
             .size_full()

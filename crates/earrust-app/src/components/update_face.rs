@@ -249,6 +249,7 @@ pub fn pill_text(info: &UpdateInfo, strings: &Strings) -> Option<SharedString> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::strings::LANGUAGES;
 
     const PROBLEMS: [Problem; 9] = [
         Problem::Offline,
@@ -321,7 +322,7 @@ mod tests {
 
     #[test]
     fn nothing_is_empty_or_unfilled_in_any_state() {
-        for strings in [Strings::english(), Strings::turkish()] {
+        for strings in LANGUAGES.iter().map(|language| language.strings) {
             for info in all() {
                 let face = UpdateFace::new(&info, strings);
                 let link = face.link.as_ref().map_or("none", |link| &link.label);
@@ -434,7 +435,7 @@ mod tests {
 
     #[test]
     fn every_problem_has_a_reason_of_its_own() {
-        for strings in [Strings::english(), Strings::turkish()] {
+        for strings in LANGUAGES.iter().map(|language| language.strings) {
             let mut reasons = PROBLEMS.map(|problem| reason(problem, strings)).to_vec();
             reasons.sort_unstable();
             reasons.dedup();

@@ -13,11 +13,11 @@ use std::path::PathBuf;
 use earrust_update::{Endpoint, HANDOVER_FLAG, Version};
 
 use crate::engine::Source;
-use crate::strings::Strings;
+use crate::strings::{LANGUAGES, Strings};
 use crate::theme::color::parse_hex;
 use crate::theme::{Mode, ThemeOverrides};
 
-pub const USAGE: &str = "\
+const USAGE: &str = "\
 EarRust - per-app volume mixer
 
     --show                Open the flyout at once and keep it open without focus
@@ -32,7 +32,8 @@ EarRust - per-app volume mixer
     --no-transparency     Pretend transparency effects are off
     --reduce-motion       Turn animations off regardless of the settings
     --text-scale <n>      Override the text size, 1.0 to 2.25
-    --lang en|tr          Override the display language
+    --lang <tag>          Override the display language:
+                          {languages}
     --config <path>       Use this settings file instead of the user's
     --timings             Report how long opening the flyout takes
 
@@ -41,6 +42,11 @@ Only together with --demo, --demo-empty, --read-only or --config:
     --update-source <url> Get updates from a test server, http://127.0.0.1:<port>.
                           This replaces the program that is running
     --pretend-version <v> Compare releases with this version instead of the own";
+
+pub fn usage() -> String {
+    let tags: Vec<_> = LANGUAGES.iter().map(|language| language.tag).collect();
+    USAGE.replace("{languages}", &tags.join(", "))
+}
 
 /// Not passed on to the version that takes over: it starts out of sight, as
 /// itself, and with a hand-over of its own.
@@ -261,6 +267,20 @@ mod tests {
         assert_eq!(options.source, Source::Demo);
         assert_eq!(options.theme.mode, Some(Mode::Light));
         assert_eq!(options.theme.accent, parse_hex("ff8800"));
+    }
+
+    #[test]
+    fn every_language_can_be_asked_for() {
+        for language in LANGUAGES {
+            let options = parse(&["--lang", language.tag]).expect("valid");
+            assert!(
+                options
+                    .strings
+                    .is_some_and(|it| std::ptr::eq(it, language.strings))
+            );
+            assert!(usage().contains(language.tag));
+        }
+        assert!(!usage().contains(['{', '}']));
     }
 
     #[test]

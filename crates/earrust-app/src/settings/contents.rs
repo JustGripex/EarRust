@@ -133,6 +133,7 @@ fn parse_switch(value: &str) -> Option<bool> {
 
 #[cfg(test)]
 mod tests {
+    use super::super::testing::language;
     use super::*;
 
     fn read(text: &str) -> Settings {
@@ -144,7 +145,7 @@ mod tests {
     }
 
     fn all() -> impl Iterator<Item = Settings> {
-        Language::ALL.into_iter().flat_map(|language| {
+        Language::all().flat_map(|language| {
             [(true, true), (true, false), (false, true), (false, false)].map(
                 |(animations, check_updates)| Settings {
                     animations,
@@ -160,7 +161,7 @@ mod tests {
         let settings = read(
             "\u{feff}# comment\r\nfuture = 12\r\n language=TR \r\nanimations = maybe\r\nnonsense",
         );
-        assert_eq!(settings.language, Language::Turkish);
+        assert_eq!(settings.language, language("tr"));
         assert!(settings.animations);
         assert!(!read("\u{feff}animations=0").animations);
     }
@@ -190,7 +191,7 @@ mod tests {
             "",
             "animations = off",
             "animations = off\nanimations = on\nanimations = maybe\n",
-            "language = de\nanimations\n= on\n",
+            "language = xx\nanimations\n= on\n",
             "\u{feff}check_updates=no\r\nlanguage = tr\r\n",
             "a\0n\0i\0m\0=\0\r\0\n\0",
         ] {
@@ -206,7 +207,7 @@ mod tests {
     fn everything_else_stays_as_it_is() {
         let text =
             b"\xef\xbb\xbf; mine\r\nfuture = 12\r\n\r\n  Animations = x\r\n\tanimations=ON  \r\n\
-            # off for now\r\n\xff\xfe raw\r\nlanguage = de\r\nlast";
+            # off for now\r\n\xff\xfe raw\r\nlanguage = xx\r\nlast";
         let contents = Contents::new(text.to_vec());
         assert_eq!(contents.with(contents.settings()).bytes(), text);
 
@@ -217,7 +218,7 @@ mod tests {
         });
         let expected =
             b"\xef\xbb\xbf; mine\r\nfuture = 12\r\n\r\n  Animations = x\r\n\tanimations= off  \r\n\
-            # off for now\r\n\xff\xfe raw\r\nlanguage = de\r\nlast\r\ncheck_updates = off\r\n";
+            # off for now\r\n\xff\xfe raw\r\nlanguage = xx\r\nlast\r\ncheck_updates = off\r\n";
         assert_eq!(
             String::from_utf8_lossy(changed.bytes()),
             String::from_utf8_lossy(expected)
@@ -225,10 +226,24 @@ mod tests {
         assert_eq!(changed.bytes(), expected);
     }
 
+    /// What a version sees that is older than the language.
+    #[test]
+    fn a_language_that_is_not_known_is_the_default_and_stays_in_the_file() {
+        let text = "# EarRust settings\nanimations = on\nlanguage = xx\ncheck_updates = on\n";
+        let before = read(text);
+        assert_eq!(before, Settings::default());
+        let changed = contents(text).with(Settings {
+            animations: false,
+            ..before
+        });
+        let expected = text.replace("animations = on", "animations = off");
+        assert_eq!(String::from_utf8_lossy(changed.bytes()), expected);
+    }
+
     #[test]
     fn of_repeated_keys_the_last_one_counts_and_is_changed() {
         let text = "language = en\nlanguage = tr\n";
-        assert_eq!(read(text).language, Language::Turkish);
+        assert_eq!(read(text).language, language("tr"));
         let changed = contents(text).with(Settings {
             language: Language::System,
             ..Settings::default()

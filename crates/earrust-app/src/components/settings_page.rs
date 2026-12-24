@@ -9,10 +9,9 @@ use gpui::{
 };
 
 use super::footer::version_chip;
-use super::segmented::OnPick;
-use super::{IconButton, OnClick, Segmented, Switch, Typography, UpdateCard, glyph, icon};
+use super::{IconButton, OnClick, OptionTrigger, Switch, Typography, UpdateCard, glyph, icon};
 use crate::flyout::{Layout, SettingsRow};
-use crate::settings::{Language, Settings};
+use crate::settings::Settings;
 use crate::strings::Strings;
 use crate::theme::Theme;
 
@@ -42,7 +41,7 @@ impl SettingsScroll {
             .map(|(row, _)| row)
     }
 
-    fn focus_of(&self, row: SettingsRow) -> Option<&FocusHandle> {
+    pub(super) fn focus_of(&self, row: SettingsRow) -> Option<&FocusHandle> {
         let index = SettingsRow::ALL.iter().position(|other| *other == row)?;
         self.rows.get(index)
     }
@@ -54,6 +53,9 @@ pub struct SettingsPage {
     pub starts_with_windows: bool,
     /// The version that runs.
     pub version: SharedString,
+    pub language: OptionTrigger,
+    /// The list of languages, unfolding under that.
+    pub languages: Option<AnyElement>,
     pub updates: UpdateCard,
     pub scroll: SettingsScroll,
     /// Shows how far the page is scrolled, if it does not fit.
@@ -61,7 +63,6 @@ pub struct SettingsPage {
     pub back_focus: FocusHandle,
     pub on_back: OnClick,
     pub on_animations: OnClick,
-    pub on_language: OnPick,
     pub on_autostart: OnClick,
     pub on_sound_settings: OnClick,
     pub strings: &'static Strings,
@@ -93,12 +94,6 @@ impl RenderOnce for SettingsPage {
                     .child(strings.settings),
             );
 
-        let picked = Language::ALL
-            .iter()
-            .position(|language| *language == self.settings.language)
-            .unwrap_or(0);
-        // Languages are listed under their own names.
-        let languages = [strings.language_system, "English", "Türkçe"];
         let row = |symbol, title: &'static str, line: Option<&'static str>, control| Row {
             symbol,
             title: title.into(),
@@ -139,22 +134,8 @@ impl RenderOnce for SettingsPage {
                 .render(SettingsRow::Autostart, &scroll, &theme),
             )
             .child(divider(&theme))
-            .child(
-                row(
-                    glyph::LANGUAGE,
-                    strings.language,
-                    None,
-                    Segmented::new(
-                        "language",
-                        strings.language,
-                        languages,
-                        picked,
-                        self.on_language,
-                    )
-                    .into_any_element(),
-                )
-                .render(SettingsRow::Language, &scroll, &theme),
-            );
+            .child(self.language)
+            .children(self.languages);
 
         let links = card(&theme).child(
             row(
@@ -235,6 +216,16 @@ pub(super) fn divider(theme: &Theme) -> impl IntoElement + use<> {
         .bg(theme.color.divider)
 }
 
+/// The name of a setting.
+pub(super) fn title(theme: &Theme, text: SharedString) -> gpui::Div {
+    div()
+        .truncate()
+        .text_size(theme.metric.text_body)
+        .line_height(theme.metric.text_body * 1.4)
+        .text_color(theme.color.text)
+        .child(text)
+}
+
 /// The smaller line below the name of a setting.
 pub(super) fn hint(theme: &Theme, text: impl Into<SharedString>) -> gpui::Div {
     div()
@@ -268,14 +259,7 @@ impl Row {
             .min_w_0()
             .flex()
             .flex_col()
-            .child(
-                div()
-                    .truncate()
-                    .text_size(metric.text_body)
-                    .line_height(metric.text_body * 1.4)
-                    .text_color(color.text)
-                    .child(self.title),
-            )
+            .child(title(theme, self.title))
             .children(self.line);
         let texts = match self.spoken {
             Some(spoken) => texts

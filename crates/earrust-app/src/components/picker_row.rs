@@ -4,7 +4,7 @@
 use std::rc::Rc;
 
 use gpui::{
-    AnimationExt, AnyElement, App, ElementId, FocusHandle, InteractiveElement, IntoElement,
+    AnimationExt, AnyElement, App, Div, ElementId, FocusHandle, InteractiveElement, IntoElement,
     MouseButton, MouseDownEvent, MouseMoveEvent, ParentElement, Pixels, Point, RenderOnce, Role,
     SharedString, StatefulInteractiveElement, Styled, Window, div, prelude::FluentBuilder, px,
 };
@@ -148,7 +148,7 @@ impl RenderOnce for PickerRow {
                 },
             )
         });
-        let spring_id = (self.id.clone(), "highlight");
+        let highlight_id = (self.id.clone(), "highlight");
         div()
             .id(self.id)
             .flex_none()
@@ -156,38 +156,19 @@ impl RenderOnce for PickerRow {
             .on_mouse_move(move |event: &MouseMoveEvent, window, cx| {
                 on_hover(event.position, window, cx);
             })
-            .child(
+            .child(highlight(
                 div()
                     .h(layout.device_row_height())
                     .flex()
                     .items_center()
                     .gap(px(4.0))
                     .pr(px(if is_plain { 10.0 } else { 3.0 }))
-                    .rounded(metric.radius_control)
-                    .border_1()
-                    .border_color(if highlighted && theme.high_contrast {
-                        color.focus_ring
-                    } else {
-                        alpha(color.focus_ring, 0.0)
-                    })
                     .child(choice)
-                    .children(options)
-                    .with_spring(
-                        spring_id,
-                        motion::feedback(highlighted),
-                        move |element, highlight| {
-                            element.bg(if theme.high_contrast {
-                                color.row_hover
-                            } else {
-                                mix(
-                                    alpha(color.selection, 0.0),
-                                    color.selection,
-                                    highlight.0.clamp(0.0, 1.0),
-                                )
-                            })
-                        },
-                    ),
-            )
+                    .children(options),
+                highlight_id,
+                highlighted,
+                &theme,
+            ))
             .when_some(self.details, |element, details| {
                 element.child(
                     div()
@@ -198,6 +179,38 @@ impl RenderOnce for PickerRow {
                 )
             })
     }
+}
+
+/// Shows which entry of a list the pointer or the keys are on.
+pub(super) fn highlight(
+    row: Div,
+    id: (ElementId, &'static str),
+    highlighted: bool,
+    theme: &Theme,
+) -> impl IntoElement + use<> {
+    let (color, high_contrast) = (theme.color, theme.high_contrast);
+    row.rounded(theme.metric.radius_control)
+        .border_1()
+        .border_color(if highlighted && high_contrast {
+            color.focus_ring
+        } else {
+            alpha(color.focus_ring, 0.0)
+        })
+        .with_spring(
+            id,
+            motion::feedback(highlighted),
+            move |element, highlight| {
+                element.bg(if high_contrast {
+                    color.row_hover
+                } else {
+                    mix(
+                        alpha(color.selection, 0.0),
+                        color.selection,
+                        highlight.0.clamp(0.0, 1.0),
+                    )
+                })
+            },
+        )
 }
 
 fn badge(text: &'static str, layout: Layout, theme: &Theme) -> impl IntoElement + use<> {
