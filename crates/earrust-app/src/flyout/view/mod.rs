@@ -47,6 +47,9 @@ use crate::wheel::ListScroll;
 /// How far the pages slide while turning. In logical pixels.
 const PAGE_SHIFT: f32 = 36.0;
 
+/// With nothing to measure either, looking after things now and then is enough.
+const LONG_PAUSE: Duration = Duration::from_secs(1);
+
 /// The user is done with the flyout: Escape or a click somewhere else.
 pub enum FlyoutEvent {
     Escape,
@@ -347,6 +350,19 @@ impl FlyoutView {
     /// Whether [`Self::frame`] would find nothing to do.
     pub fn is_idle(&self, now: Instant, cx: &App) -> bool {
         !self.disturbed && !self.was_animating && self.meters_due(now, cx).is_none()
+    }
+
+    /// How long the next [`Self::frame`] can wait, unless the view is notified.
+    /// `None` while something moves.
+    pub fn pause(&self, now: Instant, cx: &App) -> Option<Duration> {
+        let reduce_motion = cx.global::<Theme>().reduce_motion;
+        if self.disturbed || self.was_animating {
+            None
+        } else if self.shows_settings() {
+            Some(LONG_PAUSE)
+        } else {
+            Some(self.clock.until_step(reduce_motion, now))
+        }
     }
 
     fn meters_due(&self, now: Instant, cx: &App) -> Option<Duration> {
