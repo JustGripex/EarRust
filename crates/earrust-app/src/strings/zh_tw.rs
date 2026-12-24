@@ -26,6 +26,8 @@ pub static STRINGS: Strings = Strings {
     back: "返回",
     animations: "動畫效果",
     animations_hint: "EarRust 中的轉場與動態效果",
+    spectrum: "即時頻譜",
+    spectrum_hint: "顯示正在播放的聲音頻率分布",
     volume_sound: "音量變更提示音",
     volume_sound_hint: "以新音量播放 Windows 提示音",
     language: "語言",

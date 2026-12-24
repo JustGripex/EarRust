@@ -125,7 +125,10 @@ impl FlyoutView {
         let info = settings::update_info(updates.read(cx));
         let subscriptions = vec![
             cx.observe_self(Self::redraw_everything),
-            cx.observe(&preferences, |_, _, cx| cx.notify()),
+            cx.observe(&preferences, |this, _, cx| {
+                this.choose_whether_to_listen(cx);
+                cx.notify();
+            }),
             cx.observe_global::<ActiveLanguage>(|this, cx| {
                 this.strings = ActiveLanguage::get(cx).strings;
                 this.pill = pill_text(&this.update_info(cx), this.strings);
@@ -189,6 +192,7 @@ impl FlyoutView {
         this.mixer
             .update(cx, |mixer, _| mixer.take_rejected_route());
         this.sync(window, cx);
+        this.choose_whether_to_listen(cx);
         // Opening the capture takes a moment, about as long as opening the
         // window; the bars should be right as soon as they are visible.
         this.visualizer.follow(this.output.device.as_deref(), now);
@@ -286,6 +290,13 @@ impl FlyoutView {
         self.page.target() == 1.0
     }
 
+    /// Captures the spectrum only while the user wants it and can see it.
+    fn choose_whether_to_listen(&mut self, cx: &App) {
+        let is_wanted = self.preferences.read(cx).settings().spectrum;
+        self.visualizer
+            .listen(is_wanted && !self.shows_settings(), Instant::now());
+    }
+
     fn turn_page(&mut self, settings: bool, window: &mut Window, cx: &mut Context<Self>) {
         if self.shows_settings() == settings {
             return;
@@ -305,6 +316,7 @@ impl FlyoutView {
             Easing::Out,
             Instant::now(),
         );
+        self.choose_whether_to_listen(cx);
         // Keyboard users continue where the other page picks them up.
         let focus = if settings {
             &self.back_focus

@@ -88,6 +88,7 @@ pub mod glyph {
     pub const MUSIC: &str = "\u{E8D6}";
     pub const BACK: &str = "\u{E72B}";
     pub const MOTION: &str = "\u{E945}";
+    pub const SPECTRUM: &str = "\u{E9D9}";
     pub const RINGER: &str = "\u{EA8F}";
     pub const STARTUP: &str = "\u{E7E8}";
     pub const LANGUAGE: &str = "\u{E774}";

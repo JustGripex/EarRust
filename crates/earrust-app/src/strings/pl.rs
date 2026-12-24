@@ -26,6 +26,8 @@ pub static STRINGS: Strings = Strings {
     back: "Wstecz",
     animations: "Animacje",
     animations_hint: "Przejścia i efekty ruchu w EarRust",
+    spectrum: "Widmo na żywo",
+    spectrum_hint: "Pokazuje odtwarzane częstotliwości",
     volume_sound: "Dźwięk przy zmianie głośności",
     volume_sound_hint: "Pozwala usłyszeć nową głośność",
     language: "Język",

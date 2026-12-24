@@ -80,6 +80,10 @@ impl Preferences {
         self.change(Change::Animations(animations), cx);
     }
 
+    pub fn set_spectrum(&mut self, spectrum: bool, cx: &mut Context<Self>) {
+        self.change(Change::Spectrum(spectrum), cx);
+    }
+
     pub fn set_volume_sound(&mut self, volume_sound: bool, cx: &mut Context<Self>) {
         self.change(Change::VolumeSound(volume_sound), cx);
     }

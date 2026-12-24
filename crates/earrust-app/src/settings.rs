@@ -65,6 +65,8 @@ impl Language {
 pub struct Settings {
     /// Deliberately independent of the Windows "Animation effects" setting.
     pub animations: bool,
+    /// Listen to the output for the bars, instead of just knowing how loud it is.
+    pub spectrum: bool,
     /// Let the user hear the new volume of the output.
     pub volume_sound: bool,
     pub language: Language,
@@ -76,6 +78,7 @@ pub struct Settings {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Change {
     Animations(bool),
+    Spectrum(bool),
     VolumeSound(bool),
     Language(Language),
     CheckUpdates(bool),
@@ -85,6 +88,7 @@ impl Default for Settings {
     fn default() -> Self {
         Self {
             animations: true,
+            spectrum: true,
             volume_sound: true,
             language: Language::System,
             check_updates: true,
@@ -96,6 +100,7 @@ impl Settings {
     pub fn with(mut self, change: Change) -> Self {
         match change {
             Change::Animations(on) => self.animations = on,
+            Change::Spectrum(on) => self.spectrum = on,
             Change::VolumeSound(on) => self.volume_sound = on,
             Change::Language(language) => self.language = language,
             Change::CheckUpdates(on) => self.check_updates = on,
@@ -246,20 +251,17 @@ mod tests {
     fn every_combination_survives_a_round_trip() {
         let folder = Folder::new("round-trip");
         let file = folder.file();
-        for animations in [true, false] {
-            for language in Language::all() {
-                for (volume_sound, check_updates) in
-                    [(true, true), (true, false), (false, true), (false, false)]
-                {
-                    let settings = Settings {
-                        animations,
-                        volume_sound,
-                        language,
-                        check_updates,
-                    };
-                    save(&file, settings).expect("writable");
-                    assert_eq!(load(&file).expect("readable"), settings);
-                }
+        for language in Language::all() {
+            for bits in 0..16 {
+                let settings = Settings {
+                    animations: bits & 1 != 0,
+                    spectrum: bits & 2 != 0,
+                    volume_sound: bits & 4 != 0,
+                    language,
+                    check_updates: bits & 8 != 0,
+                };
+                save(&file, settings).expect("writable");
+                assert_eq!(load(&file).expect("readable"), settings);
             }
         }
         let leftovers = fs::read_dir(folder.path().join("nested")).expect("folder");
@@ -271,7 +273,7 @@ mod tests {
         let file = SettingsFile::at(r"C:\no\such\folder\settings.ini");
         assert_eq!(load(&file).expect("no error"), Settings::default());
         assert!(Settings::default().animations);
-        assert!(Settings::default().volume_sound);
+        assert!(Settings::default().spectrum && Settings::default().volume_sound);
     }
 
     #[test]

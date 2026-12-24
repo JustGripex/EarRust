@@ -26,6 +26,8 @@ pub static STRINGS: Strings = Strings {
     back: "Geri",
     animations: "Animasyonlar",
     animations_hint: "EarRust içindeki geçişler ve hareketler",
+    spectrum: "Canlı spektrum",
+    spectrum_hint: "Çalan sesin frekans dağılımını gösterir",
     volume_sound: "Ses değişince uyarı sesi",
     volume_sound_hint: "Yeni düzeyi Windows sesiyle duyurur",
     language: "Dil",
