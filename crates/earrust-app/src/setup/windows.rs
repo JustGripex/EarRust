@@ -300,7 +300,9 @@ impl System for Windows {
         self.guard(exe)?;
         let shortcut = self.guarded_shortcut()?;
         fs::create_dir_all(&self.folders.start_menu)?;
-        shortcut::create(&shortcut, exe)
+        // As it would be started from here: in a sandbox not as the real one.
+        let arguments = processes::command_line(&self.arguments);
+        shortcut::create(&shortcut, exe, &arguments)
     }
 
     fn restore_shortcut(&self, file: Option<&[u8]>) -> io::Result<()> {

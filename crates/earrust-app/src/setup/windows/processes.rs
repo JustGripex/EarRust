@@ -17,7 +17,7 @@ use windows::Win32::System::Threading::{
     STARTUPINFOW, WaitForSingleObject,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
-    FindWindowExW, GetWindowThreadProcessId, PostMessageW, WM_CLOSE,
+    FindWindowExW, GetWindowThreadProcessId, IsWindow, PostMessageW, WM_CLOSE,
 };
 use windows::core::{HRESULT, HSTRING, PCWSTR, PWSTR};
 
@@ -39,11 +39,14 @@ pub struct RunningCopy {
 /// only knows where a program really is, not the way it was started.
 pub fn find(class: &HSTRING, known: &[PathBuf]) -> Vec<RunningCopy> {
     let mut copies: Vec<RunningCopy> = Vec::new();
-    let mut last = None;
-    // SAFETY: the class is a terminated string. A window that is gone
-    // meanwhile only ends the search.
-    while let Ok(window) = unsafe { FindWindowExW(None, last, class, PCWSTR::null()) } {
-        last = Some(window);
+    let windows = all_windows(
+        // SAFETY: the class is a terminated string, and Windows checks the
+        // window.
+        |last| unsafe { FindWindowExW(None, last, class, PCWSTR::null()) }.ok(),
+        // SAFETY: only asks whether there is one.
+        |window| unsafe { IsWindow(Some(window)) }.as_bool(),
+    );
+    for window in windows {
         let id = process_of(window);
         if id == 0 || copies.iter().any(|copy| copy.id == id) {
             continue;
@@ -59,6 +62,32 @@ pub fn find(class: &HSTRING, known: &[PathBuf]) -> Vec<RunningCopy> {
         }
     }
     copies
+}
+
+/// All windows that a search finds, each one `after` the last. If that is gone
+/// meanwhile, Windows ends the search as if there were no more, so it begins
+/// anew.
+fn all_windows(
+    after: impl Fn(Option<HWND>) -> Option<HWND>,
+    exists: impl Fn(HWND) -> bool,
+) -> Vec<HWND> {
+    /// Far more often than programs end in the time that this takes.
+    const ATTEMPTS: usize = 10;
+
+    let mut windows = Vec::new();
+    for _ in 0..ATTEMPTS {
+        let mut last = None;
+        while let Some(window) = after(last) {
+            if !windows.contains(&window) {
+                windows.push(window);
+            }
+            last = Some(window);
+        }
+        if last.is_none_or(&exists) {
+            break;
+        }
+    }
+    windows
 }
 
 /// 0 if the window is gone.
@@ -197,6 +226,25 @@ mod tests {
         let missing = std::env::temp_dir().join("earrust-that-does-not-exist.exe");
         let error = start(&missing, &[]).expect_err("missing");
         assert_eq!(error.kind(), io::ErrorKind::NotFound);
+    }
+
+    #[test]
+    fn a_window_that_goes_during_the_search_does_not_end_it() {
+        let window = |number: usize| HWND(number as *mut _);
+        // The first one is gone as soon as it was found.
+        let there = std::cell::RefCell::new(vec![window(1), window(2), window(3)]);
+        let after = |last: Option<HWND>| {
+            let mut there = there.borrow_mut();
+            let Some(last) = last else {
+                return there.first().copied();
+            };
+            there.retain(|it| *it != window(1));
+            let at = there.iter().position(|it| *it == last)?;
+            there.get(at + 1).copied()
+        };
+        let found = all_windows(after, |it| there.borrow().contains(&it));
+        assert_eq!(found, [window(1), window(2), window(3)]);
+        assert!(all_windows(|_| None, |_| true).is_empty());
     }
 
     /// As with a copy that runs with administrator rights, if those keep us

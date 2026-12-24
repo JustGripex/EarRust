@@ -5,6 +5,8 @@ use std::io::{self, Write};
 use std::path::PathBuf;
 use std::sync::Arc;
 
+use windows::Win32::System::Threading::SetProcessShutdownParameters;
+
 use super::layout::Folders;
 use super::ui::{self, Look, Mode};
 use super::{
@@ -53,11 +55,23 @@ impl Setup {
             }
         };
         if self.is_quiet {
+            end_last();
             return run_quietly(&system, self.mode);
         }
         let look = Look::new(settings_in(system.folders()), language, theme);
         ui::run(Arc::new(system), self.mode, look)
     }
+}
+
+/// Asks Windows to end this process after all others when the user signs out. It
+/// has no window that could be asked to wait or show why, so it is just ended
+/// when its turn comes, and until then it can finish.
+fn end_last() {
+    /// The lowest that a program may have; ordinary ones have 0x280.
+    const LEVEL: u32 = 0x100;
+    // SAFETY: only takes numbers, and concerns nothing but this process.
+    // Without it there is less time, and that is all.
+    let _ = unsafe { SetProcessShutdownParameters(LEVEL, 0) };
 }
 
 /// What the user has set, or the defaults. Only reads: a setup leaves nothing
