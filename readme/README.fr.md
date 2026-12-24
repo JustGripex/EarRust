@@ -111,10 +111,10 @@ l’option est activée, quittez EarRust et supprimez le fichier.
 ### Désinstallation
 
 Dans Windows, ouvrez **Paramètres > Applications > Applications installées** et désinstallez EarRust. Vos
-paramètres sont conservés, sauf si vous cochez la case qui les supprime. Un programme en cours
-d’exécution ne peut pas se supprimer lui-même : un seul fichier nommé `EarRust-uninstall-<nombre>.exe`
-reste donc dans le dossier des fichiers temporaires jusqu’à ce que Windows le nettoie ou que la prochaine
-installation le supprime.
+paramètres sont conservés, sauf si vous activez « Supprimer aussi mes paramètres ». Un programme en
+cours d’exécution ne peut pas se supprimer lui-même : un seul fichier nommé
+`EarRust-uninstall-<nombre>.exe` reste donc dans le dossier des fichiers temporaires jusqu’à ce que
+Windows le nettoie ou que la prochaine installation le supprime.
 
 ## 🧪 Essayer sans toucher aux vrais périphériques
 
@@ -133,7 +133,7 @@ installation le supprime.
 | `--lang tr`, `--lang de`, `--lang zh-CN` … | Fixe la langue |
 | `--install` | Ouvre la fenêtre d’installation |
 | `--uninstall` | Ouvre la fenêtre de désinstallation |
-| `--quiet` | Avec `--install` ou `--uninstall` : effectue l’opération sans fenêtre |
+| `--quiet` | Avec `--install` ou `--uninstall` : effectue l’opération sans fenêtre ; les paramètres sont toujours conservés |
 
 Les trois dernières options appartiennent au programme d’installation et modifient l’EarRust installé. Une
 instance lancée avec les autres options est distincte de l’EarRust que vous utilisez normalement ; les

@@ -111,10 +111,10 @@ Sie „Mit Windows starten“ aus, falls es eingeschaltet ist, beenden EarRust u
 ### Deinstallieren
 
 Öffnen Sie in Windows **Einstellungen > Apps > Installierte Apps** und deinstallieren Sie EarRust dort.
-Ihre Einstellungen bleiben erhalten, es sei denn, Sie setzen das Häkchen zum Löschen. Ein laufendes
-Programm kann sich nicht selbst löschen, deshalb bleibt im Ordner für temporäre Dateien eine einzelne
-Datei namens `EarRust-uninstall-<Zahl>.exe` zurück, bis Windows sie aufräumt oder das nächste Setup sie
-entfernt.
+Ihre Einstellungen bleiben erhalten, es sei denn, Sie schalten „Auch meine Einstellungen löschen“ ein.
+Ein laufendes Programm kann sich nicht selbst löschen, deshalb bleibt im Ordner für temporäre Dateien
+eine einzelne Datei namens `EarRust-uninstall-<Zahl>.exe` zurück, bis Windows sie aufräumt oder das
+nächste Setup sie entfernt.
 
 ## 🧪 Ausprobieren, ohne echte Geräte anzutasten
 
@@ -133,7 +133,7 @@ entfernt.
 | `--lang tr`, `--lang de`, `--lang zh-CN` … | Legt die Sprache fest |
 | `--install` | Öffnet das Setup-Fenster |
 | `--uninstall` | Öffnet das Fenster zum Deinstallieren |
-| `--quiet` | Zusammen mit `--install` oder `--uninstall`: erledigt es ohne Fenster |
+| `--quiet` | Zusammen mit `--install` oder `--uninstall`: erledigt es ohne Fenster; die Einstellungen bleiben immer erhalten |
 
 Die letzten drei Optionen gehören zum Setup und verändern das installierte EarRust. Eine mit den anderen
 Optionen gestartete Instanz ist von dem EarRust getrennt, das Sie normalerweise verwenden; beide können

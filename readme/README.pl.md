@@ -110,8 +110,8 @@ systemem Windows”, jeśli jest włączone, zamknij EarRust i usuń plik.
 ### Odinstalowywanie
 
 W systemie Windows otwórz **Ustawienia > Aplikacje > Zainstalowane aplikacje** i tam odinstaluj EarRust.
-Twoje ustawienia zostają, chyba że zaznaczysz pole ich usunięcia. Działający program nie może usunąć sam
-siebie, dlatego w folderze plików tymczasowych pozostaje jeden plik o nazwie
+Twoje ustawienia zostają, chyba że włączysz „Usuń też moje ustawienia”. Działający program nie może
+usunąć sam siebie, dlatego w folderze plików tymczasowych pozostaje jeden plik o nazwie
 `EarRust-uninstall-<liczba>.exe`, dopóki nie posprząta go system Windows albo nie usunie następna
 instalacja.
 
@@ -132,7 +132,7 @@ instalacja.
 | `--lang tr`, `--lang de`, `--lang zh-CN` … | Ustala język na stałe |
 | `--install` | Otwiera okno instalacji |
 | `--uninstall` | Otwiera okno odinstalowywania |
-| `--quiet` | Razem z `--install` lub `--uninstall`: wykonuje to bez okna |
+| `--quiet` | Razem z `--install` lub `--uninstall`: wykonuje to bez okna; ustawienia zawsze zostają |
 
 Trzy ostatnie opcje należą do instalatora i zmieniają zainstalowany program EarRust. Kopia uruchomiona z
 pozostałymi opcjami jest niezależna od programu EarRust używanego na co dzień; obie mogą działać obok

@@ -109,9 +109,9 @@ delete the file.
 ### Uninstalling
 
 Open **Settings > Apps > Installed apps** in Windows and uninstall EarRust there. Your settings are kept
-unless you tick the box to delete them. A running program cannot delete itself, so a single file named
-`EarRust-uninstall-<number>.exe` stays in the folder for temporary files until Windows cleans it up or
-the next setup removes it.
+unless you turn on "Also delete my settings". A running program cannot delete itself, so a single file
+named `EarRust-uninstall-<number>.exe` stays in the folder for temporary files until Windows cleans it up
+or the next setup removes it.
 
 ## 🧪 Trying it without touching real devices
 
@@ -130,7 +130,7 @@ the next setup removes it.
 | `--lang tr`, `--lang de`, `--lang zh-CN` … | Fixes the language |
 | `--install` | Opens the setup window |
 | `--uninstall` | Opens the uninstall window |
-| `--quiet` | Together with `--install` or `--uninstall`: does it without a window |
+| `--quiet` | Together with `--install` or `--uninstall`: does it without a window; the settings are always kept |
 
 The last three options belong to the setup and change the installed EarRust. A copy started with the
 other options is separate from the EarRust you normally run; the two can run side by side.

@@ -111,8 +111,8 @@ Dosyayı kalıcı duracağı bir klasöre koyun, çünkü güncellemeler dosyay�
 
 ### Kaldırma
 
-Windows'ta **Ayarlar > Uygulamalar > Yüklü uygulamalar** bölümünü açıp EarRust'ı kaldırın. Silinmeleri
-için kutuyu işaretlemediğiniz sürece ayarlarınız korunur. Çalışan bir program kendini silemediği için
+Windows'ta **Ayarlar > Uygulamalar > Yüklü uygulamalar** bölümünü açıp EarRust'ı kaldırın. "Ayarlarımı da
+sil" seçeneğini açmadığınız sürece ayarlarınız korunur. Çalışan bir program kendini silemediği için
 geçici dosyalar klasöründe `EarRust-uninstall-<sayı>.exe` adlı tek bir dosya kalır; onu Windows zamanla
 ya da bir sonraki kurulum siler.
 
@@ -133,7 +133,7 @@ ya da bir sonraki kurulum siler.
 | `--lang tr`, `--lang de`, `--lang zh-CN` … | Dili sabitler |
 | `--install` | Kurulum penceresini açar |
 | `--uninstall` | Kaldırma penceresini açar |
-| `--quiet` | `--install` ya da `--uninstall` ile birlikte: işi pencere açmadan yapar |
+| `--quiet` | `--install` ya da `--uninstall` ile birlikte: işi pencere açmadan yapar; ayarlar her zaman korunur |
 
 Son üç seçenek kuruluma aittir ve kurulu EarRust'ı değiştirir. Diğer seçeneklerle başlayan kopya, asıl
 çalışan EarRust'tan ayrı sayılır; ikisi yan yana çalışabilir.

@@ -111,10 +111,10 @@ está activado, cierra EarRust y elimina el archivo.
 ### Desinstalar
 
 Abre **Configuración > Aplicaciones > Aplicaciones instaladas** en Windows y desinstala EarRust desde
-ahí. Tu configuración se conserva, a menos que marques la casilla para eliminarla. Un programa en
-ejecución no puede eliminarse a sí mismo, así que en la carpeta de archivos temporales queda un único
-archivo llamado `EarRust-uninstall-<número>.exe` hasta que Windows la limpie o lo quite el próximo
-instalador.
+ahí. Tu configuración se conserva, a menos que actives «Eliminar también mi configuración». Un
+programa en ejecución no puede eliminarse a sí mismo, así que en la carpeta de archivos temporales queda
+un único archivo llamado `EarRust-uninstall-<número>.exe` hasta que Windows la limpie o lo quite el
+próximo instalador.
 
 ## 🧪 Probarlo sin tocar los dispositivos reales
 
@@ -133,7 +133,7 @@ instalador.
 | `--lang tr`, `--lang de`, `--lang zh-CN` … | Fija el idioma |
 | `--install` | Abre la ventana de instalación |
 | `--uninstall` | Abre la ventana de desinstalación |
-| `--quiet` | Junto con `--install` o `--uninstall`: lo hace sin mostrar una ventana |
+| `--quiet` | Junto con `--install` o `--uninstall`: lo hace sin mostrar una ventana; la configuración siempre se conserva |
 
 Las tres últimas opciones pertenecen al instalador y modifican el EarRust instalado. Una copia iniciada
 con las demás opciones es independiente del EarRust que usas normalmente; las dos pueden ejecutarse a la
