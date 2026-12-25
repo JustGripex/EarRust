@@ -2,6 +2,7 @@
 //! shell callbacks into [`TrayEvent`]s and shows the context menu.
 
 mod glyph;
+mod hover;
 
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
@@ -37,6 +38,7 @@ use crate::platform::taskbar;
 use crate::strings::Strings;
 use glyph::Icon;
 pub use glyph::Speaker;
+use hover::{DWELL, Hover, Point, Verdict};
 
 /// Shell callbacks for our icon.
 const WM_TRAY: u32 = WM_APP + 1;
@@ -46,6 +48,8 @@ const ICON_ID: u32 = 1;
 /// Tries again to put the icon in place after the shell refused.
 const RETRY_TIMER: usize = 1;
 const RETRY_INTERVAL_MS: u32 = 3000;
+/// Runs while the pointer is arriving on the icon.
+const DWELL_TIMER: usize = 2;
 const NIN_KEYSELECT: u32 = NIN_SELECT | 1;
 /// The shell occasionally reports one click twice.
 const DUPLICATE_CLICK: Duration = Duration::from_millis(80);
@@ -60,7 +64,7 @@ pub enum TrayEvent {
     Click,
     /// Another instance was started.
     Show,
-    /// The pointer moved over the icon.
+    /// The pointer came to rest on the icon.
     Hover,
     /// The wheel turned over the icon, in notches; positive is up.
     Wheel(f32),
@@ -100,8 +104,9 @@ struct TrayState {
     registration: Cell<Registration>,
     taskbar_created: u32,
     last_click: Cell<Option<Instant>>,
-    /// Whether raw mouse input is on, i.e. the pointer is over the icon.
-    hovering: Cell<bool>,
+    /// Raw mouse input is on as long as the pointer is over the icon.
+    hover: Cell<Hover>,
+    dwell_began: Cell<Instant>,
     /// The icon was taken away for good; nothing may bring it back.
     removed: Cell<bool>,
 }
@@ -133,7 +138,8 @@ impl Tray {
                 // Broadcast when Explorer (re)starts and has lost all icons.
                 taskbar_created: RegisterWindowMessageW(w!("TaskbarCreated")),
                 last_click: Cell::new(None),
-                hovering: Cell::new(false),
+                hover: Cell::default(),
+                dwell_began: Cell::new(Instant::now()),
                 removed: Cell::new(false),
             });
             // Top-level rather than message-only: broadcasts such as
@@ -311,9 +317,7 @@ impl TrayState {
                     self.emit(TrayEvent::Menu(choice));
                 }
             }
-            WM_MOUSEMOVE if !self.hovering.get() && self.start_hovering() => {
-                self.emit(TrayEvent::Hover);
-            }
+            WM_MOUSEMOVE if !self.hover.get().is_over() => self.start_hovering(),
             _ => {}
         }
     }
@@ -321,10 +325,10 @@ impl TrayState {
     /// The shell does not forward the wheel. While the pointer is over the
     /// icon we listen to raw mouse input instead; it also tells us when the
     /// pointer leaves, so nothing keeps running afterwards.
-    fn start_hovering(&self) -> bool {
-        if !self.is_pointer_on_icon() {
-            return false;
-        }
+    fn start_hovering(&self) {
+        let Some((pointer, _)) = self.pointer_on_icon() else {
+            return;
+        };
         let device = RAWINPUTDEVICE {
             usUsagePage: 1, // Generic desktop controls.
             usUsage: 2,     // Mouse.
@@ -334,22 +338,55 @@ impl TrayState {
         let registered =
             unsafe { RegisterRawInputDevices(&[device], size_of::<RAWINPUTDEVICE>() as u32) }
                 .is_ok();
-        self.hovering.set(registered);
-        registered
+        if registered {
+            self.hover.set(Hover::Arriving(pointer));
+            self.start_dwell();
+        }
+    }
+
+    fn start_dwell(&self) {
+        self.dwell_began.set(Instant::now());
+        unsafe {
+            let dwell = DWELL.as_millis() as u32;
+            SetTimer(Some(self.hwnd.get()), DWELL_TIMER, dwell, None);
+        }
+    }
+
+    fn stop_dwell(&self) {
+        unsafe {
+            let _ = KillTimer(Some(self.hwnd.get()), DWELL_TIMER);
+        }
+    }
+
+    fn on_dwell(&self) {
+        // Timers repeat unless told otherwise.
+        self.stop_dwell();
+        let took = self.dwell_began.get().elapsed();
+        let (hover, verdict) = (self.hover.get()).after_dwell(took, self.pointer_on_icon());
+        if hover.is_over() {
+            self.hover.set(hover);
+        } else {
+            self.stop_hovering();
+        }
+        match verdict {
+            Verdict::Nothing => {}
+            Verdict::Wait => self.start_dwell(),
+            Verdict::Prepare => self.emit(TrayEvent::Hover),
+        }
     }
 
     /// Asked anew each time, since icons move and other windows cover them.
-    fn is_pointer_on_icon(&self) -> bool {
+    fn pointer_on_icon(&self) -> Option<(Point, Rect)> {
         let mut pointer = POINT::default();
-        unsafe { GetCursorPos(&mut pointer) }.is_ok()
-            && self
-                .icon_rect()
-                .is_some_and(|rect| rect.contains(pointer.x, pointer.y))
-            && taskbar::is_at(pointer)
+        unsafe { GetCursorPos(&mut pointer) }.ok()?;
+        let icon = self.icon_rect()?;
+        (icon.contains(pointer.x, pointer.y) && taskbar::is_at(pointer))
+            .then_some(((pointer.x, pointer.y), icon))
     }
 
     fn stop_hovering(&self) {
-        if self.hovering.take() {
+        if self.hover.take().is_over() {
+            self.stop_dwell();
             let device = RAWINPUTDEVICE {
                 usUsagePage: 1,
                 usUsage: 2,
@@ -365,10 +402,10 @@ impl TrayState {
     fn on_raw_input(&self, input: HRAWINPUT) {
         // Raw input arrives wherever the pointer is, so this has to make sure
         // that the wheel is really meant for the icon.
-        if !self.hovering.get() {
+        if !self.hover.get().is_over() {
             return;
         }
-        if !self.is_pointer_on_icon() {
+        if self.pointer_on_icon().is_none() {
             self.stop_hovering();
         } else if let Some(delta) = wheel_delta(input) {
             self.emit(TrayEvent::Wheel(f32::from(delta) / WHEEL_DELTA as f32));
@@ -401,6 +438,7 @@ impl TrayState {
                 return false;
             }
             WM_TIMER if wparam.0 == RETRY_TIMER => self.sync(),
+            WM_TIMER if wparam.0 == DWELL_TIMER => self.on_dwell(),
             WM_DISPLAYCHANGE => {
                 self.sync(); // The taskbar may have a different scale now.
                 self.emit(TrayEvent::EnvironmentChanged);

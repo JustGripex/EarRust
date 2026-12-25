@@ -3,6 +3,7 @@
 
 mod click_guard;
 mod device_name;
+mod grace;
 mod layout;
 mod moves;
 mod nap;

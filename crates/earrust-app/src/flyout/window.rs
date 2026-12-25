@@ -17,6 +17,7 @@ use gpui::{
 };
 
 use super::click_guard::ClickGuard;
+use super::grace::Grace;
 use super::layout::Layout;
 use super::nap::nap;
 use super::position::{Anchor, Rect};
@@ -26,19 +27,8 @@ use crate::motion::{self, Easing, Tween};
 use crate::platform::{taskbar, window_fx::NativeWindow};
 use crate::theme::Theme;
 
-/// How long the graphics device is kept after closing (or after hovering the
-/// tray icon), so opening again is instant. Releasing it frees most memory.
-const GRAPHICS_GRACE: Duration = Duration::from_secs(20);
-
 /// Longest wait for the display before going on without it.
 const FRAME_TIMEOUT: Duration = Duration::from_millis(100);
-
-enum Signal {
-    /// `wanted` changed or the graphics device will be needed soon.
-    Wake,
-    /// The grace period is over.
-    Expired,
-}
 
 pub struct Flyout {
     mixer: Entity<Mixer>,
@@ -61,7 +51,8 @@ pub struct Flyout {
     theme_changed: bool,
     /// Whether the last frame has left the window where it is going to stay.
     at_rest: bool,
-    signals: Sender<Signal>,
+    /// `wanted` changed or the graphics device will be needed soon.
+    signals: Sender<()>,
     /// Ends a nap of the loop, see [`Next::Nap`].
     alarm: Sender<()>,
     alarms: Receiver<()>,
@@ -145,7 +136,7 @@ impl Flyout {
             self.wanted = true;
             self.requested = Some(Instant::now());
             self.retarget(cx);
-            self.signal(Signal::Wake);
+            self.signal();
         }
     }
 
@@ -164,7 +155,7 @@ impl Flyout {
     /// Gets the graphics device ready because a click is likely to follow.
     pub fn prepare(&self) {
         if !self.wanted {
-            self.signal(Signal::Wake);
+            self.signal();
         }
     }
 
@@ -192,9 +183,9 @@ impl Flyout {
         taskbar::anchor((self.icon_rect)())
     }
 
-    fn signal(&self, signal: Signal) {
+    fn signal(&self) {
         // Only fails once the loop has ended, i.e. at shutdown.
-        let _ = self.signals.try_send(signal);
+        let _ = self.signals.try_send(());
     }
 
     /// Ends the nap of the loop. Whatever makes [`Self::is_idle`] false, other
@@ -370,20 +361,26 @@ impl FocusGuard {
 }
 
 /// The owning loop; ends together with the [`Flyout`].
-async fn run(this: WeakEntity<Flyout>, signals: Receiver<Signal>, cx: &mut AsyncApp) {
+async fn run(this: WeakEntity<Flyout>, signals: Receiver<()>, cx: &mut AsyncApp) {
+    let timer = cx.background_executor().clone();
     let mut graphics = false;
+    let mut grace = Grace::default();
     loop {
-        match signals.recv().await {
-            Err(_) => return,
-            Ok(Signal::Wake) => {}
-            Ok(Signal::Expired) => {
-                if graphics {
-                    // Fails only if a window exists, which this loop rules out.
-                    graphics = cx
-                        .update(|cx| cx.request_windowing(WindowingRequest::Headless))
-                        .await
-                        .is_err();
-                }
+        let signal = signals.recv();
+        let signal = match grace.left(Instant::now()) {
+            Some(left) => signal.with_timeout(left, &timer).await,
+            None => Ok(signal.await),
+        };
+        match signal {
+            Ok(Ok(())) => {}
+            Ok(Err(_)) => return,
+            Err(_) => {
+                grace.end();
+                // Fails only if a window exists, which this loop rules out.
+                graphics = cx
+                    .update(|cx| cx.request_windowing(WindowingRequest::Headless))
+                    .await
+                    .is_err();
                 continue;
             }
         }
@@ -399,7 +396,9 @@ async fn run(this: WeakEntity<Flyout>, signals: Receiver<Signal>, cx: &mut Async
                 }
             }
         }
+        let mut was_shown = false;
         while this.read_with(cx, |this, _| this.wanted).unwrap_or(false) {
+            was_shown = true;
             if let Err(error) = show(&this, cx).await {
                 eprintln!("earrust: the flyout failed: {error:#}");
                 let _ = this.update(cx, |this, cx| this.close(cx));
@@ -407,14 +406,7 @@ async fn run(this: WeakEntity<Flyout>, signals: Receiver<Signal>, cx: &mut Async
         }
         // Wakes from before this point have been served.
         while signals.try_recv().is_ok() {}
-        let Ok(sender) = this.read_with(cx, |this, _| this.signals.clone()) else {
-            return;
-        };
-        cx.spawn(async move |cx| {
-            cx.background_executor().timer(GRAPHICS_GRACE).await;
-            let _ = sender.try_send(Signal::Expired);
-        })
-        .detach();
+        grace.grant(was_shown, Instant::now());
     }
 }
 

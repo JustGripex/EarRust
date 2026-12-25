@@ -220,13 +220,14 @@ impl Shell {
             return;
         }
         match event {
-            TrayEvent::Press => self.flyout.update(cx, |flyout, _| flyout.press_icon()),
+            TrayEvent::Press => {
+                self.flyout.update(cx, |flyout, _| flyout.press_icon());
+                // The click is only complete when the button is up again.
+                self.expect_click(cx);
+            }
             TrayEvent::Click => self.flyout.update(cx, |flyout, cx| flyout.click_icon(cx)),
             TrayEvent::Show => self.flyout.update(cx, |flyout, cx| flyout.open(cx)),
-            TrayEvent::Hover => {
-                self.flyout.read(cx).prepare();
-                self.prefetch_icons(cx);
-            }
+            TrayEvent::Hover => self.expect_click(cx),
             TrayEvent::Wheel(notches) => {
                 if let Some(delta) = self.wheel.push(notches) {
                     self.nudge_default_device(delta, cx);
@@ -280,6 +281,11 @@ impl Shell {
         if changed {
             VolumeSound::follow(Adjustment::Step, cx);
         }
+    }
+
+    fn expect_click(&self, cx: &App) {
+        self.flyout.read(cx).prepare();
+        self.prefetch_icons(cx);
     }
 
     /// Has the icons ready by the time the flyout opens.
