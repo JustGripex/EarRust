@@ -398,6 +398,9 @@ ICONS = {
     "M-7.5 4h3.2M-.7 4h8.2M-4.3 4a1.8 1.8 0 1 0 3.6 0a1.8 1.8 0 1 0-3.6 0",
     "back": "M7.5 0H-7M-.4-6.6L-7 0l6.6 6.6",
     "motion": "M-2.6-7h6.2L2-2.6h3.6L-3.2 7.2l.9-5.7h-2.9z",
+    "spectrum": "M-5.2-6.6H5.2a1.4 1.4 0 0 1 1.4 1.4V5.2a1.4 1.4 0 0 1-1.4 1.4H-5.2"
+    "a1.4 1.4 0 0 1-1.4-1.4V-5.2a1.4 1.4 0 0 1 1.4-1.4zM-4.4 .4h2L-.9-3.1 1.1 3.2 2.5 .4h2",
+    "ringer": "M-6.3 4.1H6.3L5.3 2.3V-2a5.3 5.3 0 0 0-10.6 0V2.3zM-1.9 4.3a1.9 1.9 0 0 0 3.8 0",
     "startup": "M0-6.4V.1M-3.2-4.9a6.6 6.6 0 1 0 6.4 0",
     "language": "M-7 0a7 7 0 1 0 14 0a7 7 0 1 0-14 0M-3.2 0a3.2 7 0 1 0 6.4 0a3.2 7 0 1 0-6.4 0"
     "M-6.6-2.3H6.6M-6.6 2.3H6.6",
@@ -1262,21 +1265,32 @@ def settings_header(pic):
     )
 
 
-def settings_options(pic):
-    """The first two rows of the first card, and the lines below them."""
+# The rows with a switch in the first card, as in components/settings_page.rs:
+# symbol, text and whether it is on. The language follows below them.
+SWITCHES = [
+    ("motion", "animations", True),
+    ("spectrum", "spectrum", True),
+    ("ringer", "volume_sound", True),
+    ("startup", "autostart", False),
+]
+# A row and the line below it.
+ROW = 59
+
+
+def settings_options(pic, scrolled=0):
+    """The rows of the first card without the language that is chosen. So many
+    of them are scrolled out of the picture."""
     texts = pic.texts
-    return "".join(
-        [
-            setting(pic, 49, "motion", texts("animations"), texts("animations_hint")),
-            switch(pic, 78, True),
-            pic.rect(13, 107, 346, 1, pic.fill("divider")),
-            setting(pic, 108, "startup", texts("autostart"), texts("autostart_hint")),
-            switch(pic, 137, False),
-            pic.rect(13, 166, 346, 1, pic.fill("divider")),
-            pic.icon("language", 34.5, 196, "secondary"),
-            pic.text(texts("language"), 54, 167 + TITLE, "text", 13, 260),
-        ]
-    )
+    parts = []
+    y = 49
+    for symbol, name, on in SWITCHES[scrolled:]:
+        parts.append(setting(pic, y, symbol, texts(name), texts(f"{name}_hint")))
+        parts.append(switch(pic, y + 29, on))
+        parts.append(pic.rect(13, y + 58, 346, 1, pic.fill("divider")))
+        y += ROW
+    parts.append(pic.icon("language", 34.5, y + 29, "secondary"))
+    parts.append(pic.text(texts("language"), 54, y + TITLE, "text", 13, 260))
+    return "".join(parts)
 
 
 def button(pic, label, middle, *, primary=False, enabled=True, hovered=None):
@@ -1308,11 +1322,15 @@ def automatic_checks(pic, y):
     return row + switch(pic, y + 29, True)
 
 
+UPDATES = 234
+
+
 def updates_card(pic, *faces):
-    """components/update_card.rs, 119 px high from 234."""
+    """components/update_card.rs, 119 px high from `UPDATES`, which is where it
+    is with two rows of the page scrolled away."""
     return "".join(
         [
-            pic.bordered(12, 234, 348, 119, "card", "card_border", 8),
+            pic.bordered(12, UPDATES, 348, 119, "card", "card_border", 8),
             pic.icon("update", 34.5, 264, "secondary"),
             *faces,
             pic.rect(13, 293, 346, 1, pic.fill("divider")),
@@ -1348,11 +1366,14 @@ def settings(texts, palette, names):
     if pick > 5:
         # `centered` in flyout/view/languages.rs, in whole entries.
         scrolled = min(content - height, 34 * round((4 + 34 * (pick + 0.5) - height / 2) / 34))
-    page = 118
+    # The row of the language, and the end of the card below it.
+    row = 49 + ROW * len(SWITCHES)
+    end = row + 58
+    page = row - 49
 
-    body = [pic.bordered(12, 48, 348, 178 + height, "card", "card_border", 8)]
+    body = [pic.bordered(12, 48, 348, end + 1 - 48 + height, "card", "card_border", 8)]
     hover = pic.shown((1.2, 2.4))
-    body.append(pic.group(hover, pic.rect(17, 171, 338, 50, pic.fill("hover"), 6)))
+    body.append(pic.group(hover, pic.rect(17, row + 4, 338, 50, pic.fill("hover"), 6)))
     body.append(settings_options(pic))
     # Chosen at once, but back to the beginning of the story step by step.
     for value, span, rise, fall in (
@@ -1361,17 +1382,17 @@ def settings(texts, palette, names):
     ):
         seen = pic.shown(span, rise=rise, fall=fall)
         body.append(
-            pic.group(seen, pic.text(value, 54, 167 + HINT, "muted", 12, 260))
+            pic.group(seen, pic.text(value, 54, row + HINT, "muted", 12, 260))
         )
     for symbol, span in (("down", (chosen, opened)), ("up", (opened, chosen))):
         seen = pic.shown(span, rise=0, fall=0)
-        body.append(pic.group(seen, pic.icon(symbol, 334.2, 196, "secondary")))
+        body.append(pic.group(seen, pic.icon(symbol, 334.2, row + 29, "secondary")))
 
     # components/option_picker.rs, 34 px each, scrolled within the card.
-    top = 225 + 4
+    top = end + 4
     arrive = 4.3
     seen_at = top + 34 * pick - scrolled
-    pointer_y = 200
+    pointer_y = row + 33
     row_at = (pointer_y + page - top + scrolled) // 34
     way = [(0, 0), (3.5, row_at)]
     if row_at != pick:
@@ -1390,7 +1411,7 @@ def settings(texts, palette, names):
     # flyout/scroll.rs: where the list is, 3 px wide at the edge of the card.
     track = height - 8
     length = track * height / content
-    thumb = pic.rect(353, 229, 3, length, pic.fill("scrollbar"), 1.5)
+    thumb = pic.rect(353, top, 3, length, pic.fill("scrollbar"), 1.5)
     if scrolled:
         way_down = (track - length) * scrolled / (content - height)
         thumb = pic.group(
@@ -1399,7 +1420,7 @@ def settings(texts, palette, names):
             thumb,
         )  # fmt: skip
     pic.defs.append(
-        f'<clipPath id="l"><rect x="13" y="225" width="346" height="{height}"/></clipPath>'
+        f'<clipPath id="l"><rect x="13" y="{end}" width="346" height="{height}"/></clipPath>'
     )
     body.append(
         pic.group(
@@ -1419,21 +1440,24 @@ def settings(texts, palette, names):
             ]
         )
 
-    edge = "M13.3 221a8 8 0 0 0 7.2 4.5h331a8 8 0 0 0 7.2-4.5"
+    edge = f"M13.3 {end - 4}a8 8 0 0 0 7.2 4.5h331a8 8 0 0 0 7.2-4.5"
     body.append(
         pic.group(
             slide(height),
-            pic.rect(0, 221, WIDTH, 200, pic.fill("surface")),
+            pic.rect(0, end - 4, WIDTH, 200, pic.fill("surface")),
             f'<path d="{edge}" class="{pic.both("card", "card_border")}"/>',
-            updates_card(pic, idle_face(pic)),
+            pic.group(
+                f' transform="translate(0 {end + 1 + 8 - UPDATES})"',
+                updates_card(pic, idle_face(pic)),
+            ),
         )
     )
     # The page scrolls along, so that the list is in view.
     pic.add(pic.group(slide(-page), *body), settings_header(pic))
     target = seen_at - page + 18
     pic.pointer(
-        (0.4, 320, 320), (1.3, 215, pointer_y), (3.5, 215, pointer_y), (arrive, 190, target),
-        (5.3, 190, target), (6.2, 320, 320),
+        (0.4, 320, 20), (1.3, 215, pointer_y), (3.5, 215, pointer_y), (arrive, 190, target),
+        (5.3, 190, target), (6.2, 320, 20),
         clicks=[(opened - 0.05, 215, pointer_y), (chosen - 0.05, 190, target)],
     )  # fmt: skip
     return pic.svg(texts("settings")), pic
@@ -1519,8 +1543,11 @@ def update(texts, palette):
         )
     )
 
-    pic.add(settings_header(pic), pic.bordered(12, 48, 348, 178, "card", "card_border", 8))
-    pic.add(settings_options(pic), pic.icon("down", 334.2, 196, "secondary"))
+    # The page is higher than the picture, which is about its second card. So the
+    # first two rows are above it, and the first card begins below the header.
+    pic.add(pic.bordered(12, 38, 348, 188, "card", "card_border", 8), settings_header(pic))
+    pic.add(pic.rect(13, 48, 346, 1, pic.fill("divider")))
+    pic.add(settings_options(pic, scrolled=2), pic.icon("down", 334.2, 196, "secondary"))
     pic.add(pic.text(texts("language_system"), 54, 167 + HINT, "muted", 12, 260))
     pic.add(updates_card(pic, *faces))
     first, second = 322, (download_at + 349) / 2 + 8
