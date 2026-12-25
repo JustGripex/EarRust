@@ -362,7 +362,11 @@ impl TrayState {
         // Timers repeat unless told otherwise.
         self.stop_dwell();
         let took = self.dwell_began.get().elapsed();
-        let (hover, verdict) = (self.hover.get()).after_dwell(took, self.pointer_on_icon());
+        // The order matters: the shell call in here can re-enter the window
+        // procedure, where a click ends the hover. The state read after it is
+        // the one that counts, or the hover would seem to go on.
+        let now = self.pointer_on_icon();
+        let (hover, verdict) = self.hover.get().after_dwell(took, now);
         if hover.is_over() {
             self.hover.set(hover);
         } else {
