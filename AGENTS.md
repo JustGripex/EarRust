@@ -37,14 +37,16 @@ the repository does today, say so instead of guessing.
   change. Its window contains real device and app names, so no picture of it goes into public.
 - **`--config` alone does not protect anything.** It only moves the settings; the copy still controls the
   real sound and the real start-up entry. The same goes for `--show`, which without `--demo` or
-  `--read-only` wakes the EarRust that the user has running.
+  `--read-only` wakes the EarRust that the user has running. If none is running, a copy started without
+  `--demo` or `--read-only` becomes the real one: real sound, real settings, the real start-up entry,
+  and it looks for updates and may replace its own file.
 - **Never use the real settings** in `%APPDATA%\EarRust`. With `--demo` or `--read-only`, settings are
   kept in memory only. To test saving them, add `--config <file>` with a scratch file.
 - **Only one development copy runs at a time.** A second start just shows the flyout of the first one, so
   you would be looking at the wrong build. Check first, and leave none running when you are done:
 
   ```powershell
-  Get-CimInstance Win32_Process -Filter "Name = 'earrust.exe'" | Select-Object ProcessId, CommandLine
+  Get-CimInstance Win32_Process -Filter "Name LIKE 'earrust%'" | Select-Object ProcessId, CommandLine
   ```
 
 - **Stop only processes that you started, by their process ID**, never by name: the user's own EarRust
@@ -68,6 +70,9 @@ the repository does today, say so instead of guessing.
   of its own; [Trying a release first](docs/RELEASING.md#trying-a-release-first) shows how to use it.
 - To look at the windows of the setup, `--setup-page <page>` is enough: the computer behind it is
   pretended.
+- **The hand checks in [After the release](docs/RELEASING.md#after-the-release) belong to the owner, or
+  to a virtual machine.** They install and uninstall for real. Never do them on this computer, also not
+  when the owner asked you for the release.
 
 ### Tests and everything else
 
@@ -80,6 +85,9 @@ the repository does today, say so instead of guessing.
   down.** Use `--theme`, `--accent`, `--high-contrast`, `--text-scale`, `--lang` and `--reduce-motion`
   to see the app under other settings.
 - **Keep scratch files outside the repository**, so that none ends up in a commit.
+- **Leave work that is not yours as it is.** In a checkout you did not create, never reset, stash,
+  clean, switch branches or discard changes, never force-push, and look at what a path holds before
+  you delete or overwrite it: uncommitted work has no second copy.
 
 ## Working on the code
 

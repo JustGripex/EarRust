@@ -17,7 +17,7 @@ Commit they ran on: <!-- the last one of this branch -->
 | `cargo test --workspace --locked` | <!-- totals here, each crate below --> |
 | `cargo fmt -p earrust-app -- --check` and `-p earrust-update` | |
 | Tests in `vendor/` (if it, or the timing of frames, changed) | |
-| Static release build and its checks (build, dependencies, updater, setup, start) | |
+| Static release build and its checks (if the build, dependencies, the updater, the setup or the start changed) | |
 
 <details><summary>Test results per crate</summary>
 
