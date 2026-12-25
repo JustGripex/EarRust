@@ -163,19 +163,19 @@ zadań.
 
 | Stan | Jeden rdzeń | Cały procesor (Menedżer zadań) | Pamięć (zestaw roboczy) | Pamięć własna (prywatny zestaw roboczy) |
 | --- | --- | --- | --- | --- |
-| W obszarze powiadomień, panel ani razu nieotwarty | 0% | 0% | około 19 MB | około 3 MB |
+| W obszarze powiadomień, panel ani razu nieotwarty | 0% | 0% | około 20 MB | około 3 MB |
 | W obszarze powiadomień, po otwarciu i zamknięciu panelu | 0% | 0% | około 32 MB | około 5 MB |
-| Panel otwarty, cisza | około 1,1% | około 0,09% | około 66 MB | około 20 MB |
-| Panel otwarty, poziomy w ruchu (`--demo`) | około 4,2% | około 0,35% | około 56 MB | około 17 MB |
+| Panel otwarty, cisza | około 0,7% | około 0,06% | około 80 MB | około 30 MB |
+| Panel otwarty, poziomy w ruchu (`--demo`) | około 5,6% | około 0,47% | około 56 MB | około 17 MB |
 
-Gdy poziomy się zmieniają, odrysowywane są tylko zmienione fragmenty, a nie całe okno; klatki, w których
-nie ma nic do zrobienia, są pomijane.
+Gdy poziomy się zmieniają, odrysowywane są tylko zmienione fragmenty, a nie całe okno; gdy w otwartym
+panelu nic się nie porusza, nic nie jest rysowane.
 
 Zestaw roboczy to w większości pliki systemu Windows i sterownika karty graficznej współdzielone z
 innymi programami; pamięć należącą wyłącznie do EarRust pokazuje ostatnia kolumna. Wiersz `--demo`
 zmierzono z fikcyjnymi urządzeniami, a muzykę w tym trybie generuje sam program; wynik nie obejmuje
 kosztu odczytu poziomów prawdziwych urządzeń. Gdy w otwartym panelu coś się porusza, menedżer okien
-systemu Windows (`dwm.exe`) też pracuje nieco więcej, o około 2% jednego rdzenia; po zamknięciu
+systemu Windows (`dwm.exe`) też pracuje nieco więcej, o około 9% jednego rdzenia; po zamknięciu
 panelu to również ustaje.
 
 ## 🔨 Budowanie ze źródeł

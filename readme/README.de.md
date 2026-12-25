@@ -164,19 +164,19 @@ ihn der Task-Manager anzeigt.
 
 | Zustand | Ein Kern | Gesamter Prozessor (Task-Manager) | Arbeitsspeicher (Arbeitssatz) | Eigener Speicher (privater Arbeitssatz) |
 | --- | --- | --- | --- | --- |
-| Im Infobereich, Panel noch nie geöffnet | 0 % | 0 % | etwa 19 MB | etwa 3 MB |
+| Im Infobereich, Panel noch nie geöffnet | 0 % | 0 % | etwa 20 MB | etwa 3 MB |
 | Im Infobereich, nachdem das Panel geöffnet und geschlossen wurde | 0 % | 0 % | etwa 32 MB | etwa 5 MB |
-| Panel offen, kein Ton | etwa 1,1 % | etwa 0,09 % | etwa 66 MB | etwa 20 MB |
-| Panel offen, Pegel in Bewegung (`--demo`) | etwa 4,2 % | etwa 0,35 % | etwa 56 MB | etwa 17 MB |
+| Panel offen, kein Ton | etwa 0,7 % | etwa 0,06 % | etwa 80 MB | etwa 30 MB |
+| Panel offen, Pegel in Bewegung (`--demo`) | etwa 5,6 % | etwa 0,47 % | etwa 56 MB | etwa 17 MB |
 
-Ändern sich die Pegel, werden nur die geänderten Teile neu gezeichnet, nicht das ganze Fenster; Frames,
-in denen nichts zu tun ist, werden übersprungen.
+Ändern sich die Pegel, werden nur die geänderten Teile neu gezeichnet, nicht das ganze Fenster; solange
+sich im offenen Panel nichts bewegt, wird gar nichts gezeichnet.
 
 Der Arbeitssatz besteht größtenteils aus Dateien von Windows und dem Grafiktreiber, die mit anderen
 Programmen geteilt werden; den Speicher, der allein EarRust gehört, zeigt die letzte Spalte. Die Zeile
 mit `--demo` wurde mit erfundenen Geräten gemessen, und auch die Musik erzeugt EarRust dabei selbst; der
 Aufwand für das Auslesen der Pegel echter Geräte ist nicht enthalten. Solange sich im offenen Panel
-etwas bewegt, arbeitet auch der Fenstermanager von Windows (`dwm.exe`) etwas mehr, etwa 2 % eines Kerns;
+etwas bewegt, arbeitet auch der Fenstermanager von Windows (`dwm.exe`) etwas mehr, etwa 9 % eines Kerns;
 mit dem Schließen des Panels endet auch das.
 
 ## 🔨 Aus dem Quellcode bauen

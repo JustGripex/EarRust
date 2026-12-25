@@ -163,19 +163,19 @@ Gestione attività.
 
 | Stato | Un core | Intero processore (Gestione attività) | Memoria (working set) | Memoria propria (working set privato) |
 | --- | --- | --- | --- | --- |
-| Nell'area di notifica, pannello mai aperto | 0% | 0% | circa 19 MB | circa 3 MB |
+| Nell'area di notifica, pannello mai aperto | 0% | 0% | circa 20 MB | circa 3 MB |
 | Nell'area di notifica, dopo aver aperto e chiuso il pannello | 0% | 0% | circa 32 MB | circa 5 MB |
-| Pannello aperto, nessun suono | circa 1,1% | circa 0,09% | circa 66 MB | circa 20 MB |
-| Pannello aperto, livelli in movimento (`--demo`) | circa 4,2% | circa 0,35% | circa 56 MB | circa 17 MB |
+| Pannello aperto, nessun suono | circa 0,7% | circa 0,06% | circa 80 MB | circa 30 MB |
+| Pannello aperto, livelli in movimento (`--demo`) | circa 5,6% | circa 0,47% | circa 56 MB | circa 17 MB |
 
-Quando i livelli cambiano, vengono ridisegnate solo le parti che cambiano, non l'intera finestra; i
-fotogrammi dello schermo in cui non c'è nulla da fare vengono saltati.
+Quando i livelli cambiano, vengono ridisegnate solo le parti che cambiano, non l'intera finestra; finché
+nulla si muove nel pannello aperto, non viene disegnato nulla.
 
 Il working set è formato per la maggior parte da file di Windows e del driver grafico condivisi con
 altri programmi; la memoria che appartiene solo a EarRust è nell'ultima colonna. La riga `--demo` è
 stata misurata con dispositivi fittizi e in questa modalità EarRust genera da sé anche la musica; non
 comprende il costo della lettura dei livelli di dispositivi reali. Mentre qualcosa si muove nel pannello
-aperto, anche il gestore delle finestre di Windows (`dwm.exe`) lavora un po' di più, circa il 2% di un
+aperto, anche il gestore delle finestre di Windows (`dwm.exe`) lavora un po' di più, circa il 9% di un
 core; quando il pannello si chiude, finisce anche questo.
 
 ## 🔨 Compilare dal codice sorgente

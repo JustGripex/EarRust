@@ -163,19 +163,19 @@ de Tarefas mostra.
 
 | Estado | Um núcleo | Processador inteiro (Gerenciador de Tarefas) | Memória (conjunto de trabalho) | Memória própria (conjunto de trabalho particular) |
 | --- | --- | --- | --- | --- |
-| Na área de notificação, painel nunca aberto | 0% | 0% | cerca de 19 MB | cerca de 3 MB |
+| Na área de notificação, painel nunca aberto | 0% | 0% | cerca de 20 MB | cerca de 3 MB |
 | Na área de notificação, depois de abrir e fechar o painel | 0% | 0% | cerca de 32 MB | cerca de 5 MB |
-| Painel aberto, sem som | cerca de 1,1% | cerca de 0,09% | cerca de 66 MB | cerca de 20 MB |
-| Painel aberto, níveis em movimento (`--demo`) | cerca de 4,2% | cerca de 0,35% | cerca de 56 MB | cerca de 17 MB |
+| Painel aberto, sem som | cerca de 0,7% | cerca de 0,06% | cerca de 80 MB | cerca de 30 MB |
+| Painel aberto, níveis em movimento (`--demo`) | cerca de 5,6% | cerca de 0,47% | cerca de 56 MB | cerca de 17 MB |
 
-Quando os níveis mudam, só as partes que mudam são redesenhadas, não a janela inteira; os quadros da tela
-em que não há nada a fazer são ignorados.
+Quando os níveis mudam, só as partes que mudam são redesenhadas, não a janela inteira; enquanto nada se
+move no painel aberto, nada é desenhado.
 
 A maior parte do conjunto de trabalho são arquivos do Windows e do driver de vídeo compartilhados com
 outros programas; a memória que é só do EarRust está na última coluna. A linha `--demo` foi medida com
 dispositivos fictícios e, nesse modo, o EarRust também gera a própria música; ela não inclui o custo de
 ler os níveis de dispositivos reais. Enquanto algo se move no painel aberto, o gerenciador de janelas
-do Windows (`dwm.exe`) também trabalha um pouco mais, cerca de 2% de um núcleo; quando o painel é
+do Windows (`dwm.exe`) também trabalha um pouco mais, cerca de 9% de um núcleo; quando o painel é
 fechado, isso também termina.
 
 ## 🔨 Compilar a partir do código-fonte

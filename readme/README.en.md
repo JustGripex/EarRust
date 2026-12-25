@@ -159,19 +159,19 @@ shows.
 
 | State | One core | Whole processor (Task Manager) | Memory (working set) | Own memory (private working set) |
 | --- | --- | --- | --- | --- |
-| In the tray, panel never opened | 0% | 0% | about 19 MB | about 3 MB |
+| In the tray, panel never opened | 0% | 0% | about 20 MB | about 3 MB |
 | In the tray, after the panel was opened and closed | 0% | 0% | about 32 MB | about 5 MB |
-| Panel open, silent | about 1.1% | about 0.09% | about 66 MB | about 20 MB |
-| Panel open, levels moving (`--demo`) | about 4.2% | about 0.35% | about 56 MB | about 17 MB |
+| Panel open, silent | about 0.7% | about 0.06% | about 80 MB | about 30 MB |
+| Panel open, levels moving (`--demo`) | about 5.6% | about 0.47% | about 56 MB | about 17 MB |
 
-When levels change, only the parts that change are redrawn, not the whole window; display frames with
-nothing to do are skipped.
+When levels change, only the parts that change are redrawn, not the whole window; while nothing moves in
+the open panel, nothing is drawn at all.
 
 Most of the working set is Windows and graphics driver files that are shared with other programs; the
 memory that belongs to EarRust alone is in the last column. The `--demo` row was measured with made-up
 devices, and EarRust generates the music itself in that mode; it does not include the cost of reading
 the levels of real devices. While something moves in the open panel, the Windows window manager
-(`dwm.exe`) also does extra work, about 2% of one core; that ends too when the panel closes.
+(`dwm.exe`) also does extra work, about 9% of one core; that ends too when the panel closes.
 
 ## 🔨 Building from source
 

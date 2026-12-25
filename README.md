@@ -162,18 +162,18 @@ yüzdesidir; ikincisi Görev Yöneticisi'nin gösterdiği, işlemcinin tamamına
 
 | Durum | Tek çekirdek | İşlemcinin tamamı (Görev Yöneticisi) | Bellek (çalışma kümesi) | Kendine ait bellek (özel çalışma kümesi) |
 | --- | --- | --- | --- | --- |
-| Tepside, panel hiç açılmadı | %0 | %0 | yaklaşık 19 MB | yaklaşık 3 MB |
+| Tepside, panel hiç açılmadı | %0 | %0 | yaklaşık 20 MB | yaklaşık 3 MB |
 | Tepside, panel açılıp kapatıldıktan sonra | %0 | %0 | yaklaşık 32 MB | yaklaşık 5 MB |
-| Panel açık, sessiz | yaklaşık %1,1 | yaklaşık %0,09 | yaklaşık 66 MB | yaklaşık 20 MB |
-| Panel açık, seviyeler hareketli (`--demo`) | yaklaşık %4,2 | yaklaşık %0,35 | yaklaşık 56 MB | yaklaşık 17 MB |
+| Panel açık, sessiz | yaklaşık %0,7 | yaklaşık %0,06 | yaklaşık 80 MB | yaklaşık 30 MB |
+| Panel açık, seviyeler hareketli (`--demo`) | yaklaşık %5,6 | yaklaşık %0,47 | yaklaşık 56 MB | yaklaşık 17 MB |
 
-Seviyeler değişirken pencerenin tamamı değil, yalnızca değişen parçalar yeniden çizilir; yapacak iş
-olmayan ekran kareleri atlanır.
+Seviyeler değişirken pencerenin tamamı değil, yalnızca değişen parçalar yeniden çizilir; açık panelde
+hiçbir şey hareket etmiyorsa hiçbir şey çizilmez.
 
 Çalışma kümesinin çoğu Windows'un ve ekran kartı sürücüsünün başka programlarla paylaşılan dosyalarıdır;
 uygulamanın yalnızca kendine ait belleği son sütundadır. `--demo` satırı uydurma cihazlarla ölçüldü ve
 müziğini de kendi üretir; gerçek cihazların seviyesini okumanın maliyetini içermez. Açık panelde bir şey
-hareket ederken Windows'un pencere yöneticisi (`dwm.exe`) de bir çekirdeğin yaklaşık %2'si kadar ek
+hareket ederken Windows'un pencere yöneticisi (`dwm.exe`) de bir çekirdeğin yaklaşık %9'u kadar ek
 çalışır; panel kapanınca bu da biter.
 
 ## 🔨 Kaynaktan derleme

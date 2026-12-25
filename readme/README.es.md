@@ -164,19 +164,19 @@ el Administrador de tareas.
 
 | Estado | Un núcleo | Procesador completo (Administrador de tareas) | Memoria (espacio de trabajo) | Memoria propia (espacio de trabajo privado) |
 | --- | --- | --- | --- | --- |
-| En el área de notificación, panel nunca abierto | 0 % | 0 % | alrededor de 19 MB | alrededor de 3 MB |
+| En el área de notificación, panel nunca abierto | 0 % | 0 % | alrededor de 20 MB | alrededor de 3 MB |
 | En el área de notificación, tras abrir y cerrar el panel | 0 % | 0 % | alrededor de 32 MB | alrededor de 5 MB |
-| Panel abierto, sin sonido | alrededor del 1,1 % | alrededor del 0,09 % | alrededor de 66 MB | alrededor de 20 MB |
-| Panel abierto, niveles en movimiento (`--demo`) | alrededor del 4,2 % | alrededor del 0,35 % | alrededor de 56 MB | alrededor de 17 MB |
+| Panel abierto, sin sonido | alrededor del 0,7 % | alrededor del 0,06 % | alrededor de 80 MB | alrededor de 30 MB |
+| Panel abierto, niveles en movimiento (`--demo`) | alrededor del 5,6 % | alrededor del 0,47 % | alrededor de 56 MB | alrededor de 17 MB |
 
-Cuando cambian los niveles, solo se vuelven a dibujar las partes que cambian, no toda la ventana; los
-fotogramas de pantalla en los que no hay nada que hacer se omiten.
+Cuando cambian los niveles, solo se vuelven a dibujar las partes que cambian, no toda la ventana; mientras
+nada se mueve en el panel abierto, no se dibuja nada.
 
 La mayor parte del espacio de trabajo son archivos de Windows y del controlador gráfico compartidos con
 otros programas; la memoria que es solo de EarRust está en la última columna. La fila de `--demo` se
 midió con dispositivos ficticios y, en ese modo, EarRust también genera la música; no incluye el coste
 de leer los niveles de dispositivos reales. Mientras algo se mueve en el panel abierto, el administrador
-de ventanas de Windows (`dwm.exe`) también trabaja algo más, alrededor del 2 % de un núcleo; al cerrar
+de ventanas de Windows (`dwm.exe`) también trabaja algo más, alrededor del 9 % de un núcleo; al cerrar
 el panel, eso también termina.
 
 ## 🔨 Compilar desde el código fuente

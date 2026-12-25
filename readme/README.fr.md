@@ -164,20 +164,20 @@ processeur entier, celle qu’affiche le Gestionnaire des tâches.
 
 | État | Un cœur | Processeur entier (Gestionnaire des tâches) | Mémoire (plage de travail) | Mémoire propre (plage de travail privée) |
 | --- | --- | --- | --- | --- |
-| Dans la zone de notification, panneau jamais ouvert | 0 % | 0 % | environ 19 Mo | environ 3 Mo |
+| Dans la zone de notification, panneau jamais ouvert | 0 % | 0 % | environ 20 Mo | environ 3 Mo |
 | Dans la zone de notification, après ouverture et fermeture du panneau | 0 % | 0 % | environ 32 Mo | environ 5 Mo |
-| Panneau ouvert, aucun son | environ 1,1 % | environ 0,09 % | environ 66 Mo | environ 20 Mo |
-| Panneau ouvert, niveaux en mouvement (`--demo`) | environ 4,2 % | environ 0,35 % | environ 56 Mo | environ 17 Mo |
+| Panneau ouvert, aucun son | environ 0,7 % | environ 0,06 % | environ 80 Mo | environ 30 Mo |
+| Panneau ouvert, niveaux en mouvement (`--demo`) | environ 5,6 % | environ 0,47 % | environ 56 Mo | environ 17 Mo |
 
-Lorsque les niveaux changent, seules les parties modifiées sont redessinées, et non toute la fenêtre ; les
-images où il n’y a rien à faire sont ignorées.
+Lorsque les niveaux changent, seules les parties modifiées sont redessinées, et non toute la fenêtre ; tant
+que rien ne bouge dans le panneau ouvert, rien n’est dessiné.
 
 La plage de travail se compose surtout de fichiers de Windows et du pilote graphique partagés avec
 d’autres programmes ; la mémoire propre à EarRust figure dans la dernière colonne. La ligne `--demo` a
 été mesurée avec des périphériques fictifs, et EarRust génère aussi la musique dans ce mode ; elle ne
 comprend pas le coût de la lecture des niveaux de périphériques réels. Tant que quelque chose bouge
 dans le panneau ouvert, le gestionnaire de fenêtres de Windows (`dwm.exe`) travaille lui aussi un peu
-plus, environ 2 % d’un cœur ; cela cesse également à la fermeture du panneau.
+plus, environ 9 % d’un cœur ; cela cesse également à la fermeture du panneau.
 
 ## 🔨 Compiler depuis les sources
 
