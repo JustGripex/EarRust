@@ -2,12 +2,14 @@
 
 use windows::Win32::Foundation::{HWND, POINT, RECT};
 use windows::Win32::Graphics::Gdi::{
-    GetMonitorInfoW, HMONITOR, MONITOR_DEFAULTTOPRIMARY, MONITORINFO, MonitorFromPoint,
+    GetMonitorInfoW, HMONITOR, MONITOR_DEFAULTTONEAREST, MONITOR_DEFAULTTOPRIMARY, MONITORINFO,
+    MonitorFromPoint, MonitorFromWindow,
 };
 use windows::Win32::UI::HiDpi::{GetDpiForMonitor, GetDpiForWindow, MDT_EFFECTIVE_DPI};
 use windows::Win32::UI::Shell::{
     ABE_LEFT, ABE_RIGHT, ABE_TOP, ABM_GETSTATE, ABM_GETTASKBARPOS, ABS_AUTOHIDE, APPBARDATA,
-    SHAppBarMessage,
+    QUNS_PRESENTATION_MODE, QUNS_RUNNING_D3D_FULL_SCREEN, SHAppBarMessage,
+    SHQueryUserNotificationState,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
     FindWindowW, GA_ROOT, GetAncestor, GetClassNameW, GetWindowThreadProcessId,
@@ -16,6 +18,7 @@ use windows::Win32::UI::WindowsAndMessaging::{
 use windows::core::w;
 
 use crate::flyout::{Anchor, Edge, Rect};
+use crate::platform::window_fx::NativeWindow;
 
 fn window() -> Option<HWND> {
     unsafe {
@@ -100,6 +103,79 @@ pub fn anchor(icon: Option<Rect>) -> Anchor {
     }
 }
 
+/// Whether the active window (or shell notification state) is a fullscreen app
+/// or game, where stealing foreground focus would minimize or disrupt it.
+pub fn is_fullscreen_window(foreground: Option<NativeWindow>) -> bool {
+    let Some(window) = foreground.filter(|window| window.is_usable()) else {
+        return false;
+    };
+    if is_desktop_class(&window.class_name()) {
+        return false;
+    }
+    let target = unsafe { MonitorFromWindow(window.hwnd(), MONITOR_DEFAULTTONEAREST) };
+    let (monitor, _) = monitor_rects(target);
+    if window
+        .window_rect()
+        .is_some_and(|rect| is_fullscreen_rect(rect, monitor))
+    {
+        return true;
+    }
+    // Deliberately excludes `QUNS_BUSY`, which reports true system-wide even
+    // when the foreground window is a normal app on a secondary monitor.
+    unsafe { SHQueryUserNotificationState() }
+        .is_ok_and(|state| matches!(state, QUNS_RUNNING_D3D_FULL_SCREEN | QUNS_PRESENTATION_MODE))
+}
+
+/// Placement for the global shortcut: over the active window's monitor, flush
+/// with the screen corner when `is_fullscreen` is true.
+pub fn active_anchor(
+    foreground: Option<NativeWindow>,
+    is_fullscreen: bool,
+    icon: Option<Rect>,
+) -> Anchor {
+    let primary = unsafe { MonitorFromPoint(POINT::default(), MONITOR_DEFAULTTOPRIMARY) };
+    let usable = foreground.filter(|window| window.is_usable());
+    let target = usable.map_or(primary, |window| unsafe {
+        MonitorFromWindow(window.hwnd(), MONITOR_DEFAULTTONEAREST)
+    });
+    let (monitor, work) = monitor_rects(target);
+    if is_fullscreen {
+        Anchor {
+            edge: Edge::Bottom,
+            monitor,
+            work: monitor,
+            hidden_taskbar: None,
+            icon: None,
+            scale: monitor_scale(target),
+        }
+    } else if target == primary {
+        anchor(icon)
+    } else {
+        Anchor {
+            edge: Edge::Bottom,
+            monitor,
+            work,
+            hidden_taskbar: None,
+            icon: None,
+            scale: monitor_scale(target),
+        }
+    }
+}
+
+fn is_desktop_class(name: &str) -> bool {
+    matches!(
+        name,
+        "Progman" | "WorkerW" | "Shell_TrayWnd" | "Shell_SecondaryTrayWnd"
+    )
+}
+
+fn is_fullscreen_rect(window: Rect, monitor: Rect) -> bool {
+    window.left <= monitor.left
+        && window.top <= monitor.top
+        && window.right >= monitor.right
+        && window.bottom >= monitor.bottom
+}
+
 fn monitor_rects(monitor: HMONITOR) -> (Rect, Rect) {
     let mut info = MONITORINFO {
         cbSize: size_of::<MONITORINFO>() as u32,
@@ -137,5 +213,56 @@ mod tests {
         // Explorer windows belong to the same process.
         assert!(!is_tray_class("CabinetWClass"));
         assert!(!is_tray_class(""));
+    }
+
+    #[test]
+    fn recognizes_desktop_and_shell_windows() {
+        for class in [
+            "Progman",
+            "WorkerW",
+            "Shell_TrayWnd",
+            "Shell_SecondaryTrayWnd",
+        ] {
+            assert!(is_desktop_class(class), "{class}");
+        }
+        assert!(!is_desktop_class("POEWindowClass"));
+        assert!(!is_desktop_class("CabinetWClass"));
+    }
+
+    #[test]
+    fn detects_fullscreen_window_bounds_on_any_monitor() {
+        let monitor = Rect {
+            left: 0,
+            top: 0,
+            right: 1920,
+            bottom: 1080,
+        };
+        assert!(is_fullscreen_rect(monitor, monitor));
+        assert!(is_fullscreen_rect(
+            Rect {
+                left: -8,
+                top: -8,
+                right: 1928,
+                bottom: 1088,
+            },
+            monitor
+        ));
+        assert!(!is_fullscreen_rect(
+            Rect {
+                left: 0,
+                top: 0,
+                right: 1920,
+                bottom: 1032,
+            },
+            monitor
+        ));
+        let left_monitor = Rect {
+            left: -1920,
+            top: 0,
+            right: 0,
+            bottom: 1080,
+        };
+        assert!(is_fullscreen_rect(left_monitor, left_monitor));
+        assert!(!is_fullscreen_rect(monitor, left_monitor));
     }
 }

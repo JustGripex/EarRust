@@ -6,6 +6,7 @@ use std::time::Duration;
 use gpui::{App, Context, Entity, Global, Task};
 
 use crate::autostart::Autostart;
+use crate::hotkey::Hotkey;
 use crate::settings::store::Store;
 use crate::settings::{Change, Language, Settings, SettingsFile};
 use crate::strings::Translation;
@@ -86,6 +87,10 @@ impl Preferences {
 
     pub fn set_volume_sound(&mut self, volume_sound: bool, cx: &mut Context<Self>) {
         self.change(Change::VolumeSound(volume_sound), cx);
+    }
+
+    pub fn set_shortcut(&mut self, shortcut: Option<Hotkey>, cx: &mut Context<Self>) {
+        self.change(Change::Shortcut(shortcut), cx);
     }
 
     pub fn set_language(&mut self, language: Language, cx: &mut Context<Self>) {

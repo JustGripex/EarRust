@@ -12,6 +12,7 @@ use gpui::Rgba;
 use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, POINT, WPARAM};
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::UI::HiDpi::GetSystemMetricsForDpi;
+use windows::Win32::UI::Input::KeyboardAndMouse::{RegisterHotKey, UnregisterHotKey};
 use windows::Win32::UI::Input::{
     GetRawInputData, HRAWINPUT, RAWINPUT, RAWINPUTDEVICE, RAWINPUTHEADER, RID_INPUT,
     RIDEV_INPUTSINK, RIDEV_REMOVE, RIM_TYPEMOUSE, RegisterRawInputDevices,
@@ -24,17 +25,21 @@ use windows::Win32::UI::Shell::{
 use windows::Win32::UI::WindowsAndMessaging::{
     AllowSetForegroundWindow, CREATESTRUCTW, CreateWindowExW, DefWindowProcW, DestroyWindow,
     FindWindowW, GWLP_USERDATA, GetCursorPos, GetWindowLongPtrW, GetWindowThreadProcessId,
-    KillTimer, PostMessageW, RI_MOUSE_WHEEL, RegisterClassW, RegisterWindowMessageW, SM_CXSMICON,
-    SetTimer, SetWindowLongPtrW, WHEEL_DELTA, WINDOW_STYLE, WM_APP, WM_CLOSE, WM_CONTEXTMENU,
-    WM_DISPLAYCHANGE, WM_INPUT, WM_LBUTTONDOWN, WM_MOUSEMOVE, WM_NCCREATE, WM_SETTINGCHANGE,
-    WM_SYSCOLORCHANGE, WM_THEMECHANGED, WM_TIMER, WNDCLASSW, WS_EX_TOOLWINDOW,
+    KillTimer, PostMessageW, RI_MOUSE_LEFT_BUTTON_DOWN, RI_MOUSE_MIDDLE_BUTTON_DOWN,
+    RI_MOUSE_RIGHT_BUTTON_DOWN, RI_MOUSE_WHEEL, RegisterClassW, RegisterWindowMessageW,
+    SM_CXSMICON, SetTimer, SetWindowLongPtrW, WHEEL_DELTA, WINDOW_STYLE, WM_APP, WM_CLOSE,
+    WM_CONTEXTMENU, WM_DISPLAYCHANGE, WM_HOTKEY, WM_INPUT, WM_LBUTTONDOWN, WM_MOUSEMOVE,
+    WM_NCCREATE, WM_SETTINGCHANGE, WM_SYSCOLORCHANGE, WM_THEMECHANGED, WM_TIMER, WNDCLASSW,
+    WS_EX_TOOLWINDOW,
 };
 use windows::core::w;
 
 use crate::flyout::Rect;
+use crate::hotkey::Hotkey;
 use crate::platform::instance::Identity;
 use crate::platform::menu::{self, MenuChoice};
 use crate::platform::taskbar;
+use crate::platform::window_fx::NativeWindow;
 use crate::strings::Strings;
 use glyph::Icon;
 pub use glyph::Speaker;
@@ -44,6 +49,7 @@ use hover::{DWELL, Hover, Point, Verdict};
 const WM_TRAY: u32 = WM_APP + 1;
 /// Sent by a second instance that wants the first one to show up.
 const WM_SHOW_FLYOUT: u32 = WM_APP + 2;
+const HOTKEY_ID: i32 = 1;
 const ICON_ID: u32 = 1;
 /// Tries again to put the icon in place after the shell refused.
 const RETRY_TIMER: usize = 1;
@@ -64,6 +70,10 @@ pub enum TrayEvent {
     Click,
     /// Another instance was started.
     Show,
+    /// The global shortcut was pressed.
+    Hotkey,
+    /// A click landed outside the non-activating fullscreen overlay.
+    OverlayOutsideClick,
     /// The pointer came to rest on the icon.
     Hover,
     /// The wheel turned over the icon, in notches; positive is up.
@@ -71,6 +81,18 @@ pub enum TrayEvent {
     Menu(MenuChoice),
     /// Colors, screen layout or other settings may have changed.
     EnvironmentChanged,
+}
+
+/// Whether the global shortcut is registered with Windows.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum HotkeyStatus {
+    /// No shortcut is set (or recording paused it).
+    #[default]
+    Inactive,
+    /// Registered and listening for `WM_HOTKEY`.
+    Active,
+    /// Windows refused registration, usually because another app holds it.
+    Unavailable,
 }
 
 /// What the icon currently shows.
@@ -104,9 +126,14 @@ struct TrayState {
     registration: Cell<Registration>,
     taskbar_created: u32,
     last_click: Cell<Option<Instant>>,
-    /// Raw mouse input is on as long as the pointer is over the icon.
+    /// Raw mouse input is on while hovering the icon or watching an overlay.
     hover: Cell<Hover>,
+    overlay: Cell<Option<NativeWindow>>,
+    raw_mouse_registered: Cell<bool>,
     dwell_began: Cell<Instant>,
+    /// Currently registered global shortcut, if any.
+    hotkey: Cell<Option<Hotkey>>,
+    hotkey_active: Cell<bool>,
     /// The icon was taken away for good; nothing may bring it back.
     removed: Cell<bool>,
 }
@@ -139,7 +166,11 @@ impl Tray {
                 taskbar_created: RegisterWindowMessageW(w!("TaskbarCreated")),
                 last_click: Cell::new(None),
                 hover: Cell::default(),
+                overlay: Cell::new(None),
+                raw_mouse_registered: Cell::new(false),
                 dwell_began: Cell::new(Instant::now()),
+                hotkey: Cell::new(None),
+                hotkey_active: Cell::new(false),
                 removed: Cell::new(false),
             });
             // Top-level rather than message-only: broadcasts such as
@@ -180,10 +211,22 @@ impl Tray {
         }
     }
 
+    /// Registers or clears the global shortcut on the tray window.
+    pub fn set_hotkey(&self, shortcut: Option<Hotkey>) -> HotkeyStatus {
+        self.state.set_hotkey(shortcut)
+    }
+
+    /// Watches for clicks outside a non-activating overlay so it can dismiss.
+    pub fn set_overlay(&self, overlay: Option<NativeWindow>) {
+        self.state.set_overlay(overlay);
+    }
+
     /// Takes the icon out of the notification area, for good.
     pub fn remove(&self) {
         self.state.removed.set(true);
+        self.state.set_overlay(None);
         self.state.stop_hovering();
+        self.state.unregister_hotkey();
         self.state.registration.take();
         unsafe {
             let _ = KillTimer(Some(self.state.hwnd.get()), RETRY_TIMER);
@@ -322,6 +365,40 @@ impl TrayState {
         }
     }
 
+    fn sync_raw_mouse(&self) -> bool {
+        let wanted =
+            !self.removed.get() && (self.hover.get().is_over() || self.overlay.get().is_some());
+        if wanted == self.raw_mouse_registered.get() {
+            return wanted;
+        }
+        let device = if wanted {
+            RAWINPUTDEVICE {
+                usUsagePage: 1, // Generic desktop controls.
+                usUsage: 2,     // Mouse.
+                dwFlags: RIDEV_INPUTSINK,
+                hwndTarget: self.hwnd.get(),
+            }
+        } else {
+            RAWINPUTDEVICE {
+                usUsagePage: 1,
+                usUsage: 2,
+                dwFlags: RIDEV_REMOVE,
+                hwndTarget: HWND::default(),
+            }
+        };
+        let ok = unsafe { RegisterRawInputDevices(&[device], size_of::<RAWINPUTDEVICE>() as u32) }
+            .is_ok();
+        if ok {
+            self.raw_mouse_registered.set(wanted);
+        }
+        self.raw_mouse_registered.get()
+    }
+
+    fn set_overlay(&self, overlay: Option<NativeWindow>) {
+        self.overlay.set(overlay);
+        self.sync_raw_mouse();
+    }
+
     /// The shell does not forward the wheel. While the pointer is over the
     /// icon we listen to raw mouse input instead; it also tells us when the
     /// pointer leaves, so nothing keeps running afterwards.
@@ -329,18 +406,11 @@ impl TrayState {
         let Some((pointer, _)) = self.pointer_on_icon() else {
             return;
         };
-        let device = RAWINPUTDEVICE {
-            usUsagePage: 1, // Generic desktop controls.
-            usUsage: 2,     // Mouse.
-            dwFlags: RIDEV_INPUTSINK,
-            hwndTarget: self.hwnd.get(),
-        };
-        let registered =
-            unsafe { RegisterRawInputDevices(&[device], size_of::<RAWINPUTDEVICE>() as u32) }
-                .is_ok();
-        if registered {
-            self.hover.set(Hover::Arriving(pointer));
+        self.hover.set(Hover::Arriving(pointer));
+        if self.sync_raw_mouse() {
             self.start_dwell();
+        } else {
+            self.hover.take();
         }
     }
 
@@ -391,29 +461,85 @@ impl TrayState {
     fn stop_hovering(&self) {
         if self.hover.take().is_over() {
             self.stop_dwell();
-            let device = RAWINPUTDEVICE {
-                usUsagePage: 1,
-                usUsage: 2,
-                dwFlags: RIDEV_REMOVE,
-                hwndTarget: HWND::default(),
-            };
-            unsafe {
-                let _ = RegisterRawInputDevices(&[device], size_of::<RAWINPUTDEVICE>() as u32);
-            }
+            self.sync_raw_mouse();
         }
     }
 
     fn on_raw_input(&self, input: HRAWINPUT) {
-        // Raw input arrives wherever the pointer is, so this has to make sure
-        // that the wheel is really meant for the icon.
-        if !self.hover.get().is_over() {
+        let hovering = self.hover.get().is_over();
+        let overlay = self.overlay.get();
+        if !hovering && overlay.is_none() {
             return;
         }
-        if self.pointer_on_icon().is_none() {
-            self.stop_hovering();
-        } else if let Some(delta) = wheel_delta(input) {
-            self.emit(TrayEvent::Wheel(f32::from(delta) / WHEEL_DELTA as f32));
+        let Some((flags, wheel)) = raw_mouse(input) else {
+            return;
+        };
+        // Raw input arrives wherever the pointer is, so this has to make sure
+        // that the wheel is really meant for the icon.
+        if hovering {
+            if self.pointer_on_icon().is_none() {
+                self.stop_hovering();
+            } else if u32::from(flags) & RI_MOUSE_WHEEL != 0 {
+                self.emit(TrayEvent::Wheel(f32::from(wheel) / WHEEL_DELTA as f32));
+            }
         }
+        if let Some(overlay) = overlay {
+            let clicked = u32::from(flags)
+                & (RI_MOUSE_LEFT_BUTTON_DOWN
+                    | RI_MOUSE_RIGHT_BUTTON_DOWN
+                    | RI_MOUSE_MIDDLE_BUTTON_DOWN)
+                != 0;
+            if clicked {
+                let mut pointer = POINT::default();
+                if unsafe { GetCursorPos(&mut pointer) }.is_ok()
+                    && overlay
+                        .rect()
+                        .is_some_and(|rect| !rect.contains(pointer.x, pointer.y))
+                {
+                    self.set_overlay(None);
+                    self.emit(TrayEvent::OverlayOutsideClick);
+                }
+            }
+        }
+    }
+
+    fn set_hotkey(&self, shortcut: Option<Hotkey>) -> HotkeyStatus {
+        if self.removed.get() {
+            return HotkeyStatus::Inactive;
+        }
+        if self.hotkey_active.get() && self.hotkey.get() == shortcut && shortcut.is_some() {
+            return HotkeyStatus::Active;
+        }
+        self.unregister_hotkey();
+        let Some(hotkey) = shortcut else {
+            return HotkeyStatus::Inactive;
+        };
+        let registered = unsafe {
+            RegisterHotKey(
+                Some(self.hwnd.get()),
+                HOTKEY_ID,
+                hotkey.modifiers.to_win32(),
+                hotkey.key.vk(),
+            )
+        };
+        if registered.is_ok() {
+            self.hotkey.set(Some(hotkey));
+            self.hotkey_active.set(true);
+            HotkeyStatus::Active
+        } else {
+            self.hotkey.set(None);
+            self.hotkey_active.set(false);
+            HotkeyStatus::Unavailable
+        }
+    }
+
+    fn unregister_hotkey(&self) {
+        if self.hotkey_active.take() {
+            unsafe {
+                let _ = UnregisterHotKey(Some(self.hwnd.get()), HOTKEY_ID);
+            }
+        }
+        self.hotkey.set(None);
     }
 
     fn handle(&self, message: u32, wparam: WPARAM, lparam: LPARAM) -> bool {
@@ -430,6 +556,10 @@ impl TrayState {
             WM_SHOW_FLYOUT => {
                 self.stop_hovering();
                 self.emit(TrayEvent::Show);
+            }
+            WM_HOTKEY if wparam.0 as i32 == HOTKEY_ID => {
+                self.stop_hovering();
+                self.emit(TrayEvent::Hotkey);
             }
             // Polite termination requests, e.g. from an installer.
             WM_CLOSE => self.emit(TrayEvent::Menu(MenuChoice::Quit)),
@@ -471,7 +601,7 @@ fn place_icon(added: bool, mut notify: impl FnMut(NOTIFY_ICON_MESSAGE) -> bool) 
     notify(NIM_ADD)
 }
 
-fn wheel_delta(input: HRAWINPUT) -> Option<i16> {
+fn raw_mouse(input: HRAWINPUT) -> Option<(u16, i16)> {
     let mut raw = RAWINPUT::default();
     let mut size = size_of::<RAWINPUT>() as u32;
     let header = size_of::<RAWINPUTHEADER>() as u32;
@@ -486,10 +616,8 @@ fn wheel_delta(input: HRAWINPUT) -> Option<i16> {
         if read == u32::MAX || raw.header.dwType != RIM_TYPEMOUSE.0 {
             return None;
         }
-        let mouse = raw.data.mouse;
-        let buttons = mouse.Anonymous.Anonymous;
-        (u32::from(buttons.usButtonFlags) & RI_MOUSE_WHEEL != 0)
-            .then_some(buttons.usButtonData as i16)
+        let buttons = raw.data.mouse.Anonymous.Anonymous;
+        Some((buttons.usButtonFlags, buttons.usButtonData as i16))
     }
 }
 

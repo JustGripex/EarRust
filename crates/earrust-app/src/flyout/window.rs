@@ -30,17 +30,46 @@ use crate::theme::Theme;
 /// Longest wait for the display before going on without it.
 const FRAME_TIMEOUT: Duration = Duration::from_millis(100);
 
+/// Where the flyout anchors itself when opened.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Placement {
+    Tray,
+    Active {
+        foreground: Option<NativeWindow>,
+        fullscreen: bool,
+    },
+}
+
+/// Development options that alter how the flyout opens.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct FlyoutOptions {
+    /// Open without taking the focus from what the user is doing, and stay open.
+    pub pinned: bool,
+    /// Open directly on the settings page.
+    pub on_settings: bool,
+    /// Report how long opening takes.
+    pub timings: bool,
+}
+
 pub struct Flyout {
     mixer: Entity<Mixer>,
-    /// Development mode: open without taking the focus from what the user is
-    /// doing, and stay open without it.
-    pinned: bool,
-    /// Development mode: open on the settings page.
-    on_settings: bool,
-    /// Development mode: report how long opening takes.
-    timings: bool,
+    options: FlyoutOptions,
     /// Tray icon rectangle, asked for whenever the flyout is placed.
     icon_rect: Box<dyn Fn() -> Option<Rect>>,
+    /// Told when shortcut recording starts or stops so the global hotkey pauses.
+    on_recording: Box<dyn Fn(bool)>,
+    recording_active: bool,
+    /// Told when a non-activating fullscreen overlay is visible so clicks
+    /// outside it can dismiss it.
+    on_overlay: Box<dyn Fn(Option<NativeWindow>)>,
+
+    placement: Placement,
+    /// Open without stealing foreground focus so fullscreen games never minimize.
+    no_activate: bool,
+    /// Window to return focus to when dismissed by Escape or the shortcut.
+    return_to: Option<NativeWindow>,
+    /// Pending focus return executed outside any gpui update.
+    restore_focus: Option<NativeWindow>,
 
     wanted: bool,
     clicks: ClickGuard,
@@ -82,10 +111,10 @@ enum Next {
 impl Flyout {
     pub fn new(
         mixer: Entity<Mixer>,
-        pinned: bool,
-        on_settings: bool,
-        timings: bool,
+        options: FlyoutOptions,
         icon_rect: impl Fn() -> Option<Rect> + 'static,
+        on_recording: impl Fn(bool) + 'static,
+        on_overlay: impl Fn(Option<NativeWindow>) + 'static,
         cx: &mut Context<Self>,
     ) -> Self {
         let (signals, receiver) = async_channel::unbounded();
@@ -99,10 +128,15 @@ impl Flyout {
         let (alarm, alarms) = async_channel::bounded(1);
         Self {
             mixer,
-            pinned,
-            on_settings,
-            timings,
+            options,
             icon_rect: Box::new(icon_rect),
+            on_recording: Box::new(on_recording),
+            recording_active: false,
+            on_overlay: Box::new(on_overlay),
+            placement: Placement::Tray,
+            no_activate: false,
+            return_to: None,
+            restore_focus: None,
             wanted: false,
             clicks: ClickGuard::default(),
             requested: None,
@@ -132,6 +166,37 @@ impl Flyout {
     }
 
     pub fn open(&mut self, cx: &mut Context<Self>) {
+        self.placement = Placement::Tray;
+        self.no_activate = false;
+        self.return_to = None;
+        self.restore_focus = None;
+        self.open_at_current_placement(cx);
+    }
+
+    /// Toggles the flyout via the global shortcut, opening on the active
+    /// window's monitor. Over fullscreen apps it opens without stealing focus
+    /// so games never minimize.
+    pub fn toggle_hotkey(&mut self, cx: &mut Context<Self>) {
+        if self.wanted {
+            self.restore_focus = self.return_to.take();
+            self.close(cx);
+        } else {
+            let own_pid = std::process::id();
+            let previous = Some(NativeWindow::foreground())
+                .filter(|window| window.is_usable() && window.process_id() != Some(own_pid));
+            let fullscreen = taskbar::is_fullscreen_window(previous);
+            self.placement = Placement::Active {
+                foreground: previous,
+                fullscreen,
+            };
+            self.no_activate = fullscreen;
+            self.return_to = (!fullscreen).then_some(previous).flatten();
+            self.restore_focus = None;
+            self.open_at_current_placement(cx);
+        }
+    }
+
+    fn open_at_current_placement(&mut self, cx: &mut Context<Self>) {
         if !self.wanted {
             self.wanted = true;
             self.requested = Some(Instant::now());
@@ -170,7 +235,7 @@ impl Flyout {
 
     fn report_timing(&mut self) {
         if let Some(requested) = self.requested.take()
-            && self.timings
+            && self.options.timings
         {
             eprintln!(
                 "earrust: opened after {} ms",
@@ -180,7 +245,20 @@ impl Flyout {
     }
 
     fn find_anchor(&self) -> Anchor {
-        taskbar::anchor((self.icon_rect)())
+        match self.placement {
+            Placement::Tray => taskbar::anchor((self.icon_rect)()),
+            Placement::Active {
+                foreground,
+                fullscreen,
+            } => taskbar::active_anchor(foreground, fullscreen, (self.icon_rect)()),
+        }
+    }
+
+    fn set_recording(&mut self, recording: bool) {
+        if self.recording_active != recording {
+            self.recording_active = recording;
+            (self.on_recording)(recording);
+        }
     }
 
     fn signal(&self) {
@@ -215,12 +293,17 @@ impl Flyout {
 
     fn on_view_event(&mut self, event: &FlyoutEvent, cx: &mut Context<Self>) {
         match event {
-            FlyoutEvent::Escape => self.close(cx),
-            FlyoutEvent::FocusLost if self.pinned || !self.wanted => {}
+            FlyoutEvent::Escape => {
+                self.restore_focus = self.return_to.take();
+                self.close(cx);
+            }
+            FlyoutEvent::FocusLost if self.options.pinned || self.no_activate || !self.wanted => {}
             FlyoutEvent::FocusLost => {
+                self.return_to = None;
                 self.clicks.focus_lost(Instant::now());
                 self.close(cx);
             }
+            FlyoutEvent::RecordingShortcut(recording) => self.set_recording(*recording),
         }
     }
 
@@ -425,7 +508,11 @@ async fn show(this: &WeakEntity<Flyout>, cx: &mut AsyncApp) -> Result<()> {
             point(logical(rect.left), logical(rect.top)),
             size(logical(rect.width()), logical(rect.height())),
         );
-        let (mixer, on_settings) = (this.mixer.clone(), this.on_settings);
+        let (mixer, on_settings, no_activate) = (
+            this.mixer.clone(),
+            this.options.on_settings,
+            this.no_activate,
+        );
         let options = WindowOptions {
             window_bounds: Some(WindowBounds::Windowed(bounds)),
             titlebar: None,
@@ -440,7 +527,16 @@ async fn show(this: &WeakEntity<Flyout>, cx: &mut AsyncApp) -> Result<()> {
             ..Default::default()
         };
         cx.open_window(options, move |window, cx| {
-            cx.new(|cx| FlyoutView::new(mixer, on_settings, anchor.max_height(), window, cx))
+            cx.new(|cx| {
+                FlyoutView::new(
+                    mixer,
+                    on_settings,
+                    no_activate,
+                    anchor.max_height(),
+                    window,
+                    cx,
+                )
+            })
         })
     })?;
     let window = window.await?;
@@ -450,8 +546,22 @@ async fn show(this: &WeakEntity<Flyout>, cx: &mut AsyncApp) -> Result<()> {
     let _ = this.update(cx, |this, _| {
         this.subscriptions.clear();
         this.anchor = None;
+        this.set_recording(false);
+        (this.on_overlay)(None);
     });
     result
+}
+
+/// Returns keyboard focus to the window that was active before the shortcut
+/// opened the flyout, if EarRust still owns the foreground.
+fn restore_focus(this: &WeakEntity<Flyout>, native: NativeWindow, cx: &mut AsyncApp) -> Result<()> {
+    if let Some(previous) = this.update(cx, |this, _| this.restore_focus.take())?
+        && previous.is_usable()
+        && native.is_foreground()
+    {
+        previous.activate();
+    }
+    Ok(())
 }
 
 async fn drive(
@@ -463,7 +573,13 @@ async fn drive(
         .update(cx, |_, window, _| NativeWindow::of(window))?
         .context("not a Win32 window")?;
     native.prepare();
-    let (theme, focus) = this.read_with(cx, |this, cx| (*cx.global::<Theme>(), !this.pinned))?;
+    let (theme, pinned, no_activate) = this.read_with(cx, |this, cx| {
+        (*cx.global::<Theme>(), this.options.pinned, this.no_activate)
+    })?;
+    if no_activate {
+        native.prepare_no_activate();
+    }
+    let focus = !pinned && !no_activate;
     native.apply_theme(&theme);
     native.set_opacity(0.0);
 
@@ -485,9 +601,15 @@ async fn drive(
 
     let alarms = this.read_with(cx, |this, _| this.alarms.clone())?;
     let mut focus_guard = None;
+    let mut overlay_active = false;
     let mut opacity = 0.0;
     let mut next: Option<Receiver<()>> = None;
     loop {
+        // Re-opening in a different activation mode mid-fade needs a fresh
+        // native window so `WS_EX_NOACTIVATE` matches the new placement.
+        if this.read_with(cx, |this, _| this.wanted && this.no_activate != no_activate)? {
+            break;
+        }
         // A flyout without the focus has to look for it all the time.
         let has_settled = focus_guard.as_ref().is_some_and(FocusGuard::is_done);
         let next_frame = match next {
@@ -512,18 +634,36 @@ async fn drive(
             None => {
                 focus_guard = Some(FocusGuard::new(focus));
                 native.show(focus);
-                this.update(cx, |this, _| this.report_timing())?;
+                this.update(cx, |this, _| {
+                    if no_activate {
+                        (this.on_overlay)(Some(native));
+                        overlay_active = true;
+                    }
+                    this.report_timing();
+                })?;
             }
-            Some(_) if !frame.wanted => {}
-            Some(guard) => match guard.check(native.is_foreground(), NativeWindow::foreground()) {
-                Verdict::Fine => {}
-                Verdict::Retry => native.activate(),
-                Verdict::Dismiss => {
-                    this.update(cx, |this, cx| {
-                        this.on_view_event(&FlyoutEvent::FocusLost, cx)
-                    })?;
+            Some(_) if !frame.wanted => {
+                if overlay_active {
+                    let _ = this.update(cx, |this, _| (this.on_overlay)(None));
+                    overlay_active = false;
                 }
-            },
+                restore_focus(this, native, cx)?;
+            }
+            Some(guard) => {
+                if no_activate && !overlay_active {
+                    let _ = this.update(cx, |this, _| (this.on_overlay)(Some(native)));
+                    overlay_active = true;
+                }
+                match guard.check(native.is_foreground(), NativeWindow::foreground()) {
+                    Verdict::Fine => {}
+                    Verdict::Retry => native.activate(),
+                    Verdict::Dismiss => {
+                        this.update(cx, |this, cx| {
+                            this.on_view_event(&FlyoutEvent::FocusLost, cx)
+                        })?;
+                    }
+                }
+            }
         }
         let timer = cx.background_executor().clone();
         match frame.next {
@@ -552,6 +692,9 @@ async fn drive(
             }
         }
     }
+    // Also restore focus when animations are off and closing exits before
+    // running another frame.
+    restore_focus(this, native, cx)?;
     Ok(())
 }
 

@@ -6,7 +6,7 @@
 
 use gpui::{Rgba, Window};
 use raw_window_handle::{HasWindowHandle, RawWindowHandle};
-use windows::Win32::Foundation::{COLORREF, HWND, POINT, RECT};
+use windows::Win32::Foundation::{COLORREF, HANDLE, HWND, LPARAM, LRESULT, POINT, RECT, WPARAM};
 use windows::Win32::Graphics::Dwm::{
     DWMSBT_NONE, DWMSBT_TRANSIENTWINDOW, DWMWA_BORDER_COLOR, DWMWA_SYSTEMBACKDROP_TYPE,
     DWMWA_TRANSITIONS_FORCEDISABLED, DWMWA_USE_IMMERSIVE_DARK_MODE, DWMWA_WINDOW_CORNER_PREFERENCE,
@@ -14,11 +14,18 @@ use windows::Win32::Graphics::Dwm::{
 };
 use windows::Win32::Graphics::Gdi::ClientToScreen;
 use windows::Win32::UI::WindowsAndMessaging::{
-    GWL_EXSTYLE, GetClientRect, GetForegroundWindow, GetWindowLongPtrW, GetWindowRect, LWA_ALPHA,
-    SW_SHOWNA, SWP_NOACTIVATE, SWP_NOOWNERZORDER, SWP_NOZORDER, SetForegroundWindow,
-    SetLayeredWindowAttributes, SetWindowLongPtrW, SetWindowPos, ShowWindow, WS_EX_LAYERED,
+    CallWindowProcW, DefWindowProcW, GWL_EXSTYLE, GWLP_WNDPROC, GetClassNameW, GetClientRect,
+    GetForegroundWindow, GetPropW, GetWindowLongPtrW, GetWindowRect, GetWindowThreadProcessId,
+    HWND_TOPMOST, IsIconic, IsWindow, IsWindowVisible, LWA_ALPHA, MA_NOACTIVATE, RemovePropW,
+    SW_SHOWNA, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOOWNERZORDER, SWP_NOSIZE, SWP_NOZORDER,
+    SetForegroundWindow, SetLayeredWindowAttributes, SetPropW, SetWindowLongPtrW, SetWindowPos,
+    ShowWindow, WM_MOUSEACTIVATE, WM_NCDESTROY, WNDPROC, WS_EX_LAYERED, WS_EX_NOACTIVATE,
 };
-use windows::core::BOOL;
+use windows::core::{BOOL, PCWSTR, w};
+
+/// Window property storing gpui's original window procedure while non-activating
+/// mouse-click interception is installed.
+const NO_ACTIVATE_PROP: PCWSTR = w!("EarRust.NoActivateProc");
 
 use crate::flyout::Rect;
 use crate::theme::color::{luminance, over};
@@ -50,6 +57,25 @@ impl NativeWindow {
         unsafe {
             let style = GetWindowLongPtrW(self.0, GWL_EXSTYLE);
             SetWindowLongPtrW(self.0, GWL_EXSTYLE, style | WS_EX_LAYERED.0 as isize);
+        }
+    }
+
+    /// Prevents the window from taking foreground focus when shown or clicked,
+    /// so fullscreen games do not receive deactivation and minimize.
+    pub fn prepare_no_activate(self) {
+        unsafe {
+            let style = GetWindowLongPtrW(self.0, GWL_EXSTYLE);
+            SetWindowLongPtrW(self.0, GWL_EXSTYLE, style | WS_EX_NOACTIVATE.0 as isize);
+            if GetPropW(self.0, NO_ACTIVATE_PROP).is_invalid() {
+                let prev = SetWindowLongPtrW(
+                    self.0,
+                    GWLP_WNDPROC,
+                    no_activate_wnd_proc as *const () as isize,
+                );
+                if prev != 0 {
+                    let _ = SetPropW(self.0, NO_ACTIVATE_PROP, Some(HANDLE(prev as *mut _)));
+                }
+            }
         }
     }
 
@@ -123,14 +149,59 @@ impl NativeWindow {
         }
     }
 
-    /// Makes the window visible, optionally giving it keyboard focus.
+    /// Makes the window visible above other topmost windows, optionally giving
+    /// it keyboard focus.
     pub fn show(self, focus: bool) {
         unsafe {
+            let _ = SetWindowPos(
+                self.0,
+                Some(HWND_TOPMOST),
+                0,
+                0,
+                0,
+                0,
+                SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_NOOWNERZORDER,
+            );
             let _ = ShowWindow(self.0, SW_SHOWNA);
             if focus {
                 let _ = SetForegroundWindow(self.0);
             }
         }
+    }
+
+    pub(crate) fn hwnd(self) -> HWND {
+        self.0
+    }
+
+    /// Whether the window still exists, is visible and is not minimized.
+    pub fn is_usable(self) -> bool {
+        !self.0.is_invalid()
+            && unsafe {
+                IsWindow(Some(self.0)).as_bool()
+                    && IsWindowVisible(self.0).as_bool()
+                    && !IsIconic(self.0).as_bool()
+            }
+    }
+
+    /// The outer rectangle of the window in screen coordinates.
+    pub fn window_rect(self) -> Option<Rect> {
+        let mut rect = RECT::default();
+        unsafe { GetWindowRect(self.0, &mut rect) }.ok()?;
+        Some(rect.into())
+    }
+
+    /// The process that owns this window.
+    pub fn process_id(self) -> Option<u32> {
+        let mut process = 0;
+        unsafe { GetWindowThreadProcessId(self.0, Some(&mut process)) };
+        (process != 0).then_some(process)
+    }
+
+    /// The Win32 class name of this window.
+    pub fn class_name(self) -> String {
+        let mut name = [0; 64];
+        let length = unsafe { GetClassNameW(self.0, &mut name) }.max(0) as usize;
+        String::from_utf16_lossy(&name[..length])
     }
 
     /// Tries once more to get the keyboard focus.
@@ -165,4 +236,36 @@ impl NativeWindow {
 fn color_ref(color: Rgba) -> COLORREF {
     let channel = |c: f32| (c.clamp(0.0, 1.0) * 255.0).round() as u32;
     COLORREF(channel(color.r) | channel(color.g) << 8 | channel(color.b) << 16)
+}
+
+/// Intercepts `WM_MOUSEACTIVATE` before gpui returns `MA_ACTIVATE`, allowing
+/// clicks and slider drags without stealing foreground focus from a game.
+unsafe extern "system" fn no_activate_wnd_proc(
+    hwnd: HWND,
+    message: u32,
+    wparam: WPARAM,
+    lparam: LPARAM,
+) -> LRESULT {
+    if message == WM_MOUSEACTIVATE {
+        return LRESULT(MA_NOACTIVATE as isize);
+    }
+    unsafe {
+        let prev = if message == WM_NCDESTROY {
+            let saved = RemovePropW(hwnd, NO_ACTIVATE_PROP).unwrap_or_default();
+            if !saved.is_invalid() {
+                SetWindowLongPtrW(hwnd, GWLP_WNDPROC, saved.0 as isize);
+            }
+            saved
+        } else {
+            GetPropW(hwnd, NO_ACTIVATE_PROP)
+        };
+        if !prev.is_invalid() {
+            // SAFETY: `prev` was saved directly from `SetWindowLongPtrW(GWLP_WNDPROC, ...)`
+            // in `prepare_no_activate`, so it is a valid `WNDPROC` function pointer.
+            let proc: WNDPROC = std::mem::transmute(prev.0);
+            CallWindowProcW(proc, hwnd, message, wparam, lparam)
+        } else {
+            DefWindowProcW(hwnd, message, wparam, lparam)
+        }
+    }
 }

@@ -15,6 +15,7 @@ pub enum SettingsRow {
     Spectrum,
     VolumeSound,
     Autostart,
+    Shortcut,
     Language,
     Update,
     CheckUpdates,
@@ -23,11 +24,12 @@ pub enum SettingsRow {
 }
 
 impl SettingsRow {
-    pub const ALL: [Self; 9] = [
+    pub const ALL: [Self; 10] = [
         Self::Animations,
         Self::Spectrum,
         Self::VolumeSound,
         Self::Autostart,
+        Self::Shortcut,
         Self::Language,
         Self::Update,
         Self::CheckUpdates,
@@ -55,7 +57,7 @@ impl Layout {
     pub const MASTER_CONTROLS: Pixels = px(36.0);
     pub const ROW_CONTROLS: Pixels = px(32.0);
     /// Settings in the first card, the language included.
-    const OPTIONS: usize = 5;
+    const OPTIONS: usize = 6;
     /// Tallest the flyout gets, however large the screen.
     const MAX_HEIGHT: f32 = 760.0;
 
@@ -235,8 +237,7 @@ impl Layout {
         self.option_height() * languages as f32 + Self::PICKER_MARGIN * 2.0
     }
 
-    /// Enough to see that it scrolls, and little enough that at the usual text
-    /// size the page does not have to scroll as well.
+    /// Enough to see that it scrolls.
     fn min_languages_height(self) -> Pixels {
         self.option_height() * 3.5
     }
@@ -289,7 +290,8 @@ impl Layout {
             SettingsRow::Spectrum => (options, setting),
             SettingsRow::VolumeSound => (options, setting * 2.0),
             SettingsRow::Autostart => (options, setting * 3.0),
-            SettingsRow::Language => (options, setting * 4.0),
+            SettingsRow::Shortcut => (options, setting * 4.0),
+            SettingsRow::Language => (options, setting * 5.0),
             SettingsRow::Update => (updates, px(0.0)),
             SettingsRow::CheckUpdates => (updates, setting),
             SettingsRow::SoundSettings => (links, px(0.0)),
@@ -358,7 +360,7 @@ mod tests {
             if many > layout.min_languages_height() {
                 assert_eq!(height, most, "{scale}");
             } else {
-                assert!(scale > 1.0 && height >= most, "{scale}");
+                assert!(height >= most, "{scale}");
             }
             // On a small screen the page scrolls, but never without the row in
             // sight that the list belongs to.

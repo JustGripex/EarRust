@@ -8,6 +8,7 @@ use gpui::{App, Context, IntoElement, Pixels, Window, point, px};
 use super::super::layout::{Layout, SettingsRow};
 use super::super::scroll::{indicator, reveal};
 use super::{FlyoutView, scroll_indicator};
+use crate::app::HotkeyState;
 use crate::components::{
     LinkTarget, SettingsPage, UpdateAction, UpdateCard, UpdateFace, UpdateInfo, UpdatePill,
     pill_text,
@@ -172,11 +173,19 @@ impl FlyoutView {
         let settings = preferences.settings();
         let starts_with_windows = preferences.starts_with_windows();
         let view = cx.weak_entity();
+        let record_view = cx.weak_entity();
+        let clear_view = cx.weak_entity();
         let (animations, autostart) = (self.preferences.clone(), self.preferences.clone());
         let (spectrum, volume_sound) = (self.preferences.clone(), self.preferences.clone());
+        let clear_shortcut = self.preferences.clone();
+        let shortcut_status = cx.global::<HotkeyState>().0;
         SettingsPage {
             settings,
             starts_with_windows,
+            shortcut_status,
+            shortcut_editable: !self.no_activate,
+            recording_shortcut: self.recording_shortcut,
+            shortcut_needs_modifier: self.shortcut_needs_modifier,
             version: self.updates.read(cx).current().clone(),
             language: self.languages_trigger(cx),
             languages: self.languages_list(now, cx),
@@ -184,6 +193,7 @@ impl FlyoutView {
             scroll: self.settings_scroll.clone(),
             scroll_indicator,
             back_focus: self.back_focus.clone(),
+            shortcut_focus: self.shortcut_focus.clone(),
             on_back: Rc::new(move |window, cx| {
                 let _ = view.update(cx, |view, cx| view.turn_page(false, window, cx));
             }),
@@ -205,6 +215,20 @@ impl FlyoutView {
             on_autostart: Rc::new(move |_, cx| {
                 autostart.update(cx, |preferences, cx| {
                     preferences.set_starts_with_windows(!starts_with_windows, cx);
+                });
+            }),
+            on_shortcut_record: Rc::new(move |window, cx| {
+                let _ = record_view.update(cx, |view, cx| {
+                    let next = !view.recording_shortcut;
+                    view.set_recording_shortcut(next, cx);
+                    view.shortcut_focus.focus(window, cx);
+                });
+            }),
+            on_shortcut_clear: Rc::new(move |window, cx| {
+                clear_shortcut.update(cx, |preferences, cx| preferences.set_shortcut(None, cx));
+                let _ = clear_view.update(cx, |view, cx| {
+                    view.set_recording_shortcut(false, cx);
+                    view.shortcut_focus.focus(window, cx);
                 });
             }),
             on_sound_settings: Rc::new(|_, cx| platform::open_sound_settings(cx)),

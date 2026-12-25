@@ -15,7 +15,7 @@ use crate::components::AppRow;
 use crate::engine::{
     Adjustment, Bridge, Change, Mixer, Source, Target, VolumeSound, VolumeSoundHandle,
 };
-use crate::flyout::Flyout;
+use crate::flyout::{Flyout, FlyoutOptions};
 use crate::icons::Icons;
 use crate::platform::instance::Identity;
 use crate::platform::menu::{self, MenuChoice};
@@ -25,7 +25,7 @@ use crate::preferences::{ActiveLanguage, Preferences, PreferencesHandle};
 use crate::settings::{Settings, SettingsFile};
 use crate::strings::Translation;
 use crate::theme::{Mode, ThemeSource};
-use crate::tray::{Speaker, Tray, TrayEvent, TrayFace};
+use crate::tray::{HotkeyStatus, Speaker, Tray, TrayEvent, TrayFace};
 use crate::updates::{self, Ending, LastCheck, Relaunched, Updates, UpdatesHandle};
 use crate::wheel::WheelSteps;
 
@@ -37,6 +37,12 @@ const CYCLE_INTERVAL: Duration = Duration::from_secs(2);
 /// then stay for good, and nobody could see it.
 const QUIT_PATIENCE: Duration = Duration::from_secs(120);
 
+/// Whether the configured global shortcut is registered with Windows.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct HotkeyState(pub HotkeyStatus);
+
+impl Global for HotkeyState {}
+
 struct Shell {
     /// Language forced by the command line.
     fixed_language: Option<&'static Translation>,
@@ -45,6 +51,8 @@ struct Shell {
     mixer: Entity<Mixer>,
     flyout: Entity<Flyout>,
     tray: Rc<Tray>,
+    preferences: Entity<Preferences>,
+    recording_shortcut: bool,
     updates: Entity<Updates>,
     ending: Rc<Ending>,
     /// This process is about to end. Nothing may bring it back.
@@ -102,14 +110,28 @@ pub fn start(
     cx.set_global(VolumeSoundHandle(sound));
     let (tray, events) = Tray::new(face(&mixer, cx), language.strings, identity)?;
     let tray = Rc::new(tray);
+    let hotkey_status = tray.set_hotkey(settings.shortcut);
+    cx.set_global(HotkeyState(hotkey_status));
+    let (recording_changes, recorded) = async_channel::unbounded();
+    let (overlay_changes, overlays) = async_channel::unbounded();
     let flyout = cx.new(|cx| {
         let for_rect = tray.clone();
         Flyout::new(
             mixer.clone(),
-            options.show,
-            options.settings,
-            options.timings,
+            FlyoutOptions {
+                pinned: options.show,
+                on_settings: options.settings,
+                timings: options.timings,
+            },
             move || for_rect.icon_rect(),
+            move |recording| {
+                // Only fails at shutdown.
+                let _ = recording_changes.try_send(recording);
+            },
+            move |overlay| {
+                // Only fails at shutdown.
+                let _ = overlay_changes.try_send(overlay);
+            },
             cx,
         )
     });
@@ -178,6 +200,28 @@ pub fn start(
             }
         })
         .detach();
+        cx.spawn(async move |shell, cx| {
+            while let Ok(recording) = recorded.recv().await {
+                if shell
+                    .update(cx, |shell, cx| shell.on_recording(recording, cx))
+                    .is_err()
+                {
+                    return;
+                }
+            }
+        })
+        .detach();
+        cx.spawn(async move |shell, cx| {
+            while let Ok(overlay) = overlays.recv().await {
+                if shell
+                    .update(cx, |shell, _| shell.tray.set_overlay(overlay))
+                    .is_err()
+                {
+                    return;
+                }
+            }
+        })
+        .detach();
         if options.cycle_theme {
             cx.spawn(async move |shell, cx| {
                 loop {
@@ -200,6 +244,8 @@ pub fn start(
             mixer,
             flyout: flyout.clone(),
             tray,
+            preferences: preferences.clone(),
+            recording_shortcut: false,
             updates: new_versions,
             ending,
             quitting: false,
@@ -227,6 +273,14 @@ impl Shell {
             }
             TrayEvent::Click => self.flyout.update(cx, |flyout, cx| flyout.click_icon(cx)),
             TrayEvent::Show => self.flyout.update(cx, |flyout, cx| flyout.open(cx)),
+            TrayEvent::Hotkey => {
+                self.prefetch_icons(cx);
+                self.flyout
+                    .update(cx, |flyout, cx| flyout.toggle_hotkey(cx));
+            }
+            TrayEvent::OverlayOutsideClick => {
+                self.flyout.update(cx, |flyout, cx| flyout.close(cx));
+            }
             TrayEvent::Hover => self.expect_click(cx),
             TrayEvent::Wheel(notches) => {
                 if let Some(delta) = self.wheel.push(notches) {
@@ -298,11 +352,27 @@ impl Shell {
         }
     }
 
+    fn on_recording(&mut self, recording: bool, cx: &mut Context<Self>) {
+        if self.recording_shortcut != recording {
+            self.recording_shortcut = recording;
+            self.sync_hotkey(self.preferences.read(cx).settings().shortcut, cx);
+        }
+    }
+
+    fn sync_hotkey(&self, shortcut: Option<crate::hotkey::Hotkey>, cx: &mut Context<Self>) {
+        let wanted = (!self.recording_shortcut).then_some(shortcut).flatten();
+        let status = self.tray.set_hotkey(wanted);
+        if cx.global::<HotkeyState>().0 != status {
+            cx.set_global(HotkeyState(status));
+        }
+    }
+
     fn adopt_settings(&mut self, settings: Settings, cx: &mut Context<Self>) {
         let language = language(self.fixed_language, settings);
         cx.set_global(ActiveLanguage(language));
         self.tray.set_strings(language.strings);
         self.theme.set_animations(settings.animations);
+        self.sync_hotkey(settings.shortcut, cx);
         self.adopt_theme(cx);
     }
 

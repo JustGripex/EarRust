@@ -7,6 +7,7 @@ mod cli;
 mod components;
 mod engine;
 mod flyout;
+mod hotkey;
 mod icons;
 mod motion;
 mod platform;

@@ -1,0 +1,642 @@
+//! Global keyboard shortcut representation, parsing and Win32 conversion.
+
+use std::fmt;
+
+use gpui::Keystroke;
+use windows::Win32::UI::Input::KeyboardAndMouse::{
+    HOT_KEY_MODIFIERS, MOD_ALT, MOD_CONTROL, MOD_NOREPEAT, MOD_SHIFT, MOD_WIN, VK_DELETE, VK_DOWN,
+    VK_END, VK_F1, VK_HOME, VK_INSERT, VK_LEFT, VK_NEXT, VK_OEM_1, VK_OEM_2, VK_OEM_3, VK_OEM_4,
+    VK_OEM_5, VK_OEM_6, VK_OEM_7, VK_OEM_COMMA, VK_OEM_MINUS, VK_OEM_PERIOD, VK_OEM_PLUS, VK_PRIOR,
+    VK_RIGHT, VK_SPACE, VK_UP, VkKeyScanW,
+};
+
+/// Modifier keys held together with a trigger key.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Modifiers {
+    pub ctrl: bool,
+    pub alt: bool,
+    pub shift: bool,
+    pub win: bool,
+}
+
+impl Modifiers {
+    #[cfg(test)]
+    pub fn is_empty(self) -> bool {
+        !self.ctrl && !self.alt && !self.shift && !self.win
+    }
+
+    pub fn has_non_shift(self) -> bool {
+        self.ctrl || self.alt || self.win
+    }
+
+    /// Win32 flags for `RegisterHotKey`. Always includes `MOD_NOREPEAT` so
+    /// holding the shortcut down does not rapidly toggle the flyout.
+    pub fn to_win32(self) -> HOT_KEY_MODIFIERS {
+        let mut flags = MOD_NOREPEAT;
+        if self.ctrl {
+            flags |= MOD_CONTROL;
+        }
+        if self.alt {
+            flags |= MOD_ALT;
+        }
+        if self.shift {
+            flags |= MOD_SHIFT;
+        }
+        if self.win {
+            flags |= MOD_WIN;
+        }
+        flags
+    }
+}
+
+/// Trigger key supported as part of a global shortcut.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Key {
+    /// Uppercase ASCII letter `b'A'..=b'Z'`.
+    Letter(u8),
+    /// ASCII digit `b'0'..=b'9'`.
+    Digit(u8),
+    /// Function key `1..=24`.
+    Function(u8),
+    Space,
+    Insert,
+    Delete,
+    Home,
+    End,
+    PageUp,
+    PageDown,
+    Up,
+    Down,
+    Left,
+    Right,
+    Backtick,
+    Minus,
+    Equals,
+    LeftBracket,
+    RightBracket,
+    Backslash,
+    Semicolon,
+    Quote,
+    Comma,
+    Period,
+    Slash,
+}
+
+impl Key {
+    /// Win32 virtual-key code for `RegisterHotKey`.
+    pub fn vk(self) -> u32 {
+        match self {
+            Self::Letter(ch) | Self::Digit(ch) => u32::from(ch),
+            Self::Function(number) => u32::from(VK_F1.0) + u32::from(number - 1),
+            Self::Space => u32::from(VK_SPACE.0),
+            Self::Insert => u32::from(VK_INSERT.0),
+            Self::Delete => u32::from(VK_DELETE.0),
+            Self::Home => u32::from(VK_HOME.0),
+            Self::End => u32::from(VK_END.0),
+            Self::PageUp => u32::from(VK_PRIOR.0),
+            Self::PageDown => u32::from(VK_NEXT.0),
+            Self::Up => u32::from(VK_UP.0),
+            Self::Down => u32::from(VK_DOWN.0),
+            Self::Left => u32::from(VK_LEFT.0),
+            Self::Right => u32::from(VK_RIGHT.0),
+            Self::Backtick => u32::from(VK_OEM_3.0),
+            Self::Minus => u32::from(VK_OEM_MINUS.0),
+            Self::Equals => u32::from(VK_OEM_PLUS.0),
+            Self::LeftBracket => u32::from(VK_OEM_4.0),
+            Self::RightBracket => u32::from(VK_OEM_6.0),
+            Self::Backslash => u32::from(VK_OEM_5.0),
+            Self::Semicolon => u32::from(VK_OEM_1.0),
+            Self::Quote => u32::from(VK_OEM_7.0),
+            Self::Comma => u32::from(VK_OEM_COMMA.0),
+            Self::Period => u32::from(VK_OEM_PERIOD.0),
+            Self::Slash => u32::from(VK_OEM_2.0),
+        }
+    }
+
+    /// Inverse of [`Self::vk`].
+    pub fn from_vk(vk: u32) -> Option<Self> {
+        let f1 = u32::from(VK_F1.0);
+        if (u32::from(b'A')..=u32::from(b'Z')).contains(&vk) {
+            return Some(Self::Letter(vk as u8));
+        }
+        if (u32::from(b'0')..=u32::from(b'9')).contains(&vk) {
+            return Some(Self::Digit(vk as u8));
+        }
+        if (f1..f1 + 24).contains(&vk) {
+            return Some(Self::Function((vk - f1 + 1) as u8));
+        }
+        match vk {
+            v if v == u32::from(VK_SPACE.0) => Some(Self::Space),
+            v if v == u32::from(VK_INSERT.0) => Some(Self::Insert),
+            v if v == u32::from(VK_DELETE.0) => Some(Self::Delete),
+            v if v == u32::from(VK_HOME.0) => Some(Self::Home),
+            v if v == u32::from(VK_END.0) => Some(Self::End),
+            v if v == u32::from(VK_PRIOR.0) => Some(Self::PageUp),
+            v if v == u32::from(VK_NEXT.0) => Some(Self::PageDown),
+            v if v == u32::from(VK_UP.0) => Some(Self::Up),
+            v if v == u32::from(VK_DOWN.0) => Some(Self::Down),
+            v if v == u32::from(VK_LEFT.0) => Some(Self::Left),
+            v if v == u32::from(VK_RIGHT.0) => Some(Self::Right),
+            v if v == u32::from(VK_OEM_3.0) => Some(Self::Backtick),
+            v if v == u32::from(VK_OEM_MINUS.0) => Some(Self::Minus),
+            v if v == u32::from(VK_OEM_PLUS.0) => Some(Self::Equals),
+            v if v == u32::from(VK_OEM_4.0) => Some(Self::LeftBracket),
+            v if v == u32::from(VK_OEM_6.0) => Some(Self::RightBracket),
+            v if v == u32::from(VK_OEM_5.0) => Some(Self::Backslash),
+            v if v == u32::from(VK_OEM_1.0) => Some(Self::Semicolon),
+            v if v == u32::from(VK_OEM_7.0) => Some(Self::Quote),
+            v if v == u32::from(VK_OEM_COMMA.0) => Some(Self::Comma),
+            v if v == u32::from(VK_OEM_PERIOD.0) => Some(Self::Period),
+            v if v == u32::from(VK_OEM_2.0) => Some(Self::Slash),
+            _ => None,
+        }
+    }
+
+    /// Only function keys may be registered without Ctrl, Alt or Win, so a
+    /// shortcut never breaks normal typing.
+    pub fn allows_bare(self) -> bool {
+        matches!(self, Self::Function(_))
+    }
+
+    pub fn parse(token: &str) -> Option<Self> {
+        let token = token.trim();
+        if token.len() == 1 {
+            let byte = token.as_bytes()[0];
+            if byte.is_ascii_alphabetic() {
+                return Some(Self::Letter(byte.to_ascii_uppercase()));
+            }
+            if byte.is_ascii_digit() {
+                return Some(Self::Digit(byte));
+            }
+        }
+        if let Some(rest) = token.strip_prefix(['f', 'F'])
+            && !rest.is_empty()
+            && rest.bytes().all(|b| b.is_ascii_digit())
+            && !rest.starts_with('0')
+            && let Ok(number) = rest.parse::<u8>()
+            && (1..=24).contains(&number)
+        {
+            return Some(Self::Function(number));
+        }
+        match token.to_ascii_lowercase().as_str() {
+            "space" => Some(Self::Space),
+            "ins" | "insert" => Some(Self::Insert),
+            "del" | "delete" => Some(Self::Delete),
+            "home" => Some(Self::Home),
+            "end" => Some(Self::End),
+            "pgup" | "pageup" => Some(Self::PageUp),
+            "pgdn" | "pagedown" => Some(Self::PageDown),
+            "up" => Some(Self::Up),
+            "down" => Some(Self::Down),
+            "left" => Some(Self::Left),
+            "right" => Some(Self::Right),
+            "`" | "backtick" | "backquote" => Some(Self::Backtick),
+            "-" | "minus" => Some(Self::Minus),
+            "=" | "equals" => Some(Self::Equals),
+            "[" => Some(Self::LeftBracket),
+            "]" => Some(Self::RightBracket),
+            "\\" => Some(Self::Backslash),
+            ";" => Some(Self::Semicolon),
+            "'" => Some(Self::Quote),
+            "," => Some(Self::Comma),
+            "." => Some(Self::Period),
+            "/" => Some(Self::Slash),
+            _ => None,
+        }
+    }
+
+    /// Maps a gpui Windows keystroke name to a base key. For single symbol
+    /// characters, consults `scan` (backed by `VkKeyScanW` on the active
+    /// keyboard layout) so non-US layouts such as Turkish-Q map shifted digits
+    /// and punctuation back to the actual physical key and Shift state.
+    fn from_gpui_key_with(
+        name: &str,
+        scan: impl FnOnce(char) -> Option<(u32, bool)>,
+    ) -> Option<(Self, bool)> {
+        let mut chars = name.chars();
+        if let (Some(ch), None) = (chars.next(), chars.next())
+            && !ch.is_ascii_alphanumeric()
+            && let Some((vk, shift)) = scan(ch)
+            && let Some(key) = Self::from_vk(vk)
+        {
+            return Some((key, shift));
+        }
+        Self::parse(name).map(|key| (key, false))
+    }
+}
+
+impl fmt::Display for Key {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match *self {
+            Self::Letter(ch) | Self::Digit(ch) => write!(formatter, "{}", ch as char),
+            Self::Function(number) => write!(formatter, "F{number}"),
+            Self::Space => formatter.write_str("Space"),
+            Self::Insert => formatter.write_str("Ins"),
+            Self::Delete => formatter.write_str("Del"),
+            Self::Home => formatter.write_str("Home"),
+            Self::End => formatter.write_str("End"),
+            Self::PageUp => formatter.write_str("PgUp"),
+            Self::PageDown => formatter.write_str("PgDn"),
+            Self::Up => formatter.write_str("Up"),
+            Self::Down => formatter.write_str("Down"),
+            Self::Left => formatter.write_str("Left"),
+            Self::Right => formatter.write_str("Right"),
+            Self::Backtick => formatter.write_str("`"),
+            Self::Minus => formatter.write_str("-"),
+            Self::Equals => formatter.write_str("="),
+            Self::LeftBracket => formatter.write_str("["),
+            Self::RightBracket => formatter.write_str("]"),
+            Self::Backslash => formatter.write_str("\\"),
+            Self::Semicolon => formatter.write_str(";"),
+            Self::Quote => formatter.write_str("'"),
+            Self::Comma => formatter.write_str(","),
+            Self::Period => formatter.write_str("."),
+            Self::Slash => formatter.write_str("/"),
+        }
+    }
+}
+
+/// A validated global keyboard shortcut.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Hotkey {
+    pub modifiers: Modifiers,
+    pub key: Key,
+}
+
+impl Hotkey {
+    /// Rejects bare non-function keys (including Shift-only) and combinations
+    /// reserved by Windows for closing apps or opening the security screen.
+    pub fn new(modifiers: Modifiers, key: Key) -> Option<Self> {
+        if !key.allows_bare() && !modifiers.has_non_shift() {
+            return None;
+        }
+        let is_alt_f4 = modifiers.alt
+            && !modifiers.ctrl
+            && !modifiers.shift
+            && !modifiers.win
+            && key == Key::Function(4);
+        let is_ctrl_alt_del = modifiers.ctrl
+            && modifiers.alt
+            && !modifiers.shift
+            && !modifiers.win
+            && key == Key::Delete;
+        if is_alt_f4 || is_ctrl_alt_del {
+            return None;
+        }
+        Some(Self { modifiers, key })
+    }
+
+    /// Converts a gpui keystroke captured while recording a shortcut.
+    pub fn from_keystroke(keystroke: &Keystroke) -> Option<Self> {
+        Self::from_keystroke_with(keystroke, scan_active_layout)
+    }
+
+    fn from_keystroke_with(
+        keystroke: &Keystroke,
+        scan: impl FnOnce(char) -> Option<(u32, bool)>,
+    ) -> Option<Self> {
+        if matches!(
+            keystroke.key.as_str(),
+            "escape" | "tab" | "enter" | "backspace"
+        ) {
+            return None;
+        }
+        let (key, implies_shift) = Key::from_gpui_key_with(&keystroke.key, scan)?;
+        let modifiers = Modifiers {
+            ctrl: keystroke.modifiers.control,
+            alt: keystroke.modifiers.alt,
+            shift: keystroke.modifiers.shift || implies_shift,
+            win: keystroke.modifiers.platform,
+        };
+        Self::new(modifiers, key)
+    }
+
+    /// Parses a canonical or user-written shortcut such as `Ctrl+Alt+V`.
+    pub fn parse(text: &str) -> Option<Self> {
+        let text = text.trim();
+        if text.is_empty() {
+            return None;
+        }
+        let (text, trailing_plus) = match text.strip_suffix("++") {
+            Some(rest) if !rest.is_empty() => (rest, true),
+            _ => (text, false),
+        };
+        let mut modifiers = Modifiers::default();
+        let mut key = None;
+        for part in text.split('+').map(str::trim) {
+            if part.is_empty() {
+                return None;
+            }
+            match part.to_ascii_lowercase().as_str() {
+                "ctrl" | "control" => {
+                    if modifiers.ctrl {
+                        return None;
+                    }
+                    modifiers.ctrl = true;
+                }
+                "alt" => {
+                    if modifiers.alt {
+                        return None;
+                    }
+                    modifiers.alt = true;
+                }
+                "shift" => {
+                    if modifiers.shift {
+                        return None;
+                    }
+                    modifiers.shift = true;
+                }
+                "win" | "super" | "meta" => {
+                    if modifiers.win {
+                        return None;
+                    }
+                    modifiers.win = true;
+                }
+                _ => {
+                    if key.is_some() {
+                        return None;
+                    }
+                    key = Some(Key::parse(part)?);
+                }
+            }
+        }
+        if trailing_plus {
+            if key.is_some() {
+                return None;
+            }
+            key = Some(Key::Equals);
+        }
+        Self::new(modifiers, key?)
+    }
+}
+
+impl fmt::Display for Hotkey {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        if self.modifiers.ctrl {
+            formatter.write_str("Ctrl+")?;
+        }
+        if self.modifiers.alt {
+            formatter.write_str("Alt+")?;
+        }
+        if self.modifiers.shift {
+            formatter.write_str("Shift+")?;
+        }
+        if self.modifiers.win {
+            formatter.write_str("Win+")?;
+        }
+        write!(formatter, "{}", self.key)
+    }
+}
+
+/// Resolves a character to `(virtual_key, shift_required)` using the thread's
+/// active Windows keyboard layout. Ignores AltGr (Ctrl+Alt) combinations.
+fn scan_active_layout(ch: char) -> Option<(u32, bool)> {
+    let code_unit = u16::try_from(u32::from(ch)).ok()?;
+    let packed = unsafe { VkKeyScanW(code_unit) };
+    if packed == -1 {
+        return None;
+    }
+    let mods = ((packed as u16) >> 8) as u8;
+    // Ignore characters that require Ctrl or Alt (AltGr).
+    if mods & 0x06 != 0 {
+        return None;
+    }
+    let vk = u32::from((packed as u16) & 0xff);
+    Some((vk, mods & 0x01 != 0))
+}
+
+#[cfg(test)]
+mod tests {
+    use gpui::Modifiers as GpuiModifiers;
+
+    use super::*;
+
+    fn keystroke(key: &str, ctrl: bool, alt: bool, shift: bool, win: bool) -> Keystroke {
+        Keystroke {
+            modifiers: GpuiModifiers {
+                control: ctrl,
+                alt,
+                shift,
+                platform: win,
+                function: false,
+            },
+            key: key.to_owned(),
+            key_char: None,
+        }
+    }
+
+    #[test]
+    fn round_trips_every_key_kind() {
+        let all_modifiers = Modifiers {
+            ctrl: true,
+            alt: true,
+            shift: true,
+            win: true,
+        };
+        let keys = [
+            Key::Letter(b'A'),
+            Key::Letter(b'V'),
+            Key::Letter(b'Z'),
+            Key::Digit(b'0'),
+            Key::Digit(b'9'),
+            Key::Function(1),
+            Key::Function(12),
+            Key::Function(24),
+            Key::Space,
+            Key::Insert,
+            Key::Delete,
+            Key::Home,
+            Key::End,
+            Key::PageUp,
+            Key::PageDown,
+            Key::Up,
+            Key::Down,
+            Key::Left,
+            Key::Right,
+            Key::Backtick,
+            Key::Minus,
+            Key::Equals,
+            Key::LeftBracket,
+            Key::RightBracket,
+            Key::Backslash,
+            Key::Semicolon,
+            Key::Quote,
+            Key::Comma,
+            Key::Period,
+            Key::Slash,
+        ];
+        for key in keys {
+            assert_eq!(Key::from_vk(key.vk()), Some(key), "{key}");
+            let hotkey = Hotkey::new(all_modifiers, key).expect("valid");
+            let text = hotkey.to_string();
+            assert_eq!(Hotkey::parse(&text), Some(hotkey), "{text}");
+            assert_eq!(
+                Hotkey::parse(&text.to_ascii_lowercase()),
+                Some(hotkey),
+                "{text}"
+            );
+        }
+    }
+
+    #[test]
+    fn accepts_aliases_and_normalizes_modifier_order() {
+        let expected = Hotkey::new(
+            Modifiers {
+                ctrl: true,
+                alt: true,
+                shift: true,
+                win: true,
+            },
+            Key::PageUp,
+        )
+        .expect("valid");
+        assert_eq!(
+            Hotkey::parse(" win + shift + control + alt + pageup "),
+            Some(expected)
+        );
+        assert_eq!(expected.to_string(), "Ctrl+Alt+Shift+Win+PgUp");
+        assert_eq!(
+            Hotkey::parse("ctrl+backquote").map(|hk| hk.to_string()),
+            Some("Ctrl+`".to_owned())
+        );
+        assert_eq!(
+            Hotkey::parse("ctrl++").map(|hk| hk.to_string()),
+            Some("Ctrl+=".to_owned())
+        );
+    }
+
+    #[test]
+    fn allows_bare_function_keys_and_rejects_unsafe_or_invalid_bindings() {
+        for number in [1u32, 4, 12, 24] {
+            let hotkey = Hotkey::parse(&format!("F{number}")).expect("function key");
+            assert!(hotkey.modifiers.is_empty());
+            assert_eq!(hotkey.key.vk(), u32::from(VK_F1.0) + (number - 1));
+        }
+        for rejected in [
+            "",
+            "   ",
+            "V",
+            "Shift+A",
+            "Shift+Space",
+            "Ctrl",
+            "Ctrl+",
+            "Ctrl+Ctrl+V",
+            "Alt+F4",
+            "Ctrl+Alt+Delete",
+            "Ctrl+Alt+Del",
+            "Ctrl+F0",
+            "Ctrl+F01",
+            "Ctrl+F25",
+            "Ctrl+Escape",
+            "Ctrl+Tab",
+            "Ctrl+Enter",
+            "Ctrl+Backspace",
+            "Ctrl+V+M",
+            "Ctrl+Unknown",
+            "+",
+            "++",
+            "Ctrl++V",
+        ] {
+            assert_eq!(Hotkey::parse(rejected), None, "{rejected:?}");
+        }
+        assert!(Hotkey::parse("Ctrl+Alt+Shift+Delete").is_some());
+        assert!(Hotkey::parse("Ctrl+Alt+F4").is_some());
+    }
+
+    #[test]
+    fn converts_gpui_keystrokes_including_shifted_symbols() {
+        let us_layout = |ch| match ch {
+            '!' => Some((u32::from(b'1'), true)),
+            '+' => Some((u32::from(VK_OEM_PLUS.0), true)),
+            '~' => Some((u32::from(VK_OEM_3.0), true)),
+            '(' => Some((u32::from(b'9'), true)),
+            '/' => Some((u32::from(VK_OEM_2.0), false)),
+            _ => None,
+        };
+        let tr_q_layout = |ch| match ch {
+            '(' => Some((u32::from(b'8'), true)),
+            ')' => Some((u32::from(b'9'), true)),
+            '/' => Some((u32::from(b'7'), true)),
+            '+' => Some((u32::from(b'4'), true)),
+            _ => None,
+        };
+        assert_eq!(
+            Hotkey::from_keystroke_with(&keystroke("v", true, true, false, false), us_layout)
+                .map(|hk| hk.to_string()),
+            Some("Ctrl+Alt+V".to_owned())
+        );
+        assert_eq!(
+            Hotkey::from_keystroke_with(&keystroke("!", true, false, false, false), us_layout)
+                .map(|hk| hk.to_string()),
+            Some("Ctrl+Shift+1".to_owned())
+        );
+        assert_eq!(
+            Hotkey::from_keystroke_with(&keystroke("+", true, false, false, false), us_layout)
+                .map(|hk| hk.to_string()),
+            Some("Ctrl+Shift+=".to_owned())
+        );
+        assert_eq!(
+            Hotkey::from_keystroke_with(&keystroke("~", false, true, false, false), us_layout)
+                .map(|hk| hk.to_string()),
+            Some("Alt+Shift+`".to_owned())
+        );
+        assert_eq!(
+            Hotkey::from_keystroke_with(&keystroke("/", true, false, false, false), us_layout)
+                .map(|hk| hk.to_string()),
+            Some("Ctrl+/".to_owned())
+        );
+        // Turkish-Q: Shift+8 is '(', Shift+9 is ')', Shift+7 is '/', Shift+4 is '+'.
+        assert_eq!(
+            Hotkey::from_keystroke_with(&keystroke("(", true, false, false, false), tr_q_layout)
+                .map(|hk| hk.to_string()),
+            Some("Ctrl+Shift+8".to_owned())
+        );
+        assert_eq!(
+            Hotkey::from_keystroke_with(&keystroke(")", true, false, false, false), tr_q_layout)
+                .map(|hk| hk.to_string()),
+            Some("Ctrl+Shift+9".to_owned())
+        );
+        assert_eq!(
+            Hotkey::from_keystroke_with(&keystroke("/", true, false, false, false), tr_q_layout)
+                .map(|hk| hk.to_string()),
+            Some("Ctrl+Shift+7".to_owned())
+        );
+        assert_eq!(
+            Hotkey::from_keystroke_with(&keystroke("+", true, false, false, false), tr_q_layout)
+                .map(|hk| hk.to_string()),
+            Some("Ctrl+Shift+4".to_owned())
+        );
+        assert_eq!(
+            Hotkey::from_keystroke_with(&keystroke("f9", false, false, false, false), us_layout)
+                .map(|hk| hk.to_string()),
+            Some("F9".to_owned())
+        );
+        assert_eq!(
+            Hotkey::from_keystroke_with(&keystroke("a", false, false, true, false), us_layout),
+            None
+        );
+        assert_eq!(
+            Hotkey::from_keystroke_with(&keystroke("escape", true, false, false, false), us_layout),
+            None
+        );
+        assert_eq!(
+            Hotkey::from_keystroke_with(&keystroke("f4", false, true, false, false), us_layout),
+            None
+        );
+    }
+
+    #[test]
+    fn win32_modifiers_always_include_no_repeat() {
+        assert_eq!(Modifiers::default().to_win32(), MOD_NOREPEAT);
+        let all = Modifiers {
+            ctrl: true,
+            alt: true,
+            shift: true,
+            win: true,
+        };
+        assert_eq!(
+            all.to_win32(),
+            MOD_NOREPEAT | MOD_CONTROL | MOD_ALT | MOD_SHIFT | MOD_WIN
+        );
+    }
+}
