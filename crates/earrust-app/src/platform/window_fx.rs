@@ -149,19 +149,18 @@ impl NativeWindow {
         }
     }
 
-    /// Makes the window visible above other topmost windows, optionally giving
-    /// it keyboard focus.
+    /// Puts the window above other topmost windows, which a game can be. Only
+    /// for a window that is not going to be activated: that does it by itself.
+    pub fn raise(self) {
+        let flags = SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_NOOWNERZORDER;
+        unsafe {
+            let _ = SetWindowPos(self.0, Some(HWND_TOPMOST), 0, 0, 0, 0, flags);
+        }
+    }
+
+    /// Makes the window visible, optionally giving it keyboard focus.
     pub fn show(self, focus: bool) {
         unsafe {
-            let _ = SetWindowPos(
-                self.0,
-                Some(HWND_TOPMOST),
-                0,
-                0,
-                0,
-                0,
-                SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_NOOWNERZORDER,
-            );
             let _ = ShowWindow(self.0, SW_SHOWNA);
             if focus {
                 let _ = SetForegroundWindow(self.0);

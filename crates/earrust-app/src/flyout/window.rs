@@ -635,6 +635,9 @@ async fn drive(
         match &mut focus_guard {
             None => {
                 focus_guard = Some(FocusGuard::new(focus));
+                if no_activate {
+                    native.raise();
+                }
                 native.show(focus);
                 this.update(cx, |this, _| {
                     if no_activate {
