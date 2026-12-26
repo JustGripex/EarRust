@@ -38,7 +38,7 @@ pub static STRINGS: Strings = Strings {
     shortcut_hint: "EarRust überall öffnen",
     shortcut_none: "Nicht festgelegt",
     shortcut_recording: "Tasten drücken…",
-    shortcut_recording_hint: "Tasten drücken, Esc bricht ab",
+    shortcut_recording_hint: "Abbrechen mit Esc",
     shortcut_needs_modifier: "Strg, Alt oder Win nutzen",
     shortcut_unusable: "Taste nicht verwendbar",
     shortcut_unavailable: "Von anderer App belegt",

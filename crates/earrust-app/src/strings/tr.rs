@@ -41,7 +41,7 @@ pub static STRINGS: Strings = Strings {
     shortcut_recording_hint: "Tuşlara basın, iptal için Esc",
     shortcut_needs_modifier: "Ctrl, Alt veya Win ekleyin",
     shortcut_unusable: "Bu tuş kullanılamaz",
-    shortcut_unavailable: "Başka bir uygulama kullanıyor",
+    shortcut_unavailable: "Başka uygulama kullanıyor",
     clear_shortcut: "Kısayolu temizle",
     sound_settings: "Windows ses ayarları",
     star: "GitHub'da bize yıldız verin",

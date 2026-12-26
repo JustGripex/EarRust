@@ -35,7 +35,7 @@ pub static STRINGS: Strings = Strings {
     autostart: "Iniciar con Windows",
     autostart_hint: "Espera en el área de notificación",
     shortcut: "Atajo de teclado",
-    shortcut_hint: "Abrir EarRust en cualquier lugar",
+    shortcut_hint: "Abrir EarRust donde estés",
     shortcut_none: "Sin asignar",
     shortcut_recording: "Pulsa teclas…",
     shortcut_recording_hint: "Pulsa teclas, Esc cancela",
