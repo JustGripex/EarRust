@@ -58,8 +58,9 @@ impl Layout {
     pub const ROW_CONTROLS: Pixels = px(32.0);
     /// Settings in the first card, the language included.
     const OPTIONS: usize = 6;
-    /// Tallest the flyout gets, however large the screen.
-    const MAX_HEIGHT: f32 = 760.0;
+    /// Tallest the flyout gets, however large the screen: all settings and the
+    /// least of the list of languages fit at the usual text size.
+    const MAX_HEIGHT: f32 = 809.0;
 
     pub fn new(theme: &Theme) -> Self {
         Self {
@@ -237,7 +238,8 @@ impl Layout {
         self.option_height() * languages as f32 + Self::PICKER_MARGIN * 2.0
     }
 
-    /// Enough to see that it scrolls.
+    /// Enough to see that it scrolls, and little enough that at the usual text
+    /// size the page does not have to scroll as well.
     fn min_languages_height(self) -> Pixels {
         self.option_height() * 3.5
     }
@@ -360,7 +362,7 @@ mod tests {
             if many > layout.min_languages_height() {
                 assert_eq!(height, most, "{scale}");
             } else {
-                assert!(height >= most, "{scale}");
+                assert!(scale > 1.0 && height >= most, "{scale}");
             }
             // On a small screen the page scrolls, but never without the row in
             // sight that the list belongs to.
