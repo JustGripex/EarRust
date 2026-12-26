@@ -57,6 +57,7 @@ pub struct SettingsPage {
     pub settings: Settings,
     pub starts_with_windows: bool,
     pub shortcut_status: HotkeyStatus,
+    /// Whether the buttons for the shortcut do anything.
     pub shortcut_editable: bool,
     pub recording_shortcut: bool,
     pub shortcut_refusal: Option<Refusal>,
@@ -155,12 +156,15 @@ impl RenderOnce for SettingsPage {
             .when(
                 !self.recording_shortcut && self.settings.shortcut.is_some(),
                 |element| {
-                    element.child(IconButton::new(
-                        "shortcut-clear",
-                        glyph::CLOSE,
-                        strings.clear_shortcut,
-                        self.on_shortcut_clear,
-                    ))
+                    element.child(
+                        IconButton::new(
+                            "shortcut-clear",
+                            glyph::CLOSE,
+                            strings.clear_shortcut,
+                            self.on_shortcut_clear,
+                        )
+                        .enabled(self.shortcut_editable),
+                    )
                 },
             )
             .into_any_element();

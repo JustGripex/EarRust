@@ -106,6 +106,11 @@ pub(super) fn button(
         })
 }
 
+/// What a button does that is not enabled.
+fn nothing() -> OnClick {
+    Rc::new(|_, _| {})
+}
+
 /// Edge length of a square button that is meant to be `size` big. Large text
 /// has large symbols, which need more.
 pub(super) fn square(size: Pixels, theme: &Theme) -> Pixels {
@@ -123,6 +128,7 @@ pub struct IconButton {
     glyph_size: Option<Pixels>,
     focus: Option<FocusHandle>,
     tab_stop: bool,
+    enabled: bool,
     on_click: OnClick,
 }
 
@@ -141,6 +147,7 @@ impl IconButton {
             glyph_size: None,
             focus: None,
             tab_stop: true,
+            enabled: true,
             on_click,
         }
     }
@@ -167,6 +174,12 @@ impl IconButton {
         self.focus = Some(focus);
         self
     }
+
+    /// As for [`TextButton::enabled`].
+    pub fn enabled(mut self, enabled: bool) -> Self {
+        self.enabled = enabled;
+        self
+    }
 }
 
 impl RenderOnce for IconButton {
@@ -179,8 +192,10 @@ impl RenderOnce for IconButton {
             glyph_size,
             focus,
             tab_stop,
+            enabled,
             on_click,
         } = self;
+        let on_click = if enabled { on_click } else { nothing() };
         let tooltip = label.clone();
         button(
             id,
@@ -190,11 +205,16 @@ impl RenderOnce for IconButton {
             window,
             cx,
             move |element, phase, theme| {
-                let color = mix(
-                    theme.color.text_secondary,
-                    theme.color.on_control_hover,
-                    phase.min(1.0),
-                );
+                let phase = if enabled { phase } else { 0.0 };
+                let color = if enabled {
+                    mix(
+                        theme.color.text_secondary,
+                        theme.color.on_control_hover,
+                        phase.min(1.0),
+                    )
+                } else {
+                    theme.color.state_idle
+                };
                 element
                     .tab_stop(tab_stop)
                     .size(square(size, theme))
@@ -428,11 +448,7 @@ impl RenderOnce for TextButton {
             description,
             on_click,
         } = self;
-        let on_click = if enabled {
-            on_click
-        } else {
-            Rc::new(|_: &mut Window, _: &mut App| {})
-        };
+        let on_click = if enabled { on_click } else { nothing() };
         button(
             id,
             text.clone(),
