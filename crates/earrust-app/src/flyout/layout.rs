@@ -15,6 +15,7 @@ pub enum SettingsRow {
     Spectrum,
     VolumeSound,
     Autostart,
+    Shortcut,
     Language,
     Update,
     CheckUpdates,
@@ -23,11 +24,12 @@ pub enum SettingsRow {
 }
 
 impl SettingsRow {
-    pub const ALL: [Self; 9] = [
+    pub const ALL: [Self; 10] = [
         Self::Animations,
         Self::Spectrum,
         Self::VolumeSound,
         Self::Autostart,
+        Self::Shortcut,
         Self::Language,
         Self::Update,
         Self::CheckUpdates,
@@ -55,9 +57,10 @@ impl Layout {
     pub const MASTER_CONTROLS: Pixels = px(36.0);
     pub const ROW_CONTROLS: Pixels = px(32.0);
     /// Settings in the first card, the language included.
-    const OPTIONS: usize = 5;
-    /// Tallest the flyout gets, however large the screen.
-    const MAX_HEIGHT: f32 = 760.0;
+    const OPTIONS: usize = 6;
+    /// Tallest the flyout gets, however large the screen: all settings and the
+    /// least of the list of languages fit at the usual text size.
+    const MAX_HEIGHT: f32 = 809.0;
 
     pub fn new(theme: &Theme) -> Self {
         Self {
@@ -289,7 +292,8 @@ impl Layout {
             SettingsRow::Spectrum => (options, setting),
             SettingsRow::VolumeSound => (options, setting * 2.0),
             SettingsRow::Autostart => (options, setting * 3.0),
-            SettingsRow::Language => (options, setting * 4.0),
+            SettingsRow::Shortcut => (options, setting * 4.0),
+            SettingsRow::Language => (options, setting * 5.0),
             SettingsRow::Update => (updates, px(0.0)),
             SettingsRow::CheckUpdates => (updates, setting),
             SettingsRow::SoundSettings => (links, px(0.0)),

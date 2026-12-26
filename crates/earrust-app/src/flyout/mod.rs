@@ -18,4 +18,4 @@ mod window;
 pub use layout::{Layout, SettingsRow};
 pub use position::{Anchor, Edge, Rect};
 pub use scroll::indicator as scroll_indicator;
-pub use window::Flyout;
+pub use window::{Flyout, FlyoutOptions};

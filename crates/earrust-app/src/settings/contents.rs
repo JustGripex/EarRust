@@ -5,10 +5,13 @@
 //! keeps in the file that this one does not know.
 
 use super::{Language, Settings};
+use crate::hotkey::Hotkey;
 
 const ANIMATIONS: &str = "animations";
 const SPECTRUM: &str = "spectrum";
 const VOLUME_SOUND: &str = "volume_sound";
+const SHORTCUT: &str = "shortcut";
+const NONE: &str = "none";
 const LANGUAGE: &str = "language";
 const CHECK_UPDATES: &str = "check_updates";
 
@@ -46,6 +49,13 @@ impl Contents {
                 VOLUME_SOUND => {
                     settings.volume_sound = parse_switch(value).unwrap_or(settings.volume_sound);
                 }
+                SHORTCUT => {
+                    if value.eq_ignore_ascii_case(NONE) {
+                        settings.shortcut = None;
+                    } else if let Some(hotkey) = Hotkey::parse(value) {
+                        settings.shortcut = Some(hotkey);
+                    }
+                }
                 LANGUAGE => {
                     settings.language = Language::from_tag(value).unwrap_or(settings.language);
                 }
@@ -68,6 +78,9 @@ impl Contents {
         };
         let old = self.settings();
         let language = settings.language;
+        let shortcut = settings
+            .shortcut
+            .map_or_else(|| NONE.to_owned(), |hotkey| hotkey.to_string());
         for (key, value, is_different) in [
             (
                 ANIMATIONS,
@@ -83,6 +96,11 @@ impl Contents {
                 VOLUME_SOUND,
                 switch(settings.volume_sound),
                 settings.volume_sound != old.volume_sound,
+            ),
+            (
+                SHORTCUT,
+                shortcut.as_str(),
+                settings.shortcut != old.shortcut,
             ),
             (LANGUAGE, language.tag(), language != old.language),
             (
@@ -163,13 +181,17 @@ mod tests {
     }
 
     fn all() -> impl Iterator<Item = Settings> {
-        Language::all().flat_map(|language| {
-            (0..16).map(move |bits| Settings {
-                animations: bits & 1 != 0,
-                spectrum: bits & 2 != 0,
-                volume_sound: bits & 4 != 0,
-                language,
-                check_updates: bits & 8 != 0,
+        let shortcuts = [None, Hotkey::parse("Ctrl+Alt+V"), Hotkey::parse("F10")];
+        Language::all().flat_map(move |language| {
+            shortcuts.into_iter().flat_map(move |shortcut| {
+                (0..16).map(move |bits| Settings {
+                    animations: bits & 1 != 0,
+                    spectrum: bits & 2 != 0,
+                    volume_sound: bits & 4 != 0,
+                    shortcut,
+                    language,
+                    check_updates: bits & 8 != 0,
+                })
             })
         })
     }
@@ -198,7 +220,7 @@ mod tests {
             assert_eq!(
                 String::from_utf8_lossy(new.bytes()),
                 "# EarRust settings\nanimations = on\nspectrum = on\nvolume_sound = on\n\
-                 language = system\ncheck_updates = on\n"
+                 shortcut = none\nlanguage = system\ncheck_updates = on\n"
             );
         }
     }
@@ -235,13 +257,14 @@ mod tests {
             animations: false,
             spectrum: false,
             volume_sound: false,
+            shortcut: Hotkey::parse("Ctrl+Alt+V"),
             language: Language::System,
             check_updates: false,
         });
         let expected =
             b"\xef\xbb\xbf; mine\r\nfuture = 12\r\n\r\n  Animations = x\r\n\tanimations= off  \r\n\
             # off for now\r\n\xff\xfe raw\r\nlanguage = xx\r\nlast\r\nspectrum = off\r\nvolume_sound = off\r\n\
-            check_updates = off\r\n";
+            shortcut = Ctrl+Alt+V\r\ncheck_updates = off\r\n";
         assert_eq!(
             String::from_utf8_lossy(changed.bytes()),
             String::from_utf8_lossy(expected)
@@ -255,6 +278,19 @@ mod tests {
         let text = "# EarRust settings\nanimations = on\nlanguage = xx\ncheck_updates = on\n";
         let before = read(text);
         assert_eq!(before, Settings::default());
+        let changed = contents(text).with(Settings {
+            animations: false,
+            ..before
+        });
+        let expected = text.replace("animations = on", "animations = off");
+        assert_eq!(String::from_utf8_lossy(changed.bytes()), expected);
+    }
+
+    #[test]
+    fn an_unrecognized_shortcut_is_none_and_stays_in_the_file() {
+        let text = "# EarRust settings\nanimations = on\nshortcut = ???\ncheck_updates = on\n";
+        let before = read(text);
+        assert_eq!(before.shortcut, None);
         let changed = contents(text).with(Settings {
             animations: false,
             ..before

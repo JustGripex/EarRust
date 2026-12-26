@@ -32,11 +32,13 @@ use super::moves::{FocusRelay, Sent};
 use super::pointer_guard::{Pointer, PointerGuard, ScreenPoint};
 use super::rows::{Rows, arrange};
 use super::scroll::indicator;
+use crate::app::{self, HotkeyState};
 use crate::components::{
     Footer, LiveSpot, Notice, OnChange, OnClick, SettingsScroll, Typography, UpdateFace, glyph,
     pill_text,
 };
 use crate::engine::{MeterBank, Mixer, Status, Target, Visualizer};
+use crate::hotkey::{Hotkey, Refusal};
 use crate::motion::{self, Easing, Tween};
 use crate::preferences::{ActiveLanguage, Preferences, PreferencesHandle};
 use crate::strings::Strings;
@@ -50,10 +52,11 @@ const PAGE_SHIFT: f32 = 36.0;
 /// With nothing to measure either, looking after things now and then is enough.
 const LONG_PAUSE: Duration = Duration::from_secs(1);
 
-/// The user is done with the flyout: Escape or a click somewhere else.
+/// The user is done with the flyout, or started/stopped recording a shortcut.
 pub enum FlyoutEvent {
     Escape,
     FocusLost,
+    RecordingShortcut(bool),
 }
 
 pub struct FlyoutView {
@@ -102,6 +105,11 @@ pub struct FlyoutView {
     root_focus: FocusHandle,
     settings_focus: FocusHandle,
     back_focus: FocusHandle,
+    shortcut_focus: FocusHandle,
+    no_activate: bool,
+    recording_shortcut: bool,
+    /// What was wrong with the keys pressed last while recording.
+    shortcut_refusal: Option<Refusal>,
     update_focus: FocusHandle,
     settings_scroll: SettingsScroll,
     languages: Languages,
@@ -117,6 +125,7 @@ impl FlyoutView {
     pub fn new(
         mixer: Entity<Mixer>,
         on_settings: bool,
+        no_activate: bool,
         max_height: f32,
         window: &mut Window,
         cx: &mut Context<Self>,
@@ -126,6 +135,7 @@ impl FlyoutView {
         let updates = cx.global::<UpdatesHandle>().0.clone();
         let strings = ActiveLanguage::get(cx).strings;
         let info = settings::update_info(updates.read(cx));
+        let shortcut_focus = tab_stop(cx);
         let subscriptions = vec![
             cx.observe_self(Self::redraw_everything),
             cx.observe(&preferences, |this, _, cx| {
@@ -137,16 +147,23 @@ impl FlyoutView {
                 this.pill = pill_text(&this.update_info(cx), this.strings);
                 cx.notify();
             }),
+            cx.observe_global::<HotkeyState>(|_, cx| cx.notify()),
             cx.observe(&updates, |this, _, cx| this.on_updates(cx)),
             cx.observe_in(&mixer, window, |this, _, window, cx| this.sync(window, cx)),
             cx.observe_global::<Theme>(|_, cx| cx.notify()),
+            cx.on_blur(&shortcut_focus, window, |this, _, cx| {
+                if this.recording_shortcut {
+                    this.set_recording_shortcut(false, cx);
+                }
+            }),
             // A row can go away while it has the focus. Without one no key
             // would get here any more, not even Escape.
             cx.on_focus_lost(window, |this, window, cx| {
                 this.root_focus.focus(window, cx);
             }),
-            cx.observe_window_activation(window, |_, window, cx| {
+            cx.observe_window_activation(window, |this, window, cx| {
                 if !window.is_window_active() {
+                    this.set_recording_shortcut(false, cx);
                     cx.emit(FlyoutEvent::FocusLost);
                 }
             }),
@@ -183,6 +200,10 @@ impl FlyoutView {
             root_focus: cx.focus_handle(),
             settings_focus: tab_stop(cx),
             back_focus: tab_stop(cx),
+            shortcut_focus,
+            no_activate,
+            recording_shortcut: false,
+            shortcut_refusal: None,
             update_focus: tab_stop(cx),
             settings_scroll: SettingsScroll::new(cx),
             languages: Languages::new(now, cx),
@@ -300,14 +321,26 @@ impl FlyoutView {
             .listen(is_wanted && !self.shows_settings(), Instant::now());
     }
 
+    fn set_recording_shortcut(&mut self, recording: bool, cx: &mut Context<Self>) {
+        if self.recording_shortcut != recording || (recording && self.shortcut_refusal.is_some()) {
+            self.recording_shortcut = recording;
+            self.shortcut_refusal = None;
+            cx.emit(FlyoutEvent::RecordingShortcut(recording));
+            cx.notify();
+        }
+    }
+
     fn turn_page(&mut self, settings: bool, window: &mut Window, cx: &mut Context<Self>) {
         if self.shows_settings() == settings {
             return;
         }
+        self.set_recording_shortcut(false, cx);
         self.close_pickers(cx);
         if settings {
             self.preferences
                 .update(cx, |preferences, cx| preferences.refresh_autostart(cx));
+            // The page says whether the shortcut works.
+            app::retry_shortcut(cx);
             self.settings_scroll
                 .handle
                 .set_offset(gpui::Point::default());
@@ -482,6 +515,56 @@ impl FlyoutView {
         let delay = motion::STAGGER * index.min(12) as u32;
         let progress = motion::progress(self.entrance + delay, now, motion::REVEAL, Easing::Out);
         (progress, px(10.0 * (1.0 - progress)))
+    }
+
+    fn on_capture_key(
+        &mut self,
+        event: &KeyDownEvent,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if !self.recording_shortcut {
+            return;
+        }
+        cx.stop_propagation();
+        if event.is_held {
+            return;
+        }
+        let keystroke = &event.keystroke;
+        let has_command_mod =
+            keystroke.modifiers.control || keystroke.modifiers.alt || keystroke.modifiers.platform;
+        match keystroke.key.as_str() {
+            "escape" => {
+                self.set_recording_shortcut(false, cx);
+                self.shortcut_focus.focus(window, cx);
+            }
+            "tab" if !has_command_mod => {
+                self.set_recording_shortcut(false, cx);
+                if keystroke.modifiers.shift {
+                    window.focus_prev(cx);
+                } else {
+                    window.focus_next(cx);
+                }
+                self.reveal_focused(window, cx);
+            }
+            "backspace" | "delete" if !keystroke.modifiers.modified() => {
+                self.preferences
+                    .update(cx, |preferences, cx| preferences.set_shortcut(None, cx));
+                self.set_recording_shortcut(false, cx);
+                self.shortcut_focus.focus(window, cx);
+            }
+            _ => match Hotkey::from_keystroke(keystroke) {
+                Ok(hotkey) => {
+                    self.preferences.update(cx, |preferences, cx| {
+                        preferences.set_shortcut(Some(hotkey), cx);
+                    });
+                    self.set_recording_shortcut(false, cx);
+                    self.shortcut_focus.focus(window, cx);
+                }
+                Err(refusal) => self.shortcut_refusal = Some(refusal),
+            },
+        }
+        cx.notify();
     }
 
     fn on_key(&mut self, event: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
@@ -667,6 +750,7 @@ impl Render for FlyoutView {
             .relative()
             .overflow_hidden()
             .track_focus(&self.root_focus)
+            .capture_key_down(cx.listener(Self::on_capture_key))
             .on_key_down(cx.listener(Self::on_key))
             .capture_any_mouse_down(cx.listener(Self::on_press))
             .text_font(ActiveLanguage::get(cx).font)

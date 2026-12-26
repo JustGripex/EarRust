@@ -98,6 +98,7 @@ pub mod glyph {
     pub const SPECTRUM: &str = "\u{E9D9}";
     pub const RINGER: &str = "\u{EA8F}";
     pub const STARTUP: &str = "\u{E7E8}";
+    pub const KEYBOARD: &str = "\u{E765}";
     pub const LANGUAGE: &str = "\u{E774}";
     pub const OPEN: &str = "\u{E8A7}";
     pub const FOLDER: &str = "\u{E838}";

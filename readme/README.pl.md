@@ -141,9 +141,10 @@ działać obok siebie.
 ## 🔧 Ustawienia
 
 Ustawienia są zapisywane jako wiersze `key = value` w pliku `%APPDATA%\EarRust\settings.ini`: `animations`,
-`spectrum`, `volume_sound`, `language` i `check_updates`. Plik jest zapisywany tylko po zmianie ustawienia;
-nierozpoznane wiersze pozostają bez zmian. Opcja „Uruchamiaj z systemem Windows” znajduje się na stronie
-ustawień.
+`spectrum`, `volume_sound`, `shortcut`, `language` i `check_updates`. Plik jest zapisywany tylko po zmianie
+ustawienia; nierozpoznane wiersze pozostają bez zmian. Opcja „Uruchamiaj z systemem Windows” i globalny skrót
+klawiszowy znajdują się na stronie ustawień. Skrót domyślnie nie jest ustawiony; otwiera i zamyka panel na
+monitorze z aktywnym oknem, także nad grami w trybie pełnoekranowym bez ramek.
 
 ## 🔄 Aktualizacje
 

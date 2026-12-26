@@ -9,12 +9,16 @@ use gpui::{
 };
 
 use super::footer::version_chip;
-use super::{IconButton, OnClick, OptionTrigger, Switch, Typography, UpdateCard, glyph, icon};
+use super::{
+    IconButton, OnClick, OptionTrigger, Switch, TextButton, Typography, UpdateCard, glyph, icon,
+};
 use crate::flyout::{Layout, SettingsRow};
+use crate::hotkey::Refusal;
 use crate::preferences::ActiveLanguage;
 use crate::settings::Settings;
 use crate::strings::Strings;
 use crate::theme::Theme;
+use crate::tray::HotkeyStatus;
 
 /// What it takes to scroll the page to one of its rows.
 #[derive(Clone)]
@@ -52,6 +56,11 @@ impl SettingsScroll {
 pub struct SettingsPage {
     pub settings: Settings,
     pub starts_with_windows: bool,
+    pub shortcut_status: HotkeyStatus,
+    /// Whether the buttons for the shortcut do anything.
+    pub shortcut_editable: bool,
+    pub recording_shortcut: bool,
+    pub shortcut_refusal: Option<Refusal>,
     /// The version that runs.
     pub version: SharedString,
     pub language: OptionTrigger,
@@ -62,11 +71,14 @@ pub struct SettingsPage {
     /// Shows how far the page is scrolled, if it does not fit.
     pub scroll_indicator: Option<AnyElement>,
     pub back_focus: FocusHandle,
+    pub shortcut_focus: FocusHandle,
     pub on_back: OnClick,
     pub on_animations: OnClick,
     pub on_spectrum: OnClick,
     pub on_volume_sound: OnClick,
     pub on_autostart: OnClick,
+    pub on_shortcut_record: OnClick,
+    pub on_shortcut_clear: OnClick,
     pub on_sound_settings: OnClick,
     pub on_star: OnClick,
     pub strings: &'static Strings,
@@ -105,6 +117,58 @@ impl RenderOnce for SettingsPage {
             control,
             spoken: None,
         };
+        let shortcut_line = if self.recording_shortcut {
+            match self.shortcut_refusal {
+                None => strings.shortcut_recording_hint,
+                Some(Refusal::NeedsModifier) => strings.shortcut_needs_modifier,
+                Some(Refusal::Unusable) => strings.shortcut_unusable,
+            }
+        } else if self.settings.shortcut.is_some()
+            && self.shortcut_status == HotkeyStatus::Unavailable
+        {
+            strings.shortcut_unavailable
+        } else {
+            strings.shortcut_hint
+        };
+        let shortcut_label: SharedString = if self.recording_shortcut {
+            strings.shortcut_recording.into()
+        } else if let Some(shortcut) = self.settings.shortcut {
+            shortcut.label().into()
+        } else {
+            strings.shortcut_none.into()
+        };
+        let shortcut_spoken = (self.recording_shortcut
+            || (self.settings.shortcut.is_some()
+                && self.shortcut_status == HotkeyStatus::Unavailable))
+            .then(|| SharedString::from(shortcut_line));
+        let shortcut_control = div()
+            .flex_none()
+            .flex()
+            .items_center()
+            .gap(px(4.0))
+            .child(
+                TextButton::new("shortcut", shortcut_label, self.on_shortcut_record)
+                    .focus(self.shortcut_focus)
+                    .primary(self.recording_shortcut)
+                    .enabled(self.shortcut_editable)
+                    .description(format!("{}: {shortcut_line}", strings.shortcut)),
+            )
+            .when(
+                !self.recording_shortcut && self.settings.shortcut.is_some(),
+                |element| {
+                    element.child(
+                        IconButton::new(
+                            "shortcut-clear",
+                            glyph::CLOSE,
+                            strings.clear_shortcut,
+                            self.on_shortcut_clear,
+                        )
+                        .enabled(self.shortcut_editable),
+                    )
+                },
+            )
+            .into_any_element();
+
         let options = card(&theme)
             .child(
                 row(
@@ -168,6 +232,17 @@ impl RenderOnce for SettingsPage {
                     .into_any_element(),
                 )
                 .render(SettingsRow::Autostart, &scroll, &theme),
+            )
+            .child(divider(&theme))
+            .child(
+                Row {
+                    symbol: glyph::KEYBOARD,
+                    title: strings.shortcut.into(),
+                    line: Some(hint(&theme, shortcut_line).into_any_element()),
+                    control: shortcut_control,
+                    spoken: shortcut_spoken,
+                }
+                .render(SettingsRow::Shortcut, &scroll, &theme),
             )
             .child(divider(&theme))
             .child(self.language)
