@@ -35,7 +35,7 @@ pub static STRINGS: Strings = Strings {
     autostart: "随 Windows 启动",
     autostart_hint: "启动后驻留在通知区域",
     shortcut: "键盘快捷键",
-    shortcut_hint: "随时随地呼出 EarRust",
+    shortcut_hint: "随时随地打开 EarRust",
     shortcut_none: "未设置",
     shortcut_recording: "请按键…",
     shortcut_recording_hint: "按下组合键，Esc 取消",

@@ -42,7 +42,7 @@ pub static STRINGS: Strings = Strings {
     shortcut_needs_modifier: "Strg, Alt oder Win nutzen",
     shortcut_unusable: "Taste nicht verwendbar",
     shortcut_unavailable: "Von anderer App belegt",
-    clear_shortcut: "Kürzel löschen",
+    clear_shortcut: "Tastenkombination löschen",
     sound_settings: "Windows-Soundeinstellungen",
     star: "Uns auf GitHub einen Stern geben",
     star_hint: "So finden auch andere EarRust",
