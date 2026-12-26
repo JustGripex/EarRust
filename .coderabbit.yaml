@@ -1,0 +1,170 @@
+# yaml-language-server: $schema=https://coderabbit.ai/integrations/schema.v2.json
+#
+# Settings of the CodeRabbit review bot for this repository.
+#
+# The bot is an extra reader. It does not replace the independent reviewer that AGENTS.md asks for,
+# and nothing it says is the owner agreeing to a change.
+
+# Issues and pull requests are in English here, see CONTRIBUTING.md.
+language: "en-US"
+
+tone_instructions: >-
+  Be brief and concrete. Name the file and line, say what goes wrong and when. No praise, no emoji,
+  no restating of the diff. Say plainly when you are unsure instead of guessing.
+
+reviews:
+  profile: "chill"
+
+  # Keep the bot's comment to the review itself.
+  poem: false
+  in_progress_fortune: false
+
+  # One maintainer: there is nobody to suggest, and labels are set by hand.
+  suggested_labels: false
+  suggested_reviewers: false
+
+  auto_review:
+    enabled: true
+    # A pull request stays a draft while something from "Before you call it done" in AGENTS.md is
+    # missing. Ask with "@coderabbitai review" to have a draft read anyway.
+    drafts: false
+
+  # The pictures are drawn by docs/images/features/generate.py from the app's texts and version.
+  # The script is reviewed, its output is not.
+  path_filters:
+    - "!docs/images/**/*.svg"
+    - "!docs/images/**/*.png"
+
+  path_instructions:
+    - path: "crates/**/*.rs"
+      instructions: |
+        EarRust is a tray app that runs all day on real computers and controls real sound.
+        - Comments are in English and say why, not what.
+        - A test must never write to the real registry, the real Programs folder, the Start menu or
+          the user's settings in %APPDATA%\EarRust, and must never play a sound, open a microphone
+          stream or change a real volume, mute state or default device. Tests use a registry hive
+          in a temporary file and a temporary folder.
+        - A test that needs audio hardware or the internet carries `#[ignore = "<reason>"]`.
+        - Flag a removed test, a newly ignored test, a weakened assertion and an `#[allow]` without
+          a reason next to it. Checks are not weakened to get past them.
+        - Flag code that needs administrator rights. EarRust never needs them.
+        - Flag changes that are not part of the pull request's topic.
+
+    - path: "crates/earrust-core/**"
+      instructions: |
+        The audio engine. All COM objects live on one thread: flag a COM interface that is moved
+        to, created on or called from another thread. EarRust never opens a microphone stream.
+
+    - path: "crates/earrust-app/src/{flyout,tray}/**"
+      instructions: |
+        These run while EarRust sits in the tray, where it has to stay at 0 % processor time.
+        Flag a timer, a polling loop, a frame request or an animation that keeps running while the
+        flyout is closed or while nothing on it moves. A change here needs measurements of a
+        release build in `--demo`, before and after, in the pull request (CONTRIBUTING.md,
+        "Changes that can cost performance").
+        Animations are on by default and only EarRust's own setting turns them off. The Windows
+        setting "Animation effects" is ignored on purpose; do not suggest following it.
+
+    - path: "crates/earrust-spectrum/**"
+      instructions: |
+        The spectrum reads the loopback stream of the output device and never a microphone. It
+        must stop working when nothing shows it. Flag work that continues with the flyout closed.
+
+    - path: "crates/earrust-app/src/strings/**"
+      instructions: |
+        One table per language, 14 languages. A new or changed text has to be in all of them with
+        the same meaning. The tests notice a missing text, but not a wrong one or one that is too
+        long, so compare the languages you can read with the English text. Turkish addresses the
+        user formally ("siz"). Ask which languages a machine translated if the pull request does
+        not say.
+
+    - path: "crates/earrust-app/src/components/**"
+      instructions: |
+        A new control has to work with the keyboard and have a name for screen readers, like the
+        existing ones here. The look follows Windows: light or dark, accent color, contrast
+        themes and text size. Flag a fixed color or a fixed text size.
+
+    - path: "crates/earrust-app/src/{cli.rs,settings.rs,settings/**,autostart.rs,platform/instance.rs,platform/run_key.rs,platform/registry.rs}"
+      instructions: |
+        Installed copies only know the rules they were built with. Compare every change here with
+        "What must never change" in docs/RELEASING.md: flags of the command line, exit codes,
+        settings keys and their values, registry values, the single instance and the tray window.
+        A changed or removed name can cut installed copies off from updates or lose what the user
+        has set. Such a change needs the owner's explicit agreement in an issue; say so if the
+        pull request names none. A new settings key needs a default that keeps the behaviour of
+        installed copies, and a description in the readme files.
+
+    - path: "crates/earrust-app/src/{setup,updates}/**"
+      instructions: |
+        Setup, uninstall and the hand-over to a new version. Compare with "What must never
+        change" in docs/RELEASING.md: file and folder names, registry values, exit codes (0, 1,
+        1223, 1618, 1638), the flags `--install`, `--uninstall`, `--quiet`, `--sandbox`, and how a
+        new version is started and counts as started. Tests use `--sandbox` or a pretended system
+        and never the real computer. Flag anything that would need administrator rights.
+
+    - path: "crates/earrust-update/**"
+      instructions: |
+        Finds, verifies and installs updates from GitHub Releases. Compare with "What must never
+        change" and "How the updater finds and verifies a release" in docs/RELEASING.md: the asset
+        name `earrust.exe`, compared exactly, the size limit of 64 MiB, the tag format `v1.2.3`,
+        the requests to GitHub and the waiting times. A downloaded file is installed only after
+        its size and SHA-256 equal the `size` and `digest` that the GitHub API reports and its
+        `ProductVersion` is the version of the release; the `.sha256` files are for people and
+        the updater ignores them. Flag a path on which a file is installed or started before
+        these checks, a redirect that is followed to a host that is not GitHub's, and a request
+        that sends anything about the user or the computer.
+
+    - path: "crates/earrust-cli/**"
+      instructions: |
+        This tool acts on real devices. Only `list`, `peaks`, `watch` and `route <app>` without a
+        device just read. Flag a new command, or a changed default, that changes sound without
+        the user asking for exactly that, and anything that raises a volume.
+
+    - path: "vendor/**"
+      instructions: |
+        A changed copy of another project's code under Apache-2.0. Every changed file keeps the
+        notice in its first line, and vendor/README.md describes the change, because the licence
+        requires that changes are marked and the next upgrade has to repeat them. Flag a changed
+        file without the notice and a change that the README does not mention. The workspace's
+        Clippy and tests skip this folder; ask for the result of the vendored tests named in
+        CONTRIBUTING.md.
+
+    - path: ".github/workflows/**"
+      instructions: |
+        A pushed `v*` tag runs release.yml and ships a program to every user. Compare with "The
+        release" in docs/RELEASING.md: the asset names `earrust.exe`, `EarRustSetup.exe` and their
+        `.sha256` files, both programs byte for byte the same, the tag format. Flag a step that
+        publishes before the checks ran, permissions wider than the job needs, a secret that
+        reaches a pull request from a fork, and an action that is not pinned to a version.
+
+    - path: "**/Cargo.toml"
+      instructions: |
+        The version changes only when the owner asks for a release. A new dependency needs a
+        reason why the standard library or a crate already in use is not enough, the growth of
+        the release exe, and a licence that is compatible with AGPL-3.0-or-later.
+
+    - path: "{README.md,readme/**}"
+      instructions: |
+        The readme exists in 14 languages: README.md is Turkish, readme/README.<tag>.md are the
+        others. They say the same thing. Flag a change that is in some of them only, and a claim
+        about behaviour, a number or a settings key that differs between them.
+
+    - path: "{AGENTS.md,CONTRIBUTING.md,docs/**/*.md,.github/pull_request_template.md}"
+      instructions: |
+        These are the rules of the repository. Flag a change that contradicts another of these
+        documents or what the code does, and a rule that became weaker without the pull request
+        saying why. Removing or loosening an entry of "What must never change" in
+        docs/RELEASING.md needs the owner's explicit agreement.
+
+chat:
+  art: false
+  auto_reply: true
+
+knowledge_base:
+  code_guidelines:
+    enabled: true
+    # AGENTS.md and CLAUDE.md are read by default. These are the other documents with rules.
+    filePatterns:
+      - "CONTRIBUTING.md"
+      - "docs/RELEASING.md"
+      - "vendor/README.md"
