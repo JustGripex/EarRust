@@ -387,6 +387,22 @@ impl Hotkey {
         Self::new(modifiers, key).ok_or(Refusal::Unusable)
     }
 
+    /// How the shortcut is shown, with what is printed on the keys of the
+    /// keyboard in use. The settings file keeps the names of [`fmt::Display`],
+    /// which are the same everywhere.
+    pub fn label(self) -> String {
+        self.label_on(&InstalledKeyboard::active())
+    }
+
+    fn label_on(self, keyboard: &impl Keyboard) -> String {
+        match self.key.capital(keyboard) {
+            Some(capital) if Key::SYMBOLS.contains(&self.key) => {
+                format!("{}{capital}", self.modifiers)
+            }
+            _ => self.to_string(),
+        }
+    }
+
     /// Parses a canonical or user-written shortcut such as `Ctrl+Alt+V`.
     pub fn parse(text: &str) -> Option<Self> {
         let text = text.trim();
@@ -446,21 +462,28 @@ impl Hotkey {
     }
 }
 
-impl fmt::Display for Hotkey {
+/// What comes before the key.
+impl fmt::Display for Modifiers {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
-        if self.modifiers.ctrl {
+        if self.ctrl {
             formatter.write_str("Ctrl+")?;
         }
-        if self.modifiers.alt {
+        if self.alt {
             formatter.write_str("Alt+")?;
         }
-        if self.modifiers.shift {
+        if self.shift {
             formatter.write_str("Shift+")?;
         }
-        if self.modifiers.win {
+        if self.win {
             formatter.write_str("Win+")?;
         }
-        write!(formatter, "{}", self.key)
+        Ok(())
+    }
+}
+
+impl fmt::Display for Hotkey {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(formatter, "{}{}", self.modifiers, self.key)
     }
 }
 
@@ -788,6 +811,58 @@ mod tests {
         }
     }
 
+    fn check_turkish_labels(keyboard: &impl Keyboard) {
+        // In the file on the left, on the button on the right.
+        for (stored, label) in [
+            ("Ctrl+Alt+[", "Ctrl+Alt+Ğ"),
+            ("Ctrl+Alt+]", "Ctrl+Alt+Ü"),
+            ("Ctrl+Alt+;", "Ctrl+Alt+Ş"),
+            ("Ctrl+Alt+/", "Ctrl+Alt+Ö"),
+            ("Ctrl+Alt+\\", "Ctrl+Alt+Ç"),
+            ("Ctrl+Alt+'", "Ctrl+Alt+İ"),
+            ("Ctrl+Alt+I", "Ctrl+Alt+I"),
+            ("Alt+Shift+`", "Alt+Shift+\""),
+            ("Ctrl+Shift+Win+.", "Ctrl+Shift+Win+."),
+            ("Ctrl+Alt+V", "Ctrl+Alt+V"),
+            ("Ctrl+7", "Ctrl+7"),
+            ("F9", "F9"),
+            // Nothing on this keyboard types anything with that one.
+            ("Ctrl+=", "Ctrl+="),
+        ] {
+            let shortcut = Hotkey::parse(stored).expect("valid");
+            assert_eq!(shortcut.label_on(keyboard), label);
+            assert_eq!(shortcut.to_string(), stored, "stored as before");
+        }
+    }
+
+    #[test]
+    fn shows_what_is_printed_on_the_key() {
+        check_turkish_labels(&TurkishQ);
+    }
+
+    #[test]
+    fn a_letter_without_a_capital_is_shown_as_it_is() {
+        /// The key next to the 0 on a German keyboard.
+        struct SharpS;
+
+        impl Keyboard for SharpS {
+            fn character(&self, vk: u32) -> Option<char> {
+                (vk == Key::LeftBracket.vk()).then_some('ß')
+            }
+
+            fn scan(&self, _: char) -> Option<(u32, bool)> {
+                None
+            }
+
+            fn is_down(&self, _: u32) -> bool {
+                false
+            }
+        }
+
+        let shortcut = Hotkey::parse("Ctrl+[").expect("valid");
+        assert_eq!(shortcut.label_on(&SharpS), "Ctrl+ß");
+    }
+
     #[test]
     fn records_the_turkish_letter_that_was_pressed() {
         check_turkish_letters(&TurkishQ);
@@ -806,6 +881,7 @@ mod tests {
             assert_eq!(real.scan(ch), TurkishQ.scan(ch), "{ch}");
         }
         check_turkish_letters(&real);
+        check_turkish_labels(&real);
     }
 
     #[test]

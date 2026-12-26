@@ -132,7 +132,7 @@ impl RenderOnce for SettingsPage {
         let shortcut_label: SharedString = if self.recording_shortcut {
             strings.shortcut_recording.into()
         } else if let Some(shortcut) = self.settings.shortcut {
-            shortcut.to_string().into()
+            shortcut.label().into()
         } else {
             strings.shortcut_none.into()
         };
