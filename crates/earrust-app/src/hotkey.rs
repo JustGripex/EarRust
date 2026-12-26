@@ -254,8 +254,8 @@ impl Key {
         if let Some(key) = symbols.find(|key| key.capital(keyboard) == Some(ch)) {
             return Some((key, true));
         }
-        if !ch.is_ascii_alphanumeric()
-            && let Some((vk, shift)) = keyboard.scan(ch)
+        // Digits as well: a French keyboard types them with Shift.
+        if let Some((vk, shift)) = keyboard.scan(ch)
             && let Some(key) = Self::from_vk(vk)
         {
             return Some((key, shift));
@@ -740,6 +740,69 @@ mod tests {
             Hotkey::from_keystroke_on(&keystroke("f4", false, true, false, false), &us_layout),
             Err(Refusal::Unusable)
         );
+    }
+
+    /// The digits of a French keyboard, which take Shift. Made after its
+    /// description, not compared with a real one.
+    struct French;
+
+    impl French {
+        const DIGITS: [(u8, char); 10] = [
+            (b'1', '&'),
+            (b'2', 'é'),
+            (b'3', '"'),
+            (b'4', '\''),
+            (b'5', '('),
+            (b'6', '-'),
+            (b'7', 'è'),
+            (b'8', '_'),
+            (b'9', 'ç'),
+            (b'0', 'à'),
+        ];
+    }
+
+    impl Keyboard for French {
+        fn character(&self, vk: u32) -> Option<char> {
+            match Key::from_vk(vk)? {
+                Key::Letter(ch) => Some(ch.into()),
+                Key::Digit(digit) => {
+                    let found = Self::DIGITS.into_iter().find(|(it, _)| *it == digit);
+                    found.map(|(_, ch)| ch)
+                }
+                _ => None,
+            }
+        }
+
+        fn scan(&self, ch: char) -> Option<(u32, bool)> {
+            Self::DIGITS.into_iter().find_map(|(digit, alone)| {
+                let shift = ch == char::from(digit);
+                (shift || ch == alone).then_some((digit.into(), shift))
+            })
+        }
+
+        fn is_down(&self, _: u32) -> bool {
+            false
+        }
+    }
+
+    #[test]
+    fn a_digit_that_takes_shift_keeps_it() {
+        for (digit, alone) in French::DIGITS {
+            let digit = char::from(digit);
+            // gpui takes Shift out of the modifiers when it names the digit.
+            for (name, expected) in [
+                (digit, format!("Ctrl+Shift+{digit}")),
+                (alone, format!("Ctrl+{digit}")),
+            ] {
+                let pressed = keystroke(&name.to_string(), true, false, false, false);
+                let found = Hotkey::from_keystroke_on(&pressed, &French);
+                assert_eq!(found.map(|it| it.to_string()), Ok(expected), "{name}");
+            }
+        }
+        // Shift stays in the modifiers next to a letter.
+        let pressed = keystroke("a", true, false, true, false);
+        let found = Hotkey::from_keystroke_on(&pressed, &French);
+        assert_eq!(found.map(|it| it.to_string()), Ok("Ctrl+Shift+A".into()));
     }
 
     /// The keys of the number pad of a Turkish keyboard and what they type.
