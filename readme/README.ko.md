@@ -136,8 +136,9 @@ Windows에서 **설정 > 앱 > 설치된 앱**을 열고 EarRust를 제거하세
 ## 🔧 설정
 
 설정은 `%APPDATA%\EarRust\settings.ini`에 `key = value` 형식의 줄로 저장됩니다. 항목은 `animations`,
-`spectrum`, `volume_sound`, `language`, `check_updates`입니다. 파일은 설정을 변경할 때만 기록되며,
-인식할 수 없는 줄은 그대로 유지됩니다. "로그인할 때 자동으로 시작"은 설정 페이지에 있습니다.
+`spectrum`, `volume_sound`, `shortcut`, `language`, `check_updates`입니다. 파일은 설정을 변경할 때만 기록되며,
+인식할 수 없는 줄은 그대로 유지됩니다. "로그인할 때 자동으로 시작"과 전역 키보드 단축키(테두리 없는 전체 화면
+게임을 포함해 활성 창 위에서 패널을 열고 닫음)는 설정 페이지에 있습니다.
 
 ## 🔄 업데이트
 

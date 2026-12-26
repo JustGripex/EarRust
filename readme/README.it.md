@@ -141,9 +141,10 @@ restare in esecuzione contemporaneamente.
 ## 🔧 Impostazioni
 
 Le impostazioni sono salvate come righe `key = value` in `%APPDATA%\EarRust\settings.ini`: `animations`,
-`spectrum`, `volume_sound`, `language` e `check_updates`. Il file viene scritto solo quando si cambia
-un'impostazione; le righe non riconosciute vengono lasciate come sono. "Avvia con Windows" è nella pagina
-delle impostazioni.
+`spectrum`, `volume_sound`, `shortcut`, `language` e `check_updates`. Il file viene scritto solo quando si
+cambia un'impostazione; le righe non riconosciute vengono lasciate come sono. "Avvia con Windows" e la
+scorciatoia da tastiera globale (che apre e chiude il pannello sopra la finestra attiva, compresi i giochi a
+schermo intero senza bordi) sono nella pagina delle impostazioni.
 
 ## 🔄 Aggiornamenti
 

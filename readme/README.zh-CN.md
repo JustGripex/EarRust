@@ -127,8 +127,9 @@
 ## 🔧 设置
 
 设置以 `key = value` 行的形式保存在 `%APPDATA%\EarRust\settings.ini` 中，包括 `animations`、
-`spectrum`、`volume_sound`、`language` 和 `check_updates`
-五项。只有在更改设置时才会写入该文件；无法识别的行会原样保留。“随 Windows 启动”位于设置页面。
+`spectrum`、`volume_sound`、`shortcut`、`language` 和 `check_updates`
+六项。只有在更改设置时才会写入该文件；无法识别的行会原样保留。“随 Windows
+启动”和全局键盘快捷键（在当前活动窗口上方打开或关闭面板，包括无边框全屏游戏）位于设置页面。
 
 ## 🔄 更新
 
