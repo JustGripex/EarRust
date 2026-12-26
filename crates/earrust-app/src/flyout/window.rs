@@ -41,6 +41,27 @@ enum Placement {
     },
 }
 
+/// One time that the flyout was opened.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct Opening {
+    number: u32,
+    by_shortcut: bool,
+    no_activate: bool,
+}
+
+impl Opening {
+    /// Whether the window of the opening before, which may still be fading
+    /// out, will not do for this one.
+    fn needs_new_window(self, shown: Self) -> bool {
+        // Whether a window can be activated is settled when it is made.
+        self.no_activate != shown.no_activate
+            // The shortcut hands the focus back while the window fades out, and
+            // opens the flyout on another monitor than the tray icon does. That
+            // icon can go on with a window of its own: it has kept both.
+            || (self.number != shown.number && (self.by_shortcut || shown.by_shortcut))
+    }
+}
+
 /// Development options that alter how the flyout opens.
 #[derive(Clone, Copy, Debug, Default)]
 pub struct FlyoutOptions {
@@ -67,6 +88,8 @@ pub struct Flyout {
     placement: Placement,
     /// Open without stealing foreground focus so fullscreen games never minimize.
     no_activate: bool,
+    /// How often the flyout has been opened.
+    openings: u32,
     /// Window to return focus to when dismissed by Escape or the shortcut.
     return_to: Option<NativeWindow>,
     /// Pending focus return executed outside any gpui update.
@@ -136,6 +159,7 @@ impl Flyout {
             on_overlay: Box::new(on_overlay),
             placement: Placement::Tray,
             no_activate: false,
+            openings: 0,
             return_to: None,
             restore_focus: None,
             wanted: false,
@@ -184,7 +208,9 @@ impl Flyout {
         } else {
             let own_pid = std::process::id();
             let previous = Some(NativeWindow::foreground())
-                .filter(|window| window.is_usable() && window.process_id() != Some(own_pid));
+                .filter(|window| window.is_usable() && window.process_id() != Some(own_pid))
+                // Closed a moment ago, and the focus has not been returned yet.
+                .or_else(|| self.restore_focus.filter(|window| window.is_usable()));
             let fullscreen = taskbar::is_fullscreen_window(previous);
             self.placement = Placement::Active {
                 foreground: previous,
@@ -200,10 +226,19 @@ impl Flyout {
     fn open_at_current_placement(&mut self, cx: &mut Context<Self>) {
         if !self.wanted {
             self.wanted = true;
+            self.openings = self.openings.wrapping_add(1);
             self.requested = Some(Instant::now());
             self.retarget(cx);
             self.signal();
             app::retry_shortcut(cx);
+        }
+    }
+
+    fn opening(&self) -> Opening {
+        Opening {
+            number: self.openings,
+            by_shortcut: self.placement != Placement::Tray,
+            no_activate: self.no_activate,
         }
     }
 
@@ -497,7 +532,8 @@ async fn run(this: WeakEntity<Flyout>, signals: Receiver<()>, cx: &mut AsyncApp)
 
 /// Opens the window and drives it until it has faded out again.
 async fn show(this: &WeakEntity<Flyout>, cx: &mut AsyncApp) -> Result<()> {
-    let window = this.update(cx, |this, cx| {
+    let (window, opening) = this.update(cx, |this, cx| {
+        let opening = this.opening();
         let anchor = this.find_anchor();
         this.anchor = Some(anchor);
         let theme = *cx.global::<Theme>();
@@ -510,11 +546,7 @@ async fn show(this: &WeakEntity<Flyout>, cx: &mut AsyncApp) -> Result<()> {
             point(logical(rect.left), logical(rect.top)),
             size(logical(rect.width()), logical(rect.height())),
         );
-        let (mixer, on_settings, no_activate) = (
-            this.mixer.clone(),
-            this.options.on_settings,
-            this.no_activate,
-        );
+        let (mixer, on_settings) = (this.mixer.clone(), this.options.on_settings);
         let options = WindowOptions {
             window_bounds: Some(WindowBounds::Windowed(bounds)),
             titlebar: None,
@@ -528,21 +560,22 @@ async fn show(this: &WeakEntity<Flyout>, cx: &mut AsyncApp) -> Result<()> {
             inactive_frame_interval: None,
             ..Default::default()
         };
-        cx.open_window(options, move |window, cx| {
+        let window = cx.open_window(options, move |window, cx| {
             cx.new(|cx| {
                 FlyoutView::new(
                     mixer,
                     on_settings,
-                    no_activate,
+                    opening.no_activate,
                     anchor.max_height(),
                     window,
                     cx,
                 )
             })
-        })
+        });
+        (window, opening)
     })?;
     let window = window.await?;
-    let result = drive(this, window, cx).await;
+    let result = drive(this, window, opening, cx).await;
     // Also on errors: never leave a window behind.
     let _ = window.update(cx, |_, window, _| window.remove_window());
     let _ = this.update(cx, |this, _| {
@@ -569,15 +602,16 @@ fn restore_focus(this: &WeakEntity<Flyout>, native: NativeWindow, cx: &mut Async
 async fn drive(
     this: &WeakEntity<Flyout>,
     window: WindowHandle<FlyoutView>,
+    opening: Opening,
     cx: &mut AsyncApp,
 ) -> Result<()> {
     let native = window
         .update(cx, |_, window, _| NativeWindow::of(window))?
         .context("not a Win32 window")?;
     native.prepare();
-    let (theme, pinned, no_activate) = this.read_with(cx, |this, cx| {
-        (*cx.global::<Theme>(), this.options.pinned, this.no_activate)
-    })?;
+    let (theme, pinned) =
+        this.read_with(cx, |this, cx| (*cx.global::<Theme>(), this.options.pinned))?;
+    let no_activate = opening.no_activate;
     if no_activate && let Err(error) = native.prepare_no_activate() {
         eprintln!("earrust: a click on the flyout may take the focus: {error}");
     }
@@ -589,7 +623,14 @@ async fn drive(
         this.theme_changed = false;
         let view = window.entity(cx)?;
         this.subscriptions = vec![
-            cx.subscribe(&view, |this, _, event, cx| this.on_view_event(event, cx)),
+            cx.subscribe(&view, move |this, _, event, cx| {
+                // The focus that this window has given back can be reported as
+                // lost only after the flyout was opened again.
+                let is_late = this.opening().needs_new_window(opening);
+                if !(is_late && matches!(event, FlyoutEvent::FocusLost)) {
+                    this.on_view_event(event, cx);
+                }
+            }),
             cx.observe(&view, |this, _, _| this.wake_up()),
             // The window has been closed by someone else.
             cx.observe_release(&view, |this, _, _| this.wake_up()),
@@ -607,9 +648,10 @@ async fn drive(
     let mut opacity = 0.0;
     let mut next: Option<Receiver<()>> = None;
     loop {
-        // Re-opening in a different activation mode mid-fade needs a fresh
-        // native window so `WS_EX_NOACTIVATE` matches the new placement.
-        if this.read_with(cx, |this, _| this.wanted && this.no_activate != no_activate)? {
+        // Opened again while this window was fading out.
+        if this.read_with(cx, |this, _| {
+            this.wanted && this.opening().needs_new_window(opening)
+        })? {
             break;
         }
         // A flyout without the focus has to look for it all the time.
@@ -654,21 +696,15 @@ async fn drive(
                 }
                 restore_focus(this, native, cx)?;
             }
-            Some(guard) => {
-                if no_activate && !overlay_active {
-                    let _ = this.update(cx, |this, _| (this.on_overlay)(Some(native)));
-                    overlay_active = true;
+            Some(guard) => match guard.check(native.is_foreground(), NativeWindow::foreground()) {
+                Verdict::Fine => {}
+                Verdict::Retry => native.activate(),
+                Verdict::Dismiss => {
+                    this.update(cx, |this, cx| {
+                        this.on_view_event(&FlyoutEvent::FocusLost, cx)
+                    })?;
                 }
-                match guard.check(native.is_foreground(), NativeWindow::foreground()) {
-                    Verdict::Fine => {}
-                    Verdict::Retry => native.activate(),
-                    Verdict::Dismiss => {
-                        this.update(cx, |this, cx| {
-                            this.on_view_event(&FlyoutEvent::FocusLost, cx)
-                        })?;
-                    }
-                }
-            }
+            },
         }
         let timer = cx.background_executor().clone();
         match frame.next {
@@ -711,6 +747,37 @@ mod tests {
 
     fn window(id: usize) -> NativeWindow {
         NativeWindow::from(HWND(id as *mut _))
+    }
+
+    #[test]
+    fn the_shortcut_never_reuses_a_window_that_fades_out() {
+        let opening = |number, by_shortcut, no_activate| Opening {
+            number,
+            by_shortcut,
+            no_activate,
+        };
+        let tray = |number| opening(number, false, false);
+        let shortcut = |number| opening(number, true, false);
+        let overlay = |number| opening(number, true, true);
+        // Nothing was opened again.
+        for shown in [tray(1), shortcut(1), overlay(1)] {
+            assert!(!shown.needs_new_window(shown), "{shown:?}");
+        }
+        // The tray icon goes on with its own window, as it always has.
+        assert!(!tray(2).needs_new_window(tray(1)));
+        for (now, shown) in [
+            (shortcut(2), shortcut(1)),
+            (shortcut(2), tray(1)),
+            (tray(2), shortcut(1)),
+            (overlay(2), overlay(1)),
+            (overlay(2), shortcut(1)),
+            (shortcut(2), overlay(1)),
+            (tray(2), overlay(1)),
+            // The icon was clicked while the overlay was open.
+            (tray(1), overlay(1)),
+        ] {
+            assert!(now.needs_new_window(shown), "{now:?} after {shown:?}");
+        }
     }
 
     #[test]
