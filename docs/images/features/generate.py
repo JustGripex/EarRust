@@ -402,6 +402,9 @@ ICONS = {
     "a1.4 1.4 0 0 1-1.4-1.4V-5.2a1.4 1.4 0 0 1 1.4-1.4zM-4.4 .4h2L-.9-3.1 1.1 3.2 2.5 .4h2",
     "ringer": "M-6.3 4.1H6.3L5.3 2.3V-2a5.3 5.3 0 0 0-10.6 0V2.3zM-1.9 4.3a1.9 1.9 0 0 0 3.8 0",
     "startup": "M0-6.4V.1M-3.2-4.9a6.6 6.6 0 1 0 6.4 0",
+    "keyboard": "M-6.1-4.5H6.1a1.4 1.4 0 0 1 1.4 1.4V3.1a1.4 1.4 0 0 1-1.4 1.4H-6.1"
+    "a1.4 1.4 0 0 1-1.4-1.4V-3.1a1.4 1.4 0 0 1 1.4-1.4zM-4.6-1.7h.1M-1.6-1.7h.1M1.4-1.7h.1"
+    "M4.4-1.7h.1M-3.1.4h.1M-.1.4h.1M2.9.4h.1M-2.6 2.4H2.6",
     "language": "M-7 0a7 7 0 1 0 14 0a7 7 0 1 0-14 0M-3.2 0a3.2 7 0 1 0 6.4 0a3.2 7 0 1 0-6.4 0"
     "M-6.6-2.3H6.6M-6.6 2.3H6.6",
     "update": "M-6.6-1.7A6.8 6.8 0 0 1 6.3-2.6M6.9-6.3v4.1H2.8M6.6 1.7A6.8 6.8 0 0 1-6.3 2.6"
@@ -1266,7 +1269,8 @@ def settings_header(pic):
 
 
 # The rows with a switch in the first card, as in components/settings_page.rs:
-# symbol, text and whether it is on. The language follows below them.
+# symbol, text and whether it is on. The keyboard shortcut and the language
+# follow below them.
 SWITCHES = [
     ("motion", "animations", True),
     ("spectrum", "spectrum", True),
@@ -1277,17 +1281,24 @@ SWITCHES = [
 ROW = 59
 
 
-def settings_options(pic, scrolled=0):
-    """The rows of the first card without the language that is chosen. So many
-    of them are scrolled out of the picture."""
+def settings_options(pic, scrolled):
+    """The first card without the language that is chosen. So many of its rows
+    are scrolled out of the picture, below the header."""
     texts = pic.texts
-    parts = []
+    parts = [pic.rect(13, 48, 346, 1, pic.fill("divider"))]
     y = 49
     for symbol, name, on in SWITCHES[scrolled:]:
         parts.append(setting(pic, y, symbol, texts(name), texts(f"{name}_hint")))
         parts.append(switch(pic, y + 29, on))
         parts.append(pic.rect(13, y + 58, 346, 1, pic.fill("divider")))
         y += ROW
+    # As the app comes: no shortcut is set.
+    control, left = button(pic, texts("shortcut_none"), y + 29)
+    room = left - 12 - 54
+    parts.append(setting(pic, y, "keyboard", texts("shortcut"), texts("shortcut_hint"), room))
+    parts.append(control)
+    parts.append(pic.rect(13, y + 58, 346, 1, pic.fill("divider")))
+    y += ROW
     parts.append(pic.icon("language", 34.5, y + 29, "secondary"))
     parts.append(pic.text(texts("language"), 54, y + TITLE, "text", 13, 260))
     return "".join(parts)
@@ -1327,7 +1338,7 @@ UPDATES = 234
 
 def updates_card(pic, *faces):
     """components/update_card.rs, 119 px high from `UPDATES`, which is where it
-    is with two rows of the page scrolled away."""
+    is with three rows of the page scrolled away."""
     return "".join(
         [
             pic.bordered(12, UPDATES, 348, 119, "card", "card_border", 8),
@@ -1366,15 +1377,17 @@ def settings(texts, palette, names):
     if pick > 5:
         # `centered` in flyout/view/languages.rs, in whole entries.
         scrolled = min(content - height, 34 * round((4 + 34 * (pick + 0.5) - height / 2) / 34))
-    # The row of the language, and the end of the card below it.
+    # The row of the language, and the end of the card below it. The page is
+    # higher than the picture: its first row is above it, which makes room for
+    # the one of the shortcut.
     row = 49 + ROW * len(SWITCHES)
     end = row + 58
     page = row - 49
 
-    body = [pic.bordered(12, 48, 348, end + 1 - 48 + height, "card", "card_border", 8)]
+    body = [pic.bordered(12, 38, 348, end + 1 - 38 + height, "card", "card_border", 8)]
     hover = pic.shown((1.2, 2.4))
     body.append(pic.group(hover, pic.rect(17, row + 4, 338, 50, pic.fill("hover"), 6)))
-    body.append(settings_options(pic))
+    body.append(settings_options(pic, scrolled=1))
     # Chosen at once, but back to the beginning of the story step by step.
     for value, span, rise, fall in (
         (entries[0], (back + 0.15, chosen), 0.15, 0),
@@ -1544,10 +1557,9 @@ def update(texts, palette):
     )
 
     # The page is higher than the picture, which is about its second card. So the
-    # first two rows are above it, and the first card begins below the header.
+    # first three rows are above it, and the first card begins below the header.
     pic.add(pic.bordered(12, 38, 348, 188, "card", "card_border", 8), settings_header(pic))
-    pic.add(pic.rect(13, 48, 346, 1, pic.fill("divider")))
-    pic.add(settings_options(pic, scrolled=2), pic.icon("down", 334.2, 196, "secondary"))
+    pic.add(settings_options(pic, scrolled=3), pic.icon("down", 334.2, 196, "secondary"))
     pic.add(pic.text(texts("language_system"), 54, 167 + HINT, "muted", 12, 260))
     pic.add(updates_card(pic, *faces))
     first, second = 322, (download_at + 349) / 2 + 8
