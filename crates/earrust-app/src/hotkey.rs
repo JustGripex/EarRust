@@ -325,6 +325,10 @@ impl Hotkey {
         if Self::needs_modifier(modifiers, key) {
             return Err(Refusal::NeedsModifier);
         }
+        // Windows keeps it for debuggers and never gives it to anybody.
+        if key == Key::Function(12) && modifiers == Modifiers::default() {
+            return Err(Refusal::Unusable);
+        }
         Self::new(modifiers, key).ok_or(Refusal::Unusable)
     }
 
@@ -664,6 +668,9 @@ mod tests {
         }
         // These belong to Windows.
         assert_eq!(refusal("f4", false, true, false), Some(Refusal::Unusable));
+        assert_eq!(refusal("f12", false, false, false), Some(Refusal::Unusable));
+        assert_eq!(refusal("f12", true, false, false), None);
+        assert_eq!(refusal("f11", false, false, false), None);
         assert_eq!(
             refusal("delete", true, true, false),
             Some(Refusal::Unusable)
