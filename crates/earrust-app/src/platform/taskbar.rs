@@ -8,8 +8,7 @@ use windows::Win32::Graphics::Gdi::{
 use windows::Win32::UI::HiDpi::{GetDpiForMonitor, GetDpiForWindow, MDT_EFFECTIVE_DPI};
 use windows::Win32::UI::Shell::{
     ABE_LEFT, ABE_RIGHT, ABE_TOP, ABM_GETSTATE, ABM_GETTASKBARPOS, ABS_AUTOHIDE, APPBARDATA,
-    QUNS_PRESENTATION_MODE, QUNS_RUNNING_D3D_FULL_SCREEN, SHAppBarMessage,
-    SHQueryUserNotificationState,
+    QUNS_RUNNING_D3D_FULL_SCREEN, SHAppBarMessage, SHQueryUserNotificationState,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
     FindWindowW, GA_ROOT, GetAncestor, GetClassNameW, GetWindowThreadProcessId,
@@ -121,9 +120,11 @@ pub fn is_fullscreen_window(foreground: Option<NativeWindow>) -> bool {
         return true;
     }
     // Deliberately excludes `QUNS_BUSY`, which reports true system-wide even
-    // when the foreground window is a normal app on a secondary monitor.
+    // when the foreground window is a normal app on a secondary monitor, and
+    // `QUNS_PRESENTATION_MODE`, a switch of the user against notifications that
+    // says nothing about any window. Slides that fill the monitor were found above.
     unsafe { SHQueryUserNotificationState() }
-        .is_ok_and(|state| matches!(state, QUNS_RUNNING_D3D_FULL_SCREEN | QUNS_PRESENTATION_MODE))
+        .is_ok_and(|state| state == QUNS_RUNNING_D3D_FULL_SCREEN)
 }
 
 /// Placement for the global shortcut: over the active window's monitor, flush
