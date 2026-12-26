@@ -10,6 +10,7 @@ use earrust_update::Predecessor;
 use gpui::App;
 
 use super::Ending;
+use crate::app;
 use crate::cli::{Options, Task};
 use crate::preferences::PreferencesHandle;
 use crate::setup::{self, Windows};
@@ -70,6 +71,8 @@ pub fn settle_in(
             cx.update(|cx| {
                 let preferences = cx.global::<PreferencesHandle>().0.clone();
                 preferences.update(cx, |preferences, cx| preferences.refresh(cx));
+                // It still had the shortcut when this version asked for it.
+                app::retry_shortcut(cx);
             });
         }
     })

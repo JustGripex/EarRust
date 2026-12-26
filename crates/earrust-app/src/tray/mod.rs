@@ -3,6 +3,7 @@
 
 mod glyph;
 mod hover;
+mod shortcut;
 
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
@@ -44,6 +45,7 @@ use crate::strings::Strings;
 use glyph::Icon;
 pub use glyph::Speaker;
 use hover::{DWELL, Hover, Point, Verdict};
+use shortcut::{Registrar, Slot};
 
 /// Shell callbacks for our icon.
 const WM_TRAY: u32 = WM_APP + 1;
@@ -131,9 +133,7 @@ struct TrayState {
     overlay: Cell<Option<NativeWindow>>,
     raw_mouse_registered: Cell<bool>,
     dwell_began: Cell<Instant>,
-    /// Currently registered global shortcut, if any.
-    hotkey: Cell<Option<Hotkey>>,
-    hotkey_active: Cell<bool>,
+    hotkey: Slot,
     /// The icon was taken away for good; nothing may bring it back.
     removed: Cell<bool>,
 }
@@ -169,8 +169,7 @@ impl Tray {
                 overlay: Cell::new(None),
                 raw_mouse_registered: Cell::new(false),
                 dwell_began: Cell::new(Instant::now()),
-                hotkey: Cell::new(None),
-                hotkey_active: Cell::new(false),
+                hotkey: Slot::default(),
                 removed: Cell::new(false),
             });
             // Top-level rather than message-only: broadcasts such as
@@ -216,6 +215,11 @@ impl Tray {
         self.state.set_hotkey(shortcut)
     }
 
+    /// Asks again for a global shortcut that Windows has refused.
+    pub fn retry_hotkey(&self) -> HotkeyStatus {
+        self.state.retry_hotkey()
+    }
+
     /// Watches for clicks outside a non-activating overlay so it can dismiss.
     pub fn set_overlay(&self, overlay: Option<NativeWindow>) {
         self.state.set_overlay(overlay);
@@ -226,7 +230,7 @@ impl Tray {
         self.state.removed.set(true);
         self.state.set_overlay(None);
         self.state.stop_hovering();
-        self.state.unregister_hotkey();
+        self.state.set_hotkey(None);
         self.state.registration.take();
         unsafe {
             let _ = KillTimer(Some(self.state.hwnd.get()), RETRY_TIMER);
@@ -504,42 +508,12 @@ impl TrayState {
     }
 
     fn set_hotkey(&self, shortcut: Option<Hotkey>) -> HotkeyStatus {
-        if self.removed.get() {
-            return HotkeyStatus::Inactive;
-        }
-        if self.hotkey_active.get() && self.hotkey.get() == shortcut && shortcut.is_some() {
-            return HotkeyStatus::Active;
-        }
-        self.unregister_hotkey();
-        let Some(hotkey) = shortcut else {
-            return HotkeyStatus::Inactive;
-        };
-        let registered = unsafe {
-            RegisterHotKey(
-                Some(self.hwnd.get()),
-                HOTKEY_ID,
-                hotkey.modifiers.to_win32(),
-                hotkey.key.vk(),
-            )
-        };
-        if registered.is_ok() {
-            self.hotkey.set(Some(hotkey));
-            self.hotkey_active.set(true);
-            HotkeyStatus::Active
-        } else {
-            self.hotkey.set(None);
-            self.hotkey_active.set(false);
-            HotkeyStatus::Unavailable
-        }
+        let wanted = shortcut.filter(|_| !self.removed.get());
+        self.hotkey.set(wanted, &HotkeyWindow(self.hwnd.get()))
     }
 
-    fn unregister_hotkey(&self) {
-        if self.hotkey_active.take() {
-            unsafe {
-                let _ = UnregisterHotKey(Some(self.hwnd.get()), HOTKEY_ID);
-            }
-        }
-        self.hotkey.set(None);
+    fn retry_hotkey(&self) -> HotkeyStatus {
+        self.hotkey.retry(&HotkeyWindow(self.hwnd.get()))
     }
 
     fn handle(&self, message: u32, wparam: WPARAM, lparam: LPARAM) -> bool {
@@ -585,6 +559,22 @@ impl TrayState {
             _ => return false,
         }
         true
+    }
+}
+
+/// The window that gets `WM_HOTKEY`.
+struct HotkeyWindow(HWND);
+
+impl Registrar for HotkeyWindow {
+    fn register(&self, shortcut: Hotkey) -> bool {
+        let (modifiers, key) = (shortcut.modifiers.to_win32(), shortcut.key.vk());
+        unsafe { RegisterHotKey(Some(self.0), HOTKEY_ID, modifiers, key) }.is_ok()
+    }
+
+    fn unregister(&self) {
+        unsafe {
+            let _ = UnregisterHotKey(Some(self.0), HOTKEY_ID);
+        }
     }
 }
 

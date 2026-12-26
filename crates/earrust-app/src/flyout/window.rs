@@ -22,6 +22,7 @@ use super::layout::Layout;
 use super::nap::nap;
 use super::position::{Anchor, Rect};
 use super::view::{FlyoutEvent, FlyoutView};
+use crate::app;
 use crate::engine::Mixer;
 use crate::motion::{self, Easing, Tween};
 use crate::platform::{taskbar, window_fx::NativeWindow};
@@ -202,6 +203,7 @@ impl Flyout {
             self.requested = Some(Instant::now());
             self.retarget(cx);
             self.signal();
+            app::retry_shortcut(cx);
         }
     }
 

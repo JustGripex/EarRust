@@ -32,7 +32,7 @@ use super::moves::{FocusRelay, Sent};
 use super::pointer_guard::{Pointer, PointerGuard, ScreenPoint};
 use super::rows::{Rows, arrange};
 use super::scroll::indicator;
-use crate::app::HotkeyState;
+use crate::app::{self, HotkeyState};
 use crate::components::{
     Footer, LiveSpot, Notice, OnChange, OnClick, SettingsScroll, Typography, UpdateFace, glyph,
     pill_text,
@@ -338,6 +338,8 @@ impl FlyoutView {
         if settings {
             self.preferences
                 .update(cx, |preferences, cx| preferences.refresh_autostart(cx));
+            // The page says whether the shortcut works.
+            app::retry_shortcut(cx);
             self.settings_scroll
                 .handle
                 .set_offset(gpui::Point::default());

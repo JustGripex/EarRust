@@ -61,7 +61,7 @@ struct Shell {
 }
 
 /// Keeps the shell alive as long as the app runs.
-struct ShellHandle(#[expect(dead_code, reason = "held for ownership only")] Entity<Shell>);
+struct ShellHandle(Entity<Shell>);
 
 impl Global for ShellHandle {}
 
@@ -259,6 +259,22 @@ pub fn start(
     Ok(())
 }
 
+/// Asks Windows again for the global shortcut if it was refused. Call this when
+/// there is reason to look: when somebody who had it has ended, or when the user
+/// is about to see whether it works. Nothing repeats it.
+pub fn retry_shortcut(cx: &mut App) {
+    // Later, since the shell itself may be what the call comes from.
+    cx.defer(|cx| {
+        let Some(shell) = cx.try_global::<ShellHandle>().map(|it| it.0.clone()) else {
+            return;
+        };
+        shell.update(cx, |shell, cx| {
+            let status = shell.tray.retry_hotkey();
+            shell.report_hotkey(status, cx);
+        });
+    });
+}
+
 impl Shell {
     fn on_tray(&mut self, event: TrayEvent, cx: &mut Context<Self>) {
         // Another start may still ask for the flyout: it is too late for that.
@@ -362,6 +378,10 @@ impl Shell {
     fn sync_hotkey(&self, shortcut: Option<crate::hotkey::Hotkey>, cx: &mut Context<Self>) {
         let wanted = (!self.recording_shortcut).then_some(shortcut).flatten();
         let status = self.tray.set_hotkey(wanted);
+        self.report_hotkey(status, cx);
+    }
+
+    fn report_hotkey(&self, status: HotkeyStatus, cx: &mut Context<Self>) {
         if cx.global::<HotkeyState>().0 != status {
             cx.set_global(HotkeyState(status));
         }
