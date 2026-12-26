@@ -470,24 +470,20 @@ impl TrayState {
     }
 
     fn on_raw_input(&self, input: HRAWINPUT) {
-        let hovering = self.hover.get().is_over();
-        let overlay = self.overlay.get();
-        if !hovering && overlay.is_none() {
-            return;
-        }
-        let Some((flags, wheel)) = raw_mouse(input) else {
-            return;
-        };
         // Raw input arrives wherever the pointer is, so this has to make sure
         // that the wheel is really meant for the icon.
-        if hovering {
+        if self.hover.get().is_over() {
             if self.pointer_on_icon().is_none() {
                 self.stop_hovering();
-            } else if u32::from(flags) & RI_MOUSE_WHEEL != 0 {
+            } else if let Some((flags, wheel)) = raw_mouse(input)
+                && u32::from(flags) & RI_MOUSE_WHEEL != 0
+            {
                 self.emit(TrayEvent::Wheel(f32::from(wheel) / WHEEL_DELTA as f32));
             }
         }
-        if let Some(overlay) = overlay {
+        if let Some(overlay) = self.overlay.get()
+            && let Some((flags, _)) = raw_mouse(input)
+        {
             let clicked = u32::from(flags)
                 & (RI_MOUSE_LEFT_BUTTON_DOWN
                     | RI_MOUSE_RIGHT_BUTTON_DOWN
