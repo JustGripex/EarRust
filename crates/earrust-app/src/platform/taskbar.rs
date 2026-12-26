@@ -13,7 +13,7 @@ use windows::Win32::UI::Shell::{
 };
 use windows::Win32::UI::WindowsAndMessaging::{
     FindWindowW, GA_ROOT, GetAncestor, GetClassNameW, GetWindowThreadProcessId,
-    USER_DEFAULT_SCREEN_DPI, WindowFromPoint,
+    USER_DEFAULT_SCREEN_DPI, WINDOW_STYLE, WS_CAPTION, WS_MAXIMIZE, WS_THICKFRAME, WindowFromPoint,
 };
 use windows::core::w;
 
@@ -116,7 +116,7 @@ pub fn is_fullscreen_window(foreground: Option<NativeWindow>) -> bool {
     let (monitor, _) = monitor_rects(target);
     if window
         .window_rect()
-        .is_some_and(|rect| is_fullscreen_rect(rect, monitor))
+        .is_some_and(|rect| is_fullscreen(rect, monitor, window.style()))
     {
         return true;
     }
@@ -169,7 +169,19 @@ fn is_desktop_class(name: &str) -> bool {
     )
 }
 
-fn is_fullscreen_rect(window: Rect, monitor: Rect) -> bool {
+fn is_fullscreen(window: Rect, monitor: Rect, style: WINDOW_STYLE) -> bool {
+    covers(window, monitor) && !is_maximized(style)
+}
+
+/// Whether an ordinary window has been maximized. Where no taskbar takes room
+/// away, such a window covers the whole monitor and its frame even sticks out,
+/// but people work in it like in any other. A game or a video without borders
+/// has no frame, whatever else it says about itself.
+fn is_maximized(style: WINDOW_STYLE) -> bool {
+    style.contains(WS_MAXIMIZE) && (style.contains(WS_CAPTION) || style.contains(WS_THICKFRAME))
+}
+
+fn covers(window: Rect, monitor: Rect) -> bool {
     window.left <= monitor.left
         && window.top <= monitor.top
         && window.right >= monitor.right
@@ -204,6 +216,10 @@ fn monitor_scale(monitor: HMONITOR) -> f32 {
 
 #[cfg(test)]
 mod tests {
+    use windows::Win32::UI::WindowsAndMessaging::{
+        WS_BORDER, WS_OVERLAPPEDWINDOW, WS_POPUP, WS_VISIBLE,
+    };
+
     use super::*;
 
     #[test]
@@ -230,24 +246,15 @@ mod tests {
     }
 
     #[test]
-    fn detects_fullscreen_window_bounds_on_any_monitor() {
+    fn a_window_as_large_as_its_monitor_covers_it() {
         let monitor = Rect {
             left: 0,
             top: 0,
             right: 1920,
             bottom: 1080,
         };
-        assert!(is_fullscreen_rect(monitor, monitor));
-        assert!(is_fullscreen_rect(
-            Rect {
-                left: -8,
-                top: -8,
-                right: 1928,
-                bottom: 1088,
-            },
-            monitor
-        ));
-        assert!(!is_fullscreen_rect(
+        assert!(covers(monitor, monitor));
+        assert!(!covers(
             Rect {
                 left: 0,
                 top: 0,
@@ -262,7 +269,40 @@ mod tests {
             right: 0,
             bottom: 1080,
         };
-        assert!(is_fullscreen_rect(left_monitor, left_monitor));
-        assert!(!is_fullscreen_rect(monitor, left_monitor));
+        assert!(covers(left_monitor, left_monitor));
+        assert!(!covers(monitor, left_monitor));
+    }
+
+    #[test]
+    fn a_maximized_window_is_not_a_game() {
+        let monitor = Rect {
+            left: 0,
+            top: 0,
+            right: 1920,
+            bottom: 1080,
+        };
+        // How a maximized window lies on a monitor without a taskbar.
+        let overhanging = Rect {
+            left: -8,
+            top: -8,
+            right: 1928,
+            bottom: 1088,
+        };
+        // Most windows, and those that draw their own title bar.
+        let framed = WS_OVERLAPPEDWINDOW | WS_VISIBLE;
+        let own_title = WS_POPUP | WS_THICKFRAME | WS_VISIBLE;
+        for style in [framed, own_title] {
+            for window in [monitor, overhanging] {
+                let maximized = style | WS_MAXIMIZE;
+                assert!(!is_fullscreen(window, monitor, maximized), "{style:?}");
+            }
+            // A game that was made as large as the monitor without that.
+            assert!(is_fullscreen(monitor, monitor, style), "{style:?}");
+        }
+        // Without a frame it is no ordinary window, even if it is maximized.
+        let borderless = WS_POPUP | WS_VISIBLE;
+        for style in [borderless, borderless | WS_BORDER, borderless | WS_MAXIMIZE] {
+            assert!(is_fullscreen(monitor, monitor, style), "{style:?}");
+        }
     }
 }

@@ -14,12 +14,13 @@ use windows::Win32::Graphics::Dwm::{
 };
 use windows::Win32::Graphics::Gdi::ClientToScreen;
 use windows::Win32::UI::WindowsAndMessaging::{
-    CallWindowProcW, DefWindowProcW, GWL_EXSTYLE, GWLP_WNDPROC, GetClassNameW, GetClientRect,
-    GetForegroundWindow, GetPropW, GetWindowLongPtrW, GetWindowRect, GetWindowThreadProcessId,
-    HWND_TOPMOST, IsIconic, IsWindow, IsWindowVisible, LWA_ALPHA, MA_NOACTIVATE, RemovePropW,
-    SW_SHOWNA, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOOWNERZORDER, SWP_NOSIZE, SWP_NOZORDER,
-    SetForegroundWindow, SetLayeredWindowAttributes, SetPropW, SetWindowLongPtrW, SetWindowPos,
-    ShowWindow, WM_MOUSEACTIVATE, WM_NCDESTROY, WNDPROC, WS_EX_LAYERED, WS_EX_NOACTIVATE,
+    CallWindowProcW, DefWindowProcW, GWL_EXSTYLE, GWL_STYLE, GWLP_WNDPROC, GetClassNameW,
+    GetClientRect, GetForegroundWindow, GetPropW, GetWindowLongPtrW, GetWindowRect,
+    GetWindowThreadProcessId, HWND_TOPMOST, IsIconic, IsWindow, IsWindowVisible, LWA_ALPHA,
+    MA_NOACTIVATE, RemovePropW, SW_SHOWNA, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOOWNERZORDER,
+    SWP_NOSIZE, SWP_NOZORDER, SetForegroundWindow, SetLayeredWindowAttributes, SetPropW,
+    SetWindowLongPtrW, SetWindowPos, ShowWindow, WINDOW_STYLE, WM_MOUSEACTIVATE, WM_NCDESTROY,
+    WNDPROC, WS_EX_LAYERED, WS_EX_NOACTIVATE,
 };
 use windows::core::{BOOL, Error, PCWSTR, Result, w};
 
@@ -186,6 +187,11 @@ impl NativeWindow {
         Some(rect.into())
     }
 
+    /// The style bits of the window, `WS_...`.
+    pub fn style(self) -> WINDOW_STYLE {
+        WINDOW_STYLE(unsafe { GetWindowLongPtrW(self.0, GWL_STYLE) } as u32)
+    }
+
     /// The process that owns this window.
     pub fn process_id(self) -> Option<u32> {
         let mut process = 0;
@@ -292,7 +298,7 @@ mod tests {
     use windows::Win32::Foundation::E_OUTOFMEMORY;
     use windows::Win32::UI::WindowsAndMessaging::{
         CreateWindowExW, DestroyWindow, HWND_MESSAGE, MA_ACTIVATE, SendMessageW, WINDOW_EX_STYLE,
-        WINDOW_STYLE, WM_GETTEXTLENGTH,
+        WM_GETTEXTLENGTH,
     };
 
     use super::*;
