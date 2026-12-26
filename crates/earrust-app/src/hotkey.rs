@@ -7,8 +7,12 @@ use windows::Win32::UI::Input::KeyboardAndMouse::{
     HOT_KEY_MODIFIERS, MOD_ALT, MOD_CONTROL, MOD_NOREPEAT, MOD_SHIFT, MOD_WIN, VK_DELETE, VK_DOWN,
     VK_END, VK_F1, VK_HOME, VK_INSERT, VK_LEFT, VK_NEXT, VK_OEM_1, VK_OEM_2, VK_OEM_3, VK_OEM_4,
     VK_OEM_5, VK_OEM_6, VK_OEM_7, VK_OEM_COMMA, VK_OEM_MINUS, VK_OEM_PERIOD, VK_OEM_PLUS, VK_PRIOR,
-    VK_RIGHT, VK_SPACE, VK_UP, VkKeyScanW,
+    VK_RIGHT, VK_SPACE, VK_UP,
 };
+
+mod keyboard;
+
+use keyboard::{InstalledKeyboard, Keyboard};
 
 /// Modifier keys held together with a trigger key.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -83,6 +87,22 @@ pub enum Key {
 }
 
 impl Key {
+    /// The keys whose character depends on the keyboard layout. They are
+    /// named after what they type in the United States.
+    const SYMBOLS: [Self; 11] = [
+        Self::Backtick,
+        Self::Minus,
+        Self::Equals,
+        Self::LeftBracket,
+        Self::RightBracket,
+        Self::Backslash,
+        Self::Semicolon,
+        Self::Quote,
+        Self::Comma,
+        Self::Period,
+        Self::Slash,
+    ];
+
     /// Win32 virtual-key code for `RegisterHotKey`.
     pub fn vk(self) -> u32 {
         match self {
@@ -205,23 +225,61 @@ impl Key {
         }
     }
 
-    /// Maps a gpui Windows keystroke name to a base key. For single symbol
-    /// characters, consults `scan` (backed by `VkKeyScanW` on the active
-    /// keyboard layout) so non-US layouts such as Turkish-Q map shifted digits
-    /// and punctuation back to the actual physical key and Shift state.
-    fn from_gpui_key_with(
-        name: &str,
-        scan: impl FnOnce(char) -> Option<(u32, bool)>,
-    ) -> Option<(Self, bool)> {
+    /// The key behind gpui's name for a keystroke, and whether the name already
+    /// contains Shift: with it, gpui names what the two type together.
+    fn from_gpui_name(name: &str, keyboard: &impl Keyboard) -> Option<(Self, bool)> {
         let mut chars = name.chars();
-        if let (Some(ch), None) = (chars.next(), chars.next())
-            && !ch.is_ascii_alphanumeric()
-            && let Some((vk, shift)) = scan(ch)
+        let (Some(ch), None) = (chars.next(), chars.next()) else {
+            return Self::parse(name).map(|key| (key, false));
+        };
+        if let Some(key) = Self::typing(ch, keyboard) {
+            return Some((key, false));
+        }
+        // Asking Windows for `İ` leads to another key, which types it too.
+        let mut symbols = Self::SYMBOLS.into_iter();
+        if let Some(key) = symbols.find(|key| key.capital(keyboard) == Some(ch)) {
+            return Some((key, true));
+        }
+        if !ch.is_ascii_alphanumeric()
+            && let Some((vk, shift)) = keyboard.scan(ch)
             && let Some(key) = Self::from_vk(vk)
         {
             return Some((key, shift));
         }
         Self::parse(name).map(|key| (key, false))
+    }
+
+    /// The key that types `ch` on its own. Two can have the same name: on a
+    /// Turkish keyboard, gpui calls the keys of both `ı` and `i` "i", because
+    /// Windows calls the first one `I`. The one that is held down is meant.
+    fn typing(ch: char, keyboard: &impl Keyboard) -> Option<Self> {
+        let letters = (b'A'..=b'Z').map(Self::Letter);
+        let digits = (b'0'..=b'9').map(Self::Digit);
+        let mut keys = (letters.chain(digits).chain(Self::SYMBOLS)).filter(|key| {
+            let typed = keyboard.character(key.vk());
+            typed.is_some_and(|typed| typed.to_ascii_lowercase() == ch)
+        });
+        let first = keys.next()?;
+        if keyboard.is_down(first.vk()) {
+            return Some(first);
+        }
+        keys.find(|key| keyboard.is_down(key.vk())).or(Some(first))
+    }
+
+    /// What is printed on one of [`Self::SYMBOLS`].
+    fn capital(self, keyboard: &impl Keyboard) -> Option<char> {
+        let ch = keyboard.character(self.vk())?;
+        // The `I` that belongs to `ı` is a letter key. Where another one types
+        // `i`, that is a letter of its own, with a dot on its capital as well.
+        if ch == 'i' {
+            return Some('İ');
+        }
+        let mut upper = ch.to_uppercase();
+        match (upper.next(), upper.next()) {
+            (Some(capital), None) => Some(capital),
+            // Such as `ß`.
+            _ => Some(ch),
+        }
     }
 }
 
@@ -301,13 +359,10 @@ impl Hotkey {
 
     /// Converts a gpui keystroke captured while recording a shortcut.
     pub fn from_keystroke(keystroke: &Keystroke) -> Result<Self, Refusal> {
-        Self::from_keystroke_with(keystroke, scan_active_layout)
+        Self::from_keystroke_on(keystroke, &InstalledKeyboard::active())
     }
 
-    fn from_keystroke_with(
-        keystroke: &Keystroke,
-        scan: impl FnOnce(char) -> Option<(u32, bool)>,
-    ) -> Result<Self, Refusal> {
+    fn from_keystroke_on(keystroke: &Keystroke, keyboard: &impl Keyboard) -> Result<Self, Refusal> {
         if matches!(
             keystroke.key.as_str(),
             "escape" | "tab" | "enter" | "backspace"
@@ -315,7 +370,7 @@ impl Hotkey {
             return Err(Refusal::Unusable);
         }
         let (key, implies_shift) =
-            Key::from_gpui_key_with(&keystroke.key, scan).ok_or(Refusal::Unusable)?;
+            Key::from_gpui_name(&keystroke.key, keyboard).ok_or(Refusal::Unusable)?;
         let modifiers = Modifiers {
             ctrl: keystroke.modifiers.control,
             alt: keystroke.modifiers.alt,
@@ -409,28 +464,27 @@ impl fmt::Display for Hotkey {
     }
 }
 
-/// Resolves a character to `(virtual_key, shift_required)` using the thread's
-/// active Windows keyboard layout. Ignores AltGr (Ctrl+Alt) combinations.
-fn scan_active_layout(ch: char) -> Option<(u32, bool)> {
-    let code_unit = u16::try_from(u32::from(ch)).ok()?;
-    let packed = unsafe { VkKeyScanW(code_unit) };
-    if packed == -1 {
-        return None;
-    }
-    let mods = ((packed as u16) >> 8) as u8;
-    // Ignore characters that require Ctrl or Alt (AltGr).
-    if mods & 0x06 != 0 {
-        return None;
-    }
-    let vk = u32::from((packed as u16) & 0xff);
-    Some((vk, mods & 0x01 != 0))
-}
-
 #[cfg(test)]
 mod tests {
     use gpui::Modifiers as GpuiModifiers;
 
+    use super::keyboard::tests::installed_turkish_q;
     use super::*;
+
+    /// A keyboard of which only the characters with Shift matter.
+    impl<F: Fn(char) -> Option<(u32, bool)>> Keyboard for F {
+        fn character(&self, _: u32) -> Option<char> {
+            None
+        }
+
+        fn scan(&self, ch: char) -> Option<(u32, bool)> {
+            self(ch)
+        }
+
+        fn is_down(&self, _: u32) -> bool {
+            false
+        }
+    }
 
     fn keystroke(key: &str, ctrl: bool, alt: bool, shift: bool, win: bool) -> Keystroke {
         Keystroke {
@@ -566,7 +620,7 @@ mod tests {
 
     #[test]
     fn converts_gpui_keystrokes_including_shifted_symbols() {
-        let us_layout = |ch| match ch {
+        let us_layout = |ch: char| match ch {
             '!' => Some((u32::from(b'1'), true)),
             '+' => Some((u32::from(VK_OEM_PLUS.0), true)),
             '~' => Some((u32::from(VK_OEM_3.0), true)),
@@ -574,7 +628,7 @@ mod tests {
             '/' => Some((u32::from(VK_OEM_2.0), false)),
             _ => None,
         };
-        let tr_q_layout = |ch| match ch {
+        let tr_q_layout = |ch: char| match ch {
             '(' => Some((u32::from(b'8'), true)),
             ')' => Some((u32::from(b'9'), true)),
             '/' => Some((u32::from(b'7'), true)),
@@ -582,74 +636,190 @@ mod tests {
             _ => None,
         };
         assert_eq!(
-            Hotkey::from_keystroke_with(&keystroke("v", true, true, false, false), us_layout)
+            Hotkey::from_keystroke_on(&keystroke("v", true, true, false, false), &us_layout)
                 .map(|hk| hk.to_string()),
             Ok("Ctrl+Alt+V".to_owned())
         );
         assert_eq!(
-            Hotkey::from_keystroke_with(&keystroke("!", true, false, false, false), us_layout)
+            Hotkey::from_keystroke_on(&keystroke("!", true, false, false, false), &us_layout)
                 .map(|hk| hk.to_string()),
             Ok("Ctrl+Shift+1".to_owned())
         );
         assert_eq!(
-            Hotkey::from_keystroke_with(&keystroke("+", true, false, false, false), us_layout)
+            Hotkey::from_keystroke_on(&keystroke("+", true, false, false, false), &us_layout)
                 .map(|hk| hk.to_string()),
             Ok("Ctrl+Shift+=".to_owned())
         );
         assert_eq!(
-            Hotkey::from_keystroke_with(&keystroke("~", false, true, false, false), us_layout)
+            Hotkey::from_keystroke_on(&keystroke("~", false, true, false, false), &us_layout)
                 .map(|hk| hk.to_string()),
             Ok("Alt+Shift+`".to_owned())
         );
         assert_eq!(
-            Hotkey::from_keystroke_with(&keystroke("/", true, false, false, false), us_layout)
+            Hotkey::from_keystroke_on(&keystroke("/", true, false, false, false), &us_layout)
                 .map(|hk| hk.to_string()),
             Ok("Ctrl+/".to_owned())
         );
         // Turkish-Q: Shift+8 is '(', Shift+9 is ')', Shift+7 is '/', Shift+4 is '+'.
         assert_eq!(
-            Hotkey::from_keystroke_with(&keystroke("(", true, false, false, false), tr_q_layout)
+            Hotkey::from_keystroke_on(&keystroke("(", true, false, false, false), &tr_q_layout)
                 .map(|hk| hk.to_string()),
             Ok("Ctrl+Shift+8".to_owned())
         );
         assert_eq!(
-            Hotkey::from_keystroke_with(&keystroke(")", true, false, false, false), tr_q_layout)
+            Hotkey::from_keystroke_on(&keystroke(")", true, false, false, false), &tr_q_layout)
                 .map(|hk| hk.to_string()),
             Ok("Ctrl+Shift+9".to_owned())
         );
         assert_eq!(
-            Hotkey::from_keystroke_with(&keystroke("/", true, false, false, false), tr_q_layout)
+            Hotkey::from_keystroke_on(&keystroke("/", true, false, false, false), &tr_q_layout)
                 .map(|hk| hk.to_string()),
             Ok("Ctrl+Shift+7".to_owned())
         );
         assert_eq!(
-            Hotkey::from_keystroke_with(&keystroke("+", true, false, false, false), tr_q_layout)
+            Hotkey::from_keystroke_on(&keystroke("+", true, false, false, false), &tr_q_layout)
                 .map(|hk| hk.to_string()),
             Ok("Ctrl+Shift+4".to_owned())
         );
         assert_eq!(
-            Hotkey::from_keystroke_with(&keystroke("f9", false, false, false, false), us_layout)
+            Hotkey::from_keystroke_on(&keystroke("f9", false, false, false, false), &us_layout)
                 .map(|hk| hk.to_string()),
             Ok("F9".to_owned())
         );
         assert_eq!(
-            Hotkey::from_keystroke_with(&keystroke("a", false, false, true, false), us_layout),
+            Hotkey::from_keystroke_on(&keystroke("a", false, false, true, false), &us_layout),
             Err(Refusal::NeedsModifier)
         );
         assert_eq!(
-            Hotkey::from_keystroke_with(&keystroke("escape", true, false, false, false), us_layout),
+            Hotkey::from_keystroke_on(&keystroke("escape", true, false, false, false), &us_layout),
             Err(Refusal::Unusable)
         );
         assert_eq!(
-            Hotkey::from_keystroke_with(&keystroke("f4", false, true, false, false), us_layout),
+            Hotkey::from_keystroke_on(&keystroke("f4", false, true, false, false), &us_layout),
             Err(Refusal::Unusable)
         );
+    }
+
+    /// A Turkish Q keyboard as Windows describes it.
+    struct TurkishQ;
+
+    impl Keyboard for TurkishQ {
+        fn character(&self, vk: u32) -> Option<char> {
+            match Key::from_vk(vk)? {
+                Key::Letter(ch) | Key::Digit(ch) => Some(ch.into()),
+                Key::Backtick => Some('"'),
+                Key::Minus => Some('-'),
+                Key::LeftBracket => Some('ğ'),
+                Key::RightBracket => Some('ü'),
+                Key::Backslash => Some('ç'),
+                Key::Semicolon => Some('ş'),
+                Key::Quote => Some('i'),
+                Key::Comma => Some(','),
+                Key::Period => Some('.'),
+                Key::Slash => Some('ö'),
+                _ => None,
+            }
+        }
+
+        fn scan(&self, ch: char) -> Option<(u32, bool)> {
+            match ch {
+                'é' => Some((Key::Backtick.vk(), true)),
+                '/' => Some((Key::Digit(b'7').vk(), true)),
+                // For `i` and `İ` Windows names AltGr and the key of `ı`.
+                _ => None,
+            }
+        }
+
+        fn is_down(&self, _: u32) -> bool {
+            false
+        }
+    }
+
+    /// Another keyboard while one of its keys is held down.
+    struct Holding<'a, K>(&'a K, Key);
+
+    impl<K: Keyboard> Keyboard for Holding<'_, K> {
+        fn character(&self, vk: u32) -> Option<char> {
+            self.0.character(vk)
+        }
+
+        fn scan(&self, ch: char) -> Option<(u32, bool)> {
+            self.0.scan(ch)
+        }
+
+        fn is_down(&self, vk: u32) -> bool {
+            vk == self.1.vk()
+        }
+    }
+
+    /// Keys of a Turkish Q keyboard with the names that gpui has for them,
+    /// alone and with Shift. It leaves Shift out of the name of a key that
+    /// Windows calls a letter, and that of `ı` is one, unlike that of `i`.
+    const TURKISH_LETTERS: [(Key, &str, &str); 7] = [
+        (Key::LeftBracket, "ğ", "Ğ"),
+        (Key::RightBracket, "ü", "Ü"),
+        (Key::Semicolon, "ş", "Ş"),
+        (Key::Slash, "ö", "Ö"),
+        (Key::Backslash, "ç", "Ç"),
+        (Key::Quote, "i", "İ"),
+        (Key::Letter(b'I'), "i", "i"),
+    ];
+
+    fn check_turkish_letters(keyboard: &impl Keyboard) {
+        for (key, name, shifted_name) in TURKISH_LETTERS {
+            let keyboard = Holding(keyboard, key);
+            for shift in [false, true] {
+                // Taken out of the modifiers if it is in the name.
+                let is_named = shift && shifted_name != name;
+                let name = if shift { shifted_name } else { name };
+                let pressed = keystroke(name, true, true, shift && !is_named, false);
+                let modifiers = Modifiers {
+                    ctrl: true,
+                    alt: true,
+                    shift,
+                    win: false,
+                };
+                assert_eq!(
+                    Hotkey::from_keystroke_on(&pressed, &keyboard),
+                    Ok(Hotkey { modifiers, key }),
+                    "{name}, Shift: {shift}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn records_the_turkish_letter_that_was_pressed() {
+        check_turkish_letters(&TurkishQ);
+    }
+
+    #[test]
+    #[ignore = "needs a Turkish Q keyboard among the input languages of Windows"]
+    fn a_real_turkish_keyboard_is_like_the_one_in_these_tests() {
+        let real = installed_turkish_q().expect("installed");
+        for vk in 0..=255 {
+            if Key::from_vk(vk).is_some_and(|key| Key::SYMBOLS.contains(&key)) {
+                assert_eq!(real.character(vk), TurkishQ.character(vk), "{vk:#x}");
+            }
+        }
+        for ch in ['é', '/', 'i', 'İ'] {
+            assert_eq!(real.scan(ch), TurkishQ.scan(ch), "{ch}");
+        }
+        check_turkish_letters(&real);
+    }
+
+    #[test]
+    fn a_key_that_nobody_holds_is_still_recognized() {
+        let pressed = keystroke("i", true, false, false, false);
+        let found = Hotkey::from_keystroke_on(&pressed, &TurkishQ);
+        assert_eq!(found.map(|it| it.key), Ok(Key::Letter(b'I')));
     }
 
     #[test]
     fn a_modifier_is_only_asked_for_if_it_would_help() {
         let refusal = |key, ctrl, alt, shift| {
-            Hotkey::from_keystroke_with(&keystroke(key, ctrl, alt, shift, false), |_| None).err()
+            Hotkey::from_keystroke_on(&keystroke(key, ctrl, alt, shift, false), &|_: char| None)
+                .err()
         };
         for shift in [false, true] {
             for key in ["v", "5", "space", "home"] {
