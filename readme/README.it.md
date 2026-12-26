@@ -143,8 +143,9 @@ restare in esecuzione contemporaneamente.
 Le impostazioni sono salvate come righe `key = value` in `%APPDATA%\EarRust\settings.ini`: `animations`,
 `spectrum`, `volume_sound`, `shortcut`, `language` e `check_updates`. Il file viene scritto solo quando si
 cambia un'impostazione; le righe non riconosciute vengono lasciate come sono. "Avvia con Windows" e la
-scorciatoia da tastiera globale (che apre e chiude il pannello sopra la finestra attiva, compresi i giochi a
-schermo intero senza bordi) sono nella pagina delle impostazioni.
+scorciatoia da tastiera globale sono nella pagina delle impostazioni. Per impostazione predefinita la
+scorciatoia non è assegnata; apre e chiude il pannello sul monitor della finestra attiva, anche sopra i
+giochi a schermo intero senza bordi.
 
 ## 🔄 Aggiornamenti
 

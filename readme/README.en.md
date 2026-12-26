@@ -140,8 +140,8 @@ The last three options belong to the setup and change the installed EarRust. A c
 The settings are stored as `key = value` lines in `%APPDATA%\EarRust\settings.ini`: `animations`, `spectrum`,
 `volume_sound`, `shortcut`, `language` and `check_updates`. The file is written only when a setting is
 changed; lines that are not recognized are kept as they are. "Start with Windows" and the global keyboard
-shortcut (which toggles the flyout above the active window, including borderless fullscreen games) are on
-the settings page.
+shortcut are on the settings page. The shortcut is not set by default; it opens and closes the flyout on the
+monitor of the active window, also over borderless fullscreen games.
 
 ## 🔄 Updates
 

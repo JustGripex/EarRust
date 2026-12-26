@@ -143,8 +143,8 @@ działać obok siebie.
 Ustawienia są zapisywane jako wiersze `key = value` w pliku `%APPDATA%\EarRust\settings.ini`: `animations`,
 `spectrum`, `volume_sound`, `shortcut`, `language` i `check_updates`. Plik jest zapisywany tylko po zmianie
 ustawienia; nierozpoznane wiersze pozostają bez zmian. Opcja „Uruchamiaj z systemem Windows” i globalny skrót
-klawiszowy (otwiera i zamyka panel nad aktywnym oknem, także nad grami w trybie pełnoekranowym bez ramek)
-znajdują się na stronie ustawień.
+klawiszowy znajdują się na stronie ustawień. Skrót domyślnie nie jest ustawiony; otwiera i zamyka panel na
+monitorze z aktywnym oknem, także nad grami w trybie pełnoekranowym bez ramek.
 
 ## 🔄 Aktualizacje
 

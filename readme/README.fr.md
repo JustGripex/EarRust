@@ -144,8 +144,9 @@ normalement ; les deux peuvent fonctionner côte à côte.
 Les paramètres sont enregistrés sous forme de lignes `key = value` dans `%APPDATA%\EarRust\settings.ini` :
 `animations`, `spectrum`, `volume_sound`, `shortcut`, `language` et `check_updates`. Le fichier n’est écrit que
 lorsqu’un paramètre est modifié ; les lignes non reconnues sont conservées telles quelles. « Démarrer avec
-Windows » et le raccourci clavier global (qui ouvre et ferme le panneau par-dessus la fenêtre active, y compris
-les jeux en plein écran sans bordure) se trouvent sur la page des paramètres.
+Windows » et le raccourci clavier global se trouvent sur la page des paramètres. Le raccourci n’est pas défini
+par défaut ; il ouvre et ferme le panneau sur l’écran de la fenêtre active, y compris par-dessus les jeux en
+plein écran sans bordure.
 
 ## 🔄 Mises à jour
 
