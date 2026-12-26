@@ -256,6 +256,15 @@ impl fmt::Display for Key {
     }
 }
 
+/// Why pressed keys cannot become the shortcut.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Refusal {
+    /// They could, together with Ctrl, Alt or Win.
+    NeedsModifier,
+    /// No shortcut can be made of them.
+    Unusable,
+}
+
 /// A validated global keyboard shortcut.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Hotkey {
@@ -267,7 +276,7 @@ impl Hotkey {
     /// Rejects bare non-function keys (including Shift-only) and combinations
     /// reserved by Windows for closing apps or opening the security screen.
     pub fn new(modifiers: Modifiers, key: Key) -> Option<Self> {
-        if !key.allows_bare() && !modifiers.has_non_shift() {
+        if Self::needs_modifier(modifiers, key) {
             return None;
         }
         let is_alt_f4 = modifiers.alt
@@ -286,29 +295,37 @@ impl Hotkey {
         Some(Self { modifiers, key })
     }
 
+    fn needs_modifier(modifiers: Modifiers, key: Key) -> bool {
+        !key.allows_bare() && !modifiers.has_non_shift()
+    }
+
     /// Converts a gpui keystroke captured while recording a shortcut.
-    pub fn from_keystroke(keystroke: &Keystroke) -> Option<Self> {
+    pub fn from_keystroke(keystroke: &Keystroke) -> Result<Self, Refusal> {
         Self::from_keystroke_with(keystroke, scan_active_layout)
     }
 
     fn from_keystroke_with(
         keystroke: &Keystroke,
         scan: impl FnOnce(char) -> Option<(u32, bool)>,
-    ) -> Option<Self> {
+    ) -> Result<Self, Refusal> {
         if matches!(
             keystroke.key.as_str(),
             "escape" | "tab" | "enter" | "backspace"
         ) {
-            return None;
+            return Err(Refusal::Unusable);
         }
-        let (key, implies_shift) = Key::from_gpui_key_with(&keystroke.key, scan)?;
+        let (key, implies_shift) =
+            Key::from_gpui_key_with(&keystroke.key, scan).ok_or(Refusal::Unusable)?;
         let modifiers = Modifiers {
             ctrl: keystroke.modifiers.control,
             alt: keystroke.modifiers.alt,
             shift: keystroke.modifiers.shift || implies_shift,
             win: keystroke.modifiers.platform,
         };
-        Self::new(modifiers, key)
+        if Self::needs_modifier(modifiers, key) {
+            return Err(Refusal::NeedsModifier);
+        }
+        Self::new(modifiers, key).ok_or(Refusal::Unusable)
     }
 
     /// Parses a canonical or user-written shortcut such as `Ctrl+Alt+V`.
@@ -563,65 +580,93 @@ mod tests {
         assert_eq!(
             Hotkey::from_keystroke_with(&keystroke("v", true, true, false, false), us_layout)
                 .map(|hk| hk.to_string()),
-            Some("Ctrl+Alt+V".to_owned())
+            Ok("Ctrl+Alt+V".to_owned())
         );
         assert_eq!(
             Hotkey::from_keystroke_with(&keystroke("!", true, false, false, false), us_layout)
                 .map(|hk| hk.to_string()),
-            Some("Ctrl+Shift+1".to_owned())
+            Ok("Ctrl+Shift+1".to_owned())
         );
         assert_eq!(
             Hotkey::from_keystroke_with(&keystroke("+", true, false, false, false), us_layout)
                 .map(|hk| hk.to_string()),
-            Some("Ctrl+Shift+=".to_owned())
+            Ok("Ctrl+Shift+=".to_owned())
         );
         assert_eq!(
             Hotkey::from_keystroke_with(&keystroke("~", false, true, false, false), us_layout)
                 .map(|hk| hk.to_string()),
-            Some("Alt+Shift+`".to_owned())
+            Ok("Alt+Shift+`".to_owned())
         );
         assert_eq!(
             Hotkey::from_keystroke_with(&keystroke("/", true, false, false, false), us_layout)
                 .map(|hk| hk.to_string()),
-            Some("Ctrl+/".to_owned())
+            Ok("Ctrl+/".to_owned())
         );
         // Turkish-Q: Shift+8 is '(', Shift+9 is ')', Shift+7 is '/', Shift+4 is '+'.
         assert_eq!(
             Hotkey::from_keystroke_with(&keystroke("(", true, false, false, false), tr_q_layout)
                 .map(|hk| hk.to_string()),
-            Some("Ctrl+Shift+8".to_owned())
+            Ok("Ctrl+Shift+8".to_owned())
         );
         assert_eq!(
             Hotkey::from_keystroke_with(&keystroke(")", true, false, false, false), tr_q_layout)
                 .map(|hk| hk.to_string()),
-            Some("Ctrl+Shift+9".to_owned())
+            Ok("Ctrl+Shift+9".to_owned())
         );
         assert_eq!(
             Hotkey::from_keystroke_with(&keystroke("/", true, false, false, false), tr_q_layout)
                 .map(|hk| hk.to_string()),
-            Some("Ctrl+Shift+7".to_owned())
+            Ok("Ctrl+Shift+7".to_owned())
         );
         assert_eq!(
             Hotkey::from_keystroke_with(&keystroke("+", true, false, false, false), tr_q_layout)
                 .map(|hk| hk.to_string()),
-            Some("Ctrl+Shift+4".to_owned())
+            Ok("Ctrl+Shift+4".to_owned())
         );
         assert_eq!(
             Hotkey::from_keystroke_with(&keystroke("f9", false, false, false, false), us_layout)
                 .map(|hk| hk.to_string()),
-            Some("F9".to_owned())
+            Ok("F9".to_owned())
         );
         assert_eq!(
             Hotkey::from_keystroke_with(&keystroke("a", false, false, true, false), us_layout),
-            None
+            Err(Refusal::NeedsModifier)
         );
         assert_eq!(
             Hotkey::from_keystroke_with(&keystroke("escape", true, false, false, false), us_layout),
-            None
+            Err(Refusal::Unusable)
         );
         assert_eq!(
             Hotkey::from_keystroke_with(&keystroke("f4", false, true, false, false), us_layout),
-            None
+            Err(Refusal::Unusable)
+        );
+    }
+
+    #[test]
+    fn a_modifier_is_only_asked_for_if_it_would_help() {
+        let refusal = |key, ctrl, alt, shift| {
+            Hotkey::from_keystroke_with(&keystroke(key, ctrl, alt, shift, false), |_| None).err()
+        };
+        for shift in [false, true] {
+            for key in ["v", "5", "space", "home"] {
+                let missing = refusal(key, false, false, shift);
+                assert_eq!(missing, Some(Refusal::NeedsModifier), "{key}");
+                assert_eq!(refusal(key, true, false, shift), None, "{key}");
+            }
+            // No modifier makes a shortcut of these. The last one is a key
+            // that no name is stored for.
+            for key in ["enter", "tab", "backspace", "menu", "<"] {
+                for ctrl in [false, true] {
+                    let refused = refusal(key, ctrl, false, shift);
+                    assert_eq!(refused, Some(Refusal::Unusable), "{key}");
+                }
+            }
+        }
+        // These belong to Windows.
+        assert_eq!(refusal("f4", false, true, false), Some(Refusal::Unusable));
+        assert_eq!(
+            refusal("delete", true, true, false),
+            Some(Refusal::Unusable)
         );
     }
 

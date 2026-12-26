@@ -185,7 +185,7 @@ impl FlyoutView {
             shortcut_status,
             shortcut_editable: !self.no_activate,
             recording_shortcut: self.recording_shortcut,
-            shortcut_needs_modifier: self.shortcut_needs_modifier,
+            shortcut_refusal: self.shortcut_refusal,
             version: self.updates.read(cx).current().clone(),
             language: self.languages_trigger(cx),
             languages: self.languages_list(now, cx),

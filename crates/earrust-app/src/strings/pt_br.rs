@@ -40,6 +40,7 @@ pub static STRINGS: Strings = Strings {
     shortcut_recording: "Pressione…",
     shortcut_recording_hint: "Pressione teclas, Esc cancela",
     shortcut_needs_modifier: "Use Ctrl, Alt ou Win",
+    shortcut_unusable: "Essa tecla não pode ser usada",
     shortcut_unavailable: "Em uso por outro app",
     clear_shortcut: "Limpar atalho",
     sound_settings: "Configurações de som do Windows",

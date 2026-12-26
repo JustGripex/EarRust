@@ -38,7 +38,7 @@ use crate::components::{
     pill_text,
 };
 use crate::engine::{MeterBank, Mixer, Status, Target, Visualizer};
-use crate::hotkey::Hotkey;
+use crate::hotkey::{Hotkey, Refusal};
 use crate::motion::{self, Easing, Tween};
 use crate::preferences::{ActiveLanguage, Preferences, PreferencesHandle};
 use crate::strings::Strings;
@@ -108,7 +108,8 @@ pub struct FlyoutView {
     shortcut_focus: FocusHandle,
     no_activate: bool,
     recording_shortcut: bool,
-    shortcut_needs_modifier: bool,
+    /// What was wrong with the keys pressed last while recording.
+    shortcut_refusal: Option<Refusal>,
     update_focus: FocusHandle,
     settings_scroll: SettingsScroll,
     languages: Languages,
@@ -202,7 +203,7 @@ impl FlyoutView {
             shortcut_focus,
             no_activate,
             recording_shortcut: false,
-            shortcut_needs_modifier: false,
+            shortcut_refusal: None,
             update_focus: tab_stop(cx),
             settings_scroll: SettingsScroll::new(cx),
             languages: Languages::new(now, cx),
@@ -321,9 +322,9 @@ impl FlyoutView {
     }
 
     fn set_recording_shortcut(&mut self, recording: bool, cx: &mut Context<Self>) {
-        if self.recording_shortcut != recording || (recording && self.shortcut_needs_modifier) {
+        if self.recording_shortcut != recording || (recording && self.shortcut_refusal.is_some()) {
             self.recording_shortcut = recording;
-            self.shortcut_needs_modifier = false;
+            self.shortcut_refusal = None;
             cx.emit(FlyoutEvent::RecordingShortcut(recording));
             cx.notify();
         }
@@ -552,17 +553,16 @@ impl FlyoutView {
                 self.set_recording_shortcut(false, cx);
                 self.shortcut_focus.focus(window, cx);
             }
-            _ => {
-                if let Some(hotkey) = Hotkey::from_keystroke(keystroke) {
+            _ => match Hotkey::from_keystroke(keystroke) {
+                Ok(hotkey) => {
                     self.preferences.update(cx, |preferences, cx| {
                         preferences.set_shortcut(Some(hotkey), cx);
                     });
                     self.set_recording_shortcut(false, cx);
                     self.shortcut_focus.focus(window, cx);
-                } else {
-                    self.shortcut_needs_modifier = true;
                 }
-            }
+                Err(refusal) => self.shortcut_refusal = Some(refusal),
+            },
         }
         cx.notify();
     }

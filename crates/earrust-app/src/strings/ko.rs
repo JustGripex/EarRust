@@ -40,6 +40,7 @@ pub static STRINGS: Strings = Strings {
     shortcut_recording: "키 누르기…",
     shortcut_recording_hint: "키 입력, 취소는 Esc",
     shortcut_needs_modifier: "Ctrl, Alt 또는 Win 포함",
+    shortcut_unusable: "사용할 수 없는 키",
     shortcut_unavailable: "다른 앱에서 사용 중",
     clear_shortcut: "단축키 지우기",
     sound_settings: "Windows 소리 설정",

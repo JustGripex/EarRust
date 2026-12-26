@@ -40,6 +40,7 @@ pub static STRINGS: Strings = Strings {
     shortcut_recording: "请按键…",
     shortcut_recording_hint: "按下组合键，Esc 取消",
     shortcut_needs_modifier: "需包含 Ctrl、Alt 或 Win",
+    shortcut_unusable: "无法使用此按键",
     shortcut_unavailable: "已被其他应用占用",
     clear_shortcut: "清除快捷键",
     sound_settings: "Windows 声音设置",

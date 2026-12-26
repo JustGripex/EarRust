@@ -177,6 +177,7 @@ table! {
         pub shortcut_recording: &'static str,
         pub shortcut_recording_hint: &'static str,
         pub shortcut_needs_modifier: &'static str,
+        pub shortcut_unusable: &'static str,
         pub shortcut_unavailable: &'static str,
         pub clear_shortcut: &'static str,
         pub sound_settings: &'static str,

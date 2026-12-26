@@ -13,6 +13,7 @@ use super::{
     IconButton, OnClick, OptionTrigger, Switch, TextButton, Typography, UpdateCard, glyph, icon,
 };
 use crate::flyout::{Layout, SettingsRow};
+use crate::hotkey::Refusal;
 use crate::preferences::ActiveLanguage;
 use crate::settings::Settings;
 use crate::strings::Strings;
@@ -58,7 +59,7 @@ pub struct SettingsPage {
     pub shortcut_status: HotkeyStatus,
     pub shortcut_editable: bool,
     pub recording_shortcut: bool,
-    pub shortcut_needs_modifier: bool,
+    pub shortcut_refusal: Option<Refusal>,
     /// The version that runs.
     pub version: SharedString,
     pub language: OptionTrigger,
@@ -115,10 +116,12 @@ impl RenderOnce for SettingsPage {
             control,
             spoken: None,
         };
-        let shortcut_line = if self.recording_shortcut && self.shortcut_needs_modifier {
-            strings.shortcut_needs_modifier
-        } else if self.recording_shortcut {
-            strings.shortcut_recording_hint
+        let shortcut_line = if self.recording_shortcut {
+            match self.shortcut_refusal {
+                None => strings.shortcut_recording_hint,
+                Some(Refusal::NeedsModifier) => strings.shortcut_needs_modifier,
+                Some(Refusal::Unusable) => strings.shortcut_unusable,
+            }
         } else if self.settings.shortcut.is_some()
             && self.shortcut_status == HotkeyStatus::Unavailable
         {

@@ -40,6 +40,7 @@ pub static STRINGS: Strings = Strings {
     shortcut_recording: "Appuyez…",
     shortcut_recording_hint: "Touches ou Échap pour annuler",
     shortcut_needs_modifier: "Ajoutez Ctrl, Alt ou Win",
+    shortcut_unusable: "Touche non utilisable",
     shortcut_unavailable: "Utilisé par une autre app",
     clear_shortcut: "Effacer le raccourci",
     sound_settings: "Paramètres de son Windows",

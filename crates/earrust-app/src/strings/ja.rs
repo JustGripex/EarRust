@@ -40,6 +40,7 @@ pub static STRINGS: Strings = Strings {
     shortcut_recording: "キーを押す…",
     shortcut_recording_hint: "キーを入力、Escで中止",
     shortcut_needs_modifier: "Ctrl、Alt、Winを含める",
+    shortcut_unusable: "このキーは使用できません",
     shortcut_unavailable: "他のアプリで使用中",
     clear_shortcut: "ショートカットを解除",
     sound_settings: "Windows のサウンド設定",

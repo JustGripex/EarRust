@@ -40,6 +40,7 @@ pub static STRINGS: Strings = Strings {
     shortcut_recording: "Нажмите…",
     shortcut_recording_hint: "Нажмите клавиши, Esc — отмена",
     shortcut_needs_modifier: "Добавьте Ctrl, Alt или Win",
+    shortcut_unusable: "Эта клавиша не подходит",
     shortcut_unavailable: "Занято другим приложением",
     clear_shortcut: "Очистить сочетание",
     sound_settings: "Параметры звука Windows",

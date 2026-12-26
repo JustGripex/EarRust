@@ -40,6 +40,7 @@ pub static STRINGS: Strings = Strings {
     shortcut_recording: "Press keys…",
     shortcut_recording_hint: "Press keys, or Esc to cancel",
     shortcut_needs_modifier: "Add Ctrl, Alt, or Win",
+    shortcut_unusable: "That key cannot be used",
     shortcut_unavailable: "Used by another app",
     clear_shortcut: "Clear shortcut",
     sound_settings: "Windows sound settings",
