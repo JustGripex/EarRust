@@ -403,6 +403,18 @@ impl Hotkey {
         if key == Key::Function(12) && modifiers == Modifiers::default() {
             return Err(Refusal::Unusable);
         }
+        // AltGr is Ctrl and Alt for Windows, so the shortcut would take that
+        // character away from everybody who types. Shift belongs to it: the
+        // shortcut only answers to exactly its own modifiers, and AltGr types
+        // something else, or nothing, together with Shift. With Win it never
+        // types anything.
+        if modifiers.ctrl
+            && modifiers.alt
+            && !modifiers.win
+            && keyboard.types_with_alt_gr(key.vk(), modifiers.shift)
+        {
+            return Err(Refusal::Unusable);
+        }
         Self::new(modifiers, key).ok_or(Refusal::Unusable)
     }
 
@@ -521,6 +533,10 @@ mod tests {
 
         fn scan(&self, ch: char) -> Option<(u32, bool)> {
             self(ch)
+        }
+
+        fn types_with_alt_gr(&self, _: u32, _: bool) -> bool {
+            false
         }
 
         fn is_down(&self, _: u32) -> bool {
@@ -780,6 +796,10 @@ mod tests {
             })
         }
 
+        fn types_with_alt_gr(&self, _: u32, _: bool) -> bool {
+            false
+        }
+
         fn is_down(&self, _: u32) -> bool {
             false
         }
@@ -824,6 +844,15 @@ mod tests {
         (0x6f, '/'),
     ];
 
+    /// The keys of a Turkish Q keyboard that type something with AltGr, such
+    /// as `@`, `#`, `{` and `€`, by their names in the settings file.
+    const ALT_GR: &[&str] = &[
+        "0", "1", "2", "3", "4", "5", "7", "8", "9", "A", "E", "I", "Q", "S", "T", "`", "-", "[",
+        "]", ";", ",",
+    ];
+    /// Those that do with AltGr and Shift: `Æ` and `İ`.
+    const ALT_GR_SHIFT: &[&str] = &["A", "I"];
+
     /// A Turkish Q keyboard as Windows describes it.
     struct TurkishQ;
 
@@ -858,6 +887,11 @@ mod tests {
             }
         }
 
+        fn types_with_alt_gr(&self, vk: u32, shift: bool) -> bool {
+            let keys = if shift { ALT_GR_SHIFT } else { ALT_GR };
+            Key::from_vk(vk).is_some_and(|key| keys.contains(&key.to_string().as_str()))
+        }
+
         fn is_down(&self, _: u32) -> bool {
             false
         }
@@ -873,6 +907,10 @@ mod tests {
 
         fn scan(&self, ch: char) -> Option<(u32, bool)> {
             self.0.scan(ch)
+        }
+
+        fn types_with_alt_gr(&self, vk: u32, shift: bool) -> bool {
+            self.0.types_with_alt_gr(vk, shift)
         }
 
         fn is_down(&self, vk: u32) -> bool {
@@ -900,10 +938,11 @@ mod tests {
                 // Taken out of the modifiers if it is in the name.
                 let is_named = shift && shifted_name != name;
                 let name = if shift { shifted_name } else { name };
-                let pressed = keystroke(name, true, true, shift && !is_named, false);
+                // Without Alt, as AltGr types something with most of them.
+                let pressed = keystroke(name, true, false, shift && !is_named, false);
                 let modifiers = Modifiers {
                     ctrl: true,
-                    alt: true,
+                    alt: false,
                     shift,
                     win: false,
                 };
@@ -944,6 +983,43 @@ mod tests {
         let pressed = keystroke("v", true, false, false, false);
         let found = Hotkey::from_keystroke_on(&pressed, &Holding(keyboard, 0x65));
         assert_eq!(found, Ok(Hotkey::parse("Ctrl+V").expect("valid")));
+    }
+
+    fn check_alt_gr(keyboard: &impl Keyboard) {
+        let letters = (b'A'..=b'Z').map(Key::Letter);
+        let digits = (b'0'..=b'9').map(Key::Digit);
+        for key in letters.chain(digits).chain(Key::SYMBOLS) {
+            // Nothing on this keyboard types anything with that one.
+            let Some(name) = keyboard.character(key.vk()) else {
+                continue;
+            };
+            let keyboard = Holding(keyboard, key.vk());
+            let record = |alt, shift, win| {
+                let name = name.to_ascii_lowercase().to_string();
+                Hotkey::from_keystroke_on(&keystroke(&name, true, alt, shift, win), &keyboard)
+            };
+            for (shift, types) in [(false, ALT_GR), (true, ALT_GR_SHIFT)] {
+                let is_free = !types.contains(&key.to_string().as_str());
+                assert_eq!(
+                    record(true, shift, false).is_ok(),
+                    is_free,
+                    "{key}, {shift}"
+                );
+                // Neither of these is AltGr.
+                assert!(record(false, shift, false).is_ok(), "{key}, {shift}");
+                assert!(record(true, shift, true).is_ok(), "{key}, {shift}");
+            }
+        }
+        let pressed = |key| keystroke(key, true, true, false, false);
+        let recorded = |key| Hotkey::from_keystroke_on(&pressed(key), keyboard);
+        assert_eq!(recorded("q"), Err(Refusal::Unusable));
+        assert_eq!(
+            recorded("v").map(|it| it.to_string()),
+            Ok("Ctrl+Alt+V".to_owned())
+        );
+        for key in ["space", "home", "up", "f9"] {
+            assert!(recorded(key).is_ok(), "{key}");
+        }
     }
 
     fn check_turkish_labels(keyboard: &impl Keyboard) {
@@ -989,6 +1065,10 @@ mod tests {
                 None
             }
 
+            fn types_with_alt_gr(&self, _: u32, _: bool) -> bool {
+                false
+            }
+
             fn is_down(&self, _: u32) -> bool {
                 false
             }
@@ -1009,12 +1089,29 @@ mod tests {
     }
 
     #[test]
+    fn a_shortcut_does_not_take_a_character_away_from_typing() {
+        check_alt_gr(&TurkishQ);
+        // Somebody who writes one into the settings file gets it.
+        for shortcut in ["Ctrl+Alt+Q", "Ctrl+Alt+7", "Ctrl+Alt+Shift+A"] {
+            let parsed = Hotkey::parse(shortcut).map(|it| it.to_string());
+            assert_eq!(parsed.as_deref(), Some(shortcut));
+        }
+    }
+
+    #[test]
     #[ignore = "needs a Turkish Q keyboard among the input languages of Windows"]
     fn a_real_turkish_keyboard_is_like_the_one_in_these_tests() {
         let real = installed_turkish_q().expect("installed");
         for vk in 0..=255 {
-            if Key::from_vk(vk).is_some_and(|key| Key::SYMBOLS.contains(&key)) {
+            let Some(key) = Key::from_vk(vk) else {
+                continue;
+            };
+            if Key::SYMBOLS.contains(&key) {
                 assert_eq!(real.character(vk), TurkishQ.character(vk), "{vk:#x}");
+            }
+            for shift in [false, true] {
+                let types = real.types_with_alt_gr(vk, shift);
+                assert_eq!(types, TurkishQ.types_with_alt_gr(vk, shift), "{key}");
             }
         }
         for ch in ['é', '/', '+', 'i', 'İ'] {
@@ -1023,6 +1120,7 @@ mod tests {
         check_turkish_letters(&real);
         check_turkish_labels(&real);
         check_number_pad(&real);
+        check_alt_gr(&real);
     }
 
     #[test]

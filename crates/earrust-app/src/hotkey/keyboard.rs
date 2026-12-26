@@ -1,7 +1,8 @@
 //! What the keys of a keyboard type, which depends on its layout.
 
 use windows::Win32::UI::Input::KeyboardAndMouse::{
-    GetKeyState, GetKeyboardLayout, HKL, MAPVK_VK_TO_CHAR, MapVirtualKeyExW, VkKeyScanExW,
+    GetKeyState, GetKeyboardLayout, HKL, MAPVK_VK_TO_CHAR, MAPVK_VK_TO_VSC, MapVirtualKeyExW,
+    ToUnicodeEx, VK_CONTROL, VK_MENU, VK_SHIFT, VkKeyScanExW,
 };
 
 pub trait Keyboard {
@@ -12,6 +13,10 @@ pub trait Keyboard {
     /// The key that types a character, and whether it takes Shift. `None` if it
     /// takes more than that, such as AltGr.
     fn scan(&self, ch: char) -> Option<(u32, bool)>;
+
+    /// Whether a key types something while AltGr is held down, which for Windows
+    /// is Ctrl and Alt. An accent that waits for the next letter counts.
+    fn types_with_alt_gr(&self, vk: u32, shift: bool) -> bool;
 
     /// Whether a key is held down, as of the message that is being handled.
     fn is_down(&self, vk: u32) -> bool;
@@ -43,6 +48,30 @@ impl Keyboard for InstalledKeyboard {
             0 => Some((u32::from(packed), false)),
             1 => Some((u32::from(packed & 0xff), true)),
             _ => None,
+        }
+    }
+
+    fn types_with_alt_gr(&self, vk: u32, shift: bool) -> bool {
+        // Without this flag the question itself would count as typing and use
+        // up an accent that waits for the next letter.
+        const CHANGE_NOTHING: u32 = 0x4;
+        const DOWN: u8 = 0x80;
+        let mut state = [0; 256];
+        state[usize::from(VK_CONTROL.0)] = DOWN;
+        state[usize::from(VK_MENU.0)] = DOWN;
+        state[usize::from(VK_SHIFT.0)] = if shift { DOWN } else { 0 };
+        let mut typed = [0; 8];
+        let layout = Some(self.0);
+        let count = unsafe {
+            let scan_code = MapVirtualKeyExW(vk, MAPVK_VK_TO_VSC, layout);
+            ToUnicodeEx(vk, scan_code, &state, &mut typed, CHANGE_NOTHING, layout)
+        };
+        match count {
+            0 => false,
+            // An accent.
+            ..0 => true,
+            // Ctrl alone turns letters into control characters.
+            1.. => char::from_u32(typed[0].into()).is_none_or(|ch| !ch.is_control()),
         }
     }
 
