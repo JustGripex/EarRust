@@ -4,10 +4,10 @@ use std::fmt;
 
 use gpui::Keystroke;
 use windows::Win32::UI::Input::KeyboardAndMouse::{
-    HOT_KEY_MODIFIERS, MOD_ALT, MOD_CONTROL, MOD_NOREPEAT, MOD_SHIFT, MOD_WIN, VK_DELETE, VK_DOWN,
-    VK_END, VK_F1, VK_HOME, VK_INSERT, VK_LEFT, VK_NEXT, VK_OEM_1, VK_OEM_2, VK_OEM_3, VK_OEM_4,
-    VK_OEM_5, VK_OEM_6, VK_OEM_7, VK_OEM_COMMA, VK_OEM_MINUS, VK_OEM_PERIOD, VK_OEM_PLUS, VK_PRIOR,
-    VK_RIGHT, VK_SPACE, VK_UP,
+    HOT_KEY_MODIFIERS, MOD_ALT, MOD_CONTROL, MOD_NOREPEAT, MOD_SHIFT, MOD_WIN, VK_ABNT_C2,
+    VK_DELETE, VK_DIVIDE, VK_DOWN, VK_END, VK_F1, VK_HOME, VK_INSERT, VK_LEFT, VK_NEXT, VK_NUMPAD0,
+    VK_OEM_1, VK_OEM_2, VK_OEM_3, VK_OEM_4, VK_OEM_5, VK_OEM_6, VK_OEM_7, VK_OEM_COMMA,
+    VK_OEM_MINUS, VK_OEM_PERIOD, VK_OEM_PLUS, VK_PRIOR, VK_RIGHT, VK_SPACE, VK_UP,
 };
 
 mod keyboard;
@@ -225,6 +225,20 @@ impl Key {
         }
     }
 
+    /// Whether the key with this name in gpui is held down on the number pad.
+    /// The name does not tell: `5` and `/` are there and elsewhere, and for
+    /// Windows those are different keys. Without Num Lock the pad has the
+    /// arrows and their neighbors, which are the same ones as elsewhere.
+    fn is_on_number_pad(name: &str, keyboard: &impl Keyboard) -> bool {
+        // All in a row, except for the period of a Brazilian keyboard.
+        let mut keys = (VK_NUMPAD0.0..=VK_DIVIDE.0).chain([VK_ABNT_C2.0]);
+        keys.any(|vk| {
+            let vk = u32::from(vk);
+            // Somebody may be holding one of them next to the key that is meant.
+            keyboard.is_down(vk) && (keyboard.character(vk)).is_some_and(|ch| name.chars().eq([ch]))
+        })
+    }
+
     /// The key behind gpui's name for a keystroke, and whether the name already
     /// contains Shift: with it, gpui names what the two type together.
     fn from_gpui_name(name: &str, keyboard: &impl Keyboard) -> Option<(Self, bool)> {
@@ -367,6 +381,11 @@ impl Hotkey {
             keystroke.key.as_str(),
             "escape" | "tab" | "enter" | "backspace"
         ) {
+            return Err(Refusal::Unusable);
+        }
+        // A shortcut there would do nothing without Num Lock, and the settings
+        // file has no name for it.
+        if Key::is_on_number_pad(&keystroke.key, keyboard) {
             return Err(Refusal::Unusable);
         }
         let (key, implies_shift) =
@@ -723,11 +742,33 @@ mod tests {
         );
     }
 
+    /// The keys of the number pad of a Turkish keyboard and what they type.
+    const NUMBER_PAD: [(u32, char); 15] = [
+        (0x60, '0'),
+        (0x61, '1'),
+        (0x62, '2'),
+        (0x63, '3'),
+        (0x64, '4'),
+        (0x65, '5'),
+        (0x66, '6'),
+        (0x67, '7'),
+        (0x68, '8'),
+        (0x69, '9'),
+        (0x6a, '*'),
+        (0x6b, '+'),
+        (0x6d, '-'),
+        (0x6e, ','),
+        (0x6f, '/'),
+    ];
+
     /// A Turkish Q keyboard as Windows describes it.
     struct TurkishQ;
 
     impl Keyboard for TurkishQ {
         fn character(&self, vk: u32) -> Option<char> {
+            if let Some((_, ch)) = NUMBER_PAD.into_iter().find(|(pad, _)| *pad == vk) {
+                return Some(ch);
+            }
             match Key::from_vk(vk)? {
                 Key::Letter(ch) | Key::Digit(ch) => Some(ch.into()),
                 Key::Backtick => Some('"'),
@@ -748,6 +789,7 @@ mod tests {
             match ch {
                 'é' => Some((Key::Backtick.vk(), true)),
                 '/' => Some((Key::Digit(b'7').vk(), true)),
+                '+' => Some((Key::Digit(b'4').vk(), true)),
                 // For `i` and `İ` Windows names AltGr and the key of `ı`.
                 _ => None,
             }
@@ -759,7 +801,7 @@ mod tests {
     }
 
     /// Another keyboard while one of its keys is held down.
-    struct Holding<'a, K>(&'a K, Key);
+    struct Holding<'a, K>(&'a K, u32);
 
     impl<K: Keyboard> Keyboard for Holding<'_, K> {
         fn character(&self, vk: u32) -> Option<char> {
@@ -771,7 +813,7 @@ mod tests {
         }
 
         fn is_down(&self, vk: u32) -> bool {
-            vk == self.1.vk()
+            vk == self.1
         }
     }
 
@@ -790,7 +832,7 @@ mod tests {
 
     fn check_turkish_letters(keyboard: &impl Keyboard) {
         for (key, name, shifted_name) in TURKISH_LETTERS {
-            let keyboard = Holding(keyboard, key);
+            let keyboard = Holding(keyboard, key.vk());
             for shift in [false, true] {
                 // Taken out of the modifiers if it is in the name.
                 let is_named = shift && shifted_name != name;
@@ -809,6 +851,36 @@ mod tests {
                 );
             }
         }
+    }
+
+    fn check_number_pad(keyboard: &impl Keyboard) {
+        for (vk, ch) in NUMBER_PAD {
+            assert_eq!(keyboard.character(vk), Some(ch), "{vk:#x}");
+            for (ctrl, shift) in [(false, false), (true, false), (true, true)] {
+                let pressed = keystroke(&ch.to_string(), ctrl, false, shift, false);
+                assert_eq!(
+                    Hotkey::from_keystroke_on(&pressed, &Holding(keyboard, vk)),
+                    Err(Refusal::Unusable),
+                    "{ch}, Ctrl: {ctrl}, Shift: {shift}"
+                );
+            }
+        }
+        // The keys elsewhere with the same names.
+        for (key, name, expected) in [
+            (Key::Digit(b'5'), "5", "Ctrl+5"),
+            (Key::Digit(b'7'), "/", "Ctrl+Shift+7"),
+            (Key::Digit(b'4'), "+", "Ctrl+Shift+4"),
+            (Key::Minus, "-", "Ctrl+-"),
+            (Key::Comma, ",", "Ctrl+,"),
+        ] {
+            let pressed = keystroke(name, true, false, false, false);
+            let found = Hotkey::from_keystroke_on(&pressed, &Holding(keyboard, key.vk()));
+            assert_eq!(found, Ok(Hotkey::parse(expected).expect("valid")), "{name}");
+        }
+        // Resting a finger on the number pad does not matter.
+        let pressed = keystroke("v", true, false, false, false);
+        let found = Hotkey::from_keystroke_on(&pressed, &Holding(keyboard, 0x65));
+        assert_eq!(found, Ok(Hotkey::parse("Ctrl+V").expect("valid")));
     }
 
     fn check_turkish_labels(keyboard: &impl Keyboard) {
@@ -869,6 +941,11 @@ mod tests {
     }
 
     #[test]
+    fn a_key_of_the_number_pad_is_not_taken_for_another_one() {
+        check_number_pad(&TurkishQ);
+    }
+
+    #[test]
     #[ignore = "needs a Turkish Q keyboard among the input languages of Windows"]
     fn a_real_turkish_keyboard_is_like_the_one_in_these_tests() {
         let real = installed_turkish_q().expect("installed");
@@ -877,11 +954,12 @@ mod tests {
                 assert_eq!(real.character(vk), TurkishQ.character(vk), "{vk:#x}");
             }
         }
-        for ch in ['é', '/', 'i', 'İ'] {
+        for ch in ['é', '/', '+', 'i', 'İ'] {
             assert_eq!(real.scan(ch), TurkishQ.scan(ch), "{ch}");
         }
         check_turkish_letters(&real);
         check_turkish_labels(&real);
+        check_number_pad(&real);
     }
 
     #[test]
