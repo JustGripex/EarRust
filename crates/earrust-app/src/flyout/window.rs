@@ -578,8 +578,8 @@ async fn drive(
     let (theme, pinned, no_activate) = this.read_with(cx, |this, cx| {
         (*cx.global::<Theme>(), this.options.pinned, this.no_activate)
     })?;
-    if no_activate {
-        native.prepare_no_activate();
+    if no_activate && let Err(error) = native.prepare_no_activate() {
+        eprintln!("earrust: a click on the flyout may take the focus: {error}");
     }
     let focus = !pinned && !no_activate;
     native.apply_theme(&theme);
