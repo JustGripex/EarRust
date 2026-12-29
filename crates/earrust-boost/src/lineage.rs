@@ -28,6 +28,32 @@ pub(crate) fn own() -> Vec<u32> {
     ancestors(std::process::id(), &parents().unwrap_or_default(), created)
 }
 
+/// The running processes and which of them started which, as they were when
+/// the table was read.
+///
+/// A capture takes a process together with everything it started. Whoever
+/// names several processes to a booster needs this to find out whether one of
+/// them is already part of another, and would be played twice.
+pub struct ProcessTable {
+    /// Pairs of a process and its parent.
+    parents: Vec<(u32, u32)>,
+}
+
+impl ProcessTable {
+    /// Reads the table. It plays nothing and changes nothing.
+    pub fn read() -> crate::Result<Self> {
+        Ok(Self {
+            parents: parents()?,
+        })
+    }
+
+    /// `pid` and the running processes it descends from, the nearest first.
+    /// A process that is not in the table is alone in the answer.
+    pub fn ancestors(&self, pid: u32) -> Vec<u32> {
+        ancestors(pid, &self.parents, created)
+    }
+}
+
 /// Walks from `pid` up through `parents`, pairs of a process and its parent.
 ///
 /// Windows keeps the id of the parent in a process after the parent has
@@ -174,6 +200,8 @@ mod tests {
         assert!(created(own_pid).is_some());
 
         let line = own();
+        // What an owner reads is the same walk through the same table.
+        assert_eq!(ProcessTable::read().unwrap().ancestors(own_pid), line);
         assert_eq!(line[0], own_pid);
         assert!(!line.contains(&0));
         // The test was started by something that waits for it to end.
