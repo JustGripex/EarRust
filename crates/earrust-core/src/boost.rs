@@ -103,11 +103,16 @@ pub(crate) fn app_level(group: f32, above: Option<f32>) -> f32 {
     above.filter(|&level| level > 1.0).unwrap_or(group)
 }
 
-/// Whether the sound of a process can be captured at all. System sounds
-/// belong to no process, and a process whose capture has failed is not asked
-/// again as long as it is listed in `refused`.
+/// Whether a session belongs to a process, whose sound a capture can carry.
+/// System sounds belong to none.
+pub(crate) fn is_process(pid: u32, is_system_sounds: bool) -> bool {
+    pid != 0 && !is_system_sounds
+}
+
+/// Whether a process can be named to a booster. One whose capture has failed
+/// is not asked again as long as it is listed in `refused`.
 pub(crate) fn can_capture(pid: u32, is_system_sounds: bool, refused: &[u32]) -> bool {
-    pid != 0 && !is_system_sounds && !refused.contains(&pid)
+    is_process(pid, is_system_sounds) && !refused.contains(&pid)
 }
 
 /// Whether an app is played by the booster rather than by itself: only where
@@ -233,14 +238,73 @@ impl AppLevels {
     }
 }
 
-/// A process with a session on the device that could be captured.
+/// One process on one playback device, as far as it has a session there.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) struct Presence<'a> {
+    pub(crate) pid: u32,
+    /// The id of the device.
+    pub(crate) device: &'a str,
+    /// Whether one of its sessions there is playing.
+    pub(crate) active: bool,
+}
+
+/// Where the processes play.
+///
+/// A capture takes what a process plays on every device, not only on the one
+/// that is boosted. Captured there, a process that plays on the headphones
+/// would be heard from the boosted speakers as well. So a process is only
+/// captured on a device when all of its sound belongs there.
+#[derive(Debug, Default)]
+pub(crate) struct Whereabouts {
+    /// By process: the device it was last heard on.
+    last_active: HashMap<u32, String>,
+}
+
+impl Whereabouts {
+    /// Takes in where the processes are now. To be called with every change.
+    pub(crate) fn observe(&mut self, presence: &[Presence]) {
+        self.last_active.retain(|pid, _| presence.iter().any(|p| p.pid == *pid));
+        for here in presence.iter().filter(|p| p.active) {
+            // Playing on two devices at once says nothing about where it
+            // belongs.
+            if !presence.iter().any(|p| p.pid == here.pid && p.active && p.device != here.device) {
+                self.last_active.insert(here.pid, here.device.to_owned());
+            }
+        }
+    }
+
+    /// The processes that must not be captured on `device`, in ascending
+    /// order: those that play on another device right now, and those that
+    /// have a session on another device unless it was this one they were last
+    /// heard on. A session that an app left behind on the device it was moved
+    /// away from must not bring its sound back there.
+    pub(crate) fn elsewhere(&self, presence: &[Presence], device: &str) -> Vec<u32> {
+        let mut elsewhere: Vec<u32> = Vec::new();
+        for pid in presence.iter().map(|p| p.pid) {
+            let mut others = presence.iter().filter(|p| p.pid == pid && p.device != device);
+            let last_here = self.last_active.get(&pid).is_some_and(|last| last == device);
+            let blocked = others.clone().any(|p| p.active) || (others.next().is_some() && !last_here);
+            if blocked && !elsewhere.contains(&pid) {
+                elsewhere.push(pid);
+            }
+        }
+        elsewhere.sort_unstable();
+        elsewhere
+    }
+}
+
+/// A process that a capture on the device could carry.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(crate) struct Candidate {
     pub(crate) pid: u32,
     /// What [`gain`] gives for its app.
     pub(crate) gain: f32,
-    /// Whether its app is to be boosted, see [`is_boosted`].
+    /// Whether its app is to be boosted, see [`is_boosted`], and the process
+    /// can be named to a booster.
     pub(crate) wanted: bool,
+    /// Whether sound of it belongs to another device, see [`Whereabouts`]. It
+    /// is not captured then, and neither is a family that it is part of.
+    pub(crate) blocked: bool,
 }
 
 /// One source of a booster and the candidates whose sound it carries.
@@ -265,16 +329,24 @@ pub(crate) struct Planned {
 /// than it was asked to be. A candidate that is covered without being wanted
 /// has to be silenced like the others, or it would be heard twice.
 ///
+/// A family with a member that is blocked is not named at all: the capture
+/// would bring sound to this device that belongs to another.
+///
 /// `lineage` returns a process and its ancestors, the nearest first, as
 /// [`ProcessTable::ancestors`](earrust_boost::ProcessTable::ancestors) does.
 pub(crate) fn plan(candidates: &[Candidate], lineage: impl Fn(u32) -> Vec<u32>) -> Vec<Planned> {
-    let wanted = |pid: u32| candidates.iter().any(|c| c.pid == pid && c.wanted);
+    let wanted = |pid: u32| candidates.iter().any(|c| c.pid == pid && c.wanted && !c.blocked);
     let mut planned: Vec<Planned> = Vec::new();
+    let mut tainted: Vec<u32> = Vec::new();
     for candidate in candidates {
         let line = lineage(candidate.pid);
         // The line may not know the process itself, which is then its own top.
-        let top = line.iter().rev().copied().find(|&pid| wanted(pid)).or(candidate.wanted.then_some(candidate.pid));
+        let own = wanted(candidate.pid).then_some(candidate.pid);
+        let top = line.iter().rev().copied().find(|&pid| wanted(pid)).or(own);
         let Some(top) = top else { continue };
+        if candidate.blocked {
+            tainted.push(top);
+        }
         match planned.iter_mut().find(|source| source.pid == top) {
             Some(source) => {
                 source.gain = source.gain.max(candidate.gain);
@@ -283,6 +355,7 @@ pub(crate) fn plan(candidates: &[Candidate], lineage: impl Fn(u32) -> Vec<u32>) 
             None => planned.push(Planned { pid: top, gain: candidate.gain, covers: vec![candidate.pid] }),
         }
     }
+    planned.retain(|source| !tainted.contains(&source.pid));
     planned
 }
 
@@ -296,7 +369,7 @@ pub(crate) fn plan(candidates: &[Candidate], lineage: impl Fn(u32) -> Vec<u32>) 
 #[derive(Debug, Default)]
 pub(crate) struct Sources {
     /// The candidates the plan was made for, without their gains and sorted.
-    grouped: Vec<(u32, bool)>,
+    grouped: Vec<(u32, bool, bool)>,
     planned: Vec<Planned>,
     started: Vec<Started>,
     tickets: u64,
@@ -336,6 +409,11 @@ impl Sources {
 
     pub(crate) fn planned(&self) -> &[Planned] {
         &self.planned
+    }
+
+    /// Whether a source is planned that carries the sound of `pid`.
+    pub(crate) fn covers(&self, pid: u32) -> bool {
+        self.planned.iter().any(|source| source.covers.contains(&pid))
     }
 
     /// The booster reports that the capture of `pid` plays. Returns the ticket
@@ -380,8 +458,8 @@ impl Sources {
     }
 }
 
-fn footprint(candidates: &[Candidate]) -> Vec<(u32, bool)> {
-    let mut footprint: Vec<_> = candidates.iter().map(|c| (c.pid, c.wanted)).collect();
+fn footprint(candidates: &[Candidate]) -> Vec<(u32, bool, bool)> {
+    let mut footprint: Vec<_> = candidates.iter().map(|c| (c.pid, c.wanted, c.blocked)).collect();
     footprint.sort_unstable();
     footprint
 }
@@ -492,6 +570,8 @@ mod tests {
 
     #[test]
     fn system_sounds_and_refused_processes_cannot_be_captured() {
+        assert!(is_process(7, false));
+        assert!(!is_process(0, false) && !is_process(0, true) && !is_process(7, true));
         assert!(can_capture(7, false, &[]));
         assert!(can_capture(7, false, &[8, 9]));
         assert!(!can_capture(7, false, &[8, 7]));
@@ -658,11 +738,16 @@ mod tests {
     }
 
     fn wanted(pid: u32, gain: f32) -> Candidate {
-        Candidate { pid, gain, wanted: true }
+        Candidate { pid, gain, wanted: true, blocked: false }
     }
 
     fn bystander(pid: u32, gain: f32) -> Candidate {
-        Candidate { pid, gain, wanted: false }
+        Candidate { pid, gain, wanted: false, blocked: false }
+    }
+
+    /// A process with sound that belongs to another device.
+    fn blocked(pid: u32) -> Candidate {
+        Candidate { pid, gain: 1.0, wanted: false, blocked: true }
     }
 
     /// A lineage from pairs of a process and its parent.
@@ -738,6 +823,29 @@ mod tests {
         let parents = [(20, 10), (30, 20), (40, 10)];
         let planned = plan(&[wanted(20, 1.5), wanted(30, 2.0), wanted(40, 1.2)], family(&parents));
         assert_eq!(planned, [source(20, 2.0, &[20, 30]), source(40, 1.2, &[40])]);
+    }
+
+    #[test]
+    fn a_family_with_sound_for_another_device_is_not_named() {
+        // The launcher (10) is boosted here, but the game it started (20)
+        // plays on the headphones: a capture of 10 would bring it over.
+        let parents = [(20, 10), (30, 10), (40, 1)];
+        let candidates = [wanted(10, 1.5), blocked(20), bystander(30, 0.5), wanted(40, 1.2)];
+        assert_eq!(plan(&candidates, family(&parents)), [source(40, 1.2, &[40])]);
+        // Whichever of them comes first.
+        let candidates = [blocked(20), wanted(40, 1.2), wanted(10, 1.5)];
+        assert_eq!(plan(&candidates, family(&parents)), [source(40, 1.2, &[40])]);
+    }
+
+    #[test]
+    fn a_blocked_process_is_not_named_but_what_it_started_can_be() {
+        let parents = [(20, 10)];
+        // Marked as wanted by mistake: blocked counts.
+        let confused = Candidate { wanted: true, ..blocked(10) };
+        assert_eq!(plan(&[confused], family(&parents)), []);
+        // The game is not carried by a capture of the launcher that is not
+        // made, and its own capture does not reach up to the launcher.
+        assert_eq!(plan(&[blocked(10), wanted(20, 1.5)], family(&parents)), [source(20, 1.5, &[20])]);
     }
 
     #[test]
@@ -861,6 +969,76 @@ mod tests {
         assert!(sources.needs_lineage(&[wanted(10, 1.5)]));
         assert!(sources.needs_lineage(&[wanted(10, 1.5), wanted(20, 1.5)]));
         assert!(sources.needs_lineage(&[wanted(10, 1.5), bystander(20, 0.5), bystander(30, 0.5)]));
+        assert!(sources.needs_lineage(&[wanted(10, 1.5), blocked(20)]), "it plays elsewhere now");
+    }
+
+    #[test]
+    fn a_source_covers_its_family_as_soon_as_it_is_planned() {
+        let sources = sources(&[wanted(10, 1.5), bystander(20, 0.6), bystander(30, 0.6)], &[(20, 10)]);
+        assert!(sources.covers(10) && sources.covers(20), "before anything has started");
+        assert!(!sources.covers(30) && !sources.covers(99));
+    }
+
+    fn at<'a>(pid: u32, device: &'a str, active: bool) -> Presence<'a> {
+        Presence { pid, device, active }
+    }
+
+    #[test]
+    fn a_process_on_one_device_can_be_captured_there() {
+        let mut whereabouts = Whereabouts::default();
+        let presence = [at(10, "speakers", false), at(20, "speakers", true), at(30, "headphones", true)];
+        whereabouts.observe(&presence);
+        assert_eq!(whereabouts.elsewhere(&presence, "speakers"), [30]);
+        assert_eq!(whereabouts.elsewhere(&presence, "headphones"), [10, 20]);
+        assert_eq!(whereabouts.elsewhere(&[], "speakers"), []);
+    }
+
+    #[test]
+    fn a_process_that_plays_on_another_device_is_not_captured() {
+        let mut whereabouts = Whereabouts::default();
+        // Moved to the headphones; the session on the speakers stayed behind.
+        let presence = [at(10, "speakers", false), at(10, "headphones", true)];
+        whereabouts.observe(&presence);
+        assert_eq!(whereabouts.elsewhere(&presence, "speakers"), [10]);
+        assert_eq!(whereabouts.elsewhere(&presence, "headphones"), []);
+
+        // It pauses. Captured on the speakers now, its next sound would come
+        // from them before anybody could know better.
+        let paused = [at(10, "speakers", false), at(10, "headphones", false)];
+        whereabouts.observe(&paused);
+        assert_eq!(whereabouts.elsewhere(&paused, "speakers"), [10]);
+        assert_eq!(whereabouts.elsewhere(&paused, "headphones"), []);
+    }
+
+    #[test]
+    fn a_process_on_two_devices_is_captured_on_neither_while_both_play() {
+        let mut whereabouts = Whereabouts::default();
+        let both = [at(10, "speakers", true), at(10, "headphones", true), at(10, "headphones", false)];
+        whereabouts.observe(&both);
+        assert_eq!(whereabouts.elsewhere(&both, "speakers"), [10]);
+        assert_eq!(whereabouts.elsewhere(&both, "headphones"), [10]);
+
+        // Nobody knows where it belongs before it plays on one of them alone.
+        let neither = [at(10, "speakers", false), at(10, "headphones", false)];
+        whereabouts.observe(&neither);
+        assert_eq!(whereabouts.elsewhere(&neither, "speakers"), [10]);
+        assert_eq!(whereabouts.elsewhere(&neither, "headphones"), [10]);
+
+        let one = [at(10, "speakers", true), at(10, "headphones", false)];
+        whereabouts.observe(&one);
+        assert_eq!(whereabouts.elsewhere(&one, "speakers"), []);
+        assert_eq!(whereabouts.elsewhere(&one, "headphones"), [10]);
+    }
+
+    #[test]
+    fn a_process_that_left_is_forgotten() {
+        let mut whereabouts = Whereabouts::default();
+        whereabouts.observe(&[at(10, "speakers", true)]);
+        whereabouts.observe(&[]);
+        // The id went to another program, which has not played anywhere yet.
+        let reused = [at(10, "speakers", false), at(10, "headphones", false)];
+        whereabouts.observe(&reused);
+        assert_eq!(whereabouts.elsewhere(&reused, "speakers"), [10]);
     }
 
     #[test]
