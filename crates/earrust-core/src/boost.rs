@@ -3,7 +3,7 @@
 //! Windows knows no level above 1.0. What lies above is played by a
 //! [`Booster`](earrust_boost::Booster): it captures an app, amplifies the copy
 //! and plays it, while the engine turns the app's own sessions down to a level
-//! nobody hears, the [`MARKER`]. This module decides who is played that way,
+//! nobody hears, a [`marker`]. This module decides who is played that way,
 //! how loud, and what a level that Windows reports means. The engine only
 //! carries it out.
 
@@ -13,20 +13,56 @@ use earrust_boost::MAX_GAIN;
 
 use crate::volume::MAX_BOOST;
 
-/// The level of a session while a booster plays its app, about -120 dB.
+/// The lowest level of a session while a booster plays its app, about
+/// -120 dB.
 ///
 /// Neither zero nor mute, on purpose: Windows remembers the level of an app
-/// beyond the life of its session and of this program. This one can be told
+/// beyond the life of its session and of this program. A marker can be told
 /// from every level a person chose, so an engine that finds it later knows
 /// that it has to be put right.
-pub(crate) const MARKER: f32 = 1.0e-6;
+const MARKER: f32 = 1.0e-6;
 
-/// Above zero and below this a level is read as the marker, which need not
+/// How far above [`MARKER`] the marker of a session at full level lies.
+const MARKER_SPAN: f32 = 8.0e-6;
+
+/// Above zero and below this a level is read as a marker, which need not
 /// come back from Windows bit for bit.
 const MARKER_LIMIT: f32 = 1.0e-5;
 
+// Every marker is one, with room for what Windows may be off.
+const _: () = assert!(MARKER + MARKER_SPAN < MARKER_LIMIT);
+
 pub(crate) fn is_marker(volume: f32) -> bool {
     volume > 0.0 && volume < MARKER_LIMIT
+}
+
+/// The level that silences a session whose level for the user is `level`: at
+/// most about -100 dB, which nobody hears.
+///
+/// It carries the level it stands in for. This program may be killed while
+/// it boosts, and then all that is left of the level of an app is what
+/// Windows remembers of it, which is the marker. The engine that finds it
+/// reads the level out of it, see [`carried_level`], and does not have to
+/// guess one that may be far louder than what was set.
+///
+/// A level above 1.0 is carried as 1.0: after a crash no app is louder than
+/// Windows allows.
+pub(crate) fn marker(level: f32) -> f32 {
+    // A level that is none is carried as silence, the one that is never too
+    // loud.
+    let level = if level.is_finite() { level.clamp(0.0, 1.0) } else { 0.0 };
+    MARKER + level * MARKER_SPAN
+}
+
+/// The level that a marker carries, see [`marker`], in whole hundredths, so
+/// that what the arithmetic is off by does not show as 9.99 %.
+///
+/// Whether Windows hands a marker back as it was written has not been seen.
+/// So this takes whatever comes: it gives a level from 0.0 to 1.0 for every
+/// number, and silence for what is none.
+pub(crate) fn carried_level(marker: f32) -> f32 {
+    let level = (marker - MARKER) / MARKER_SPAN;
+    if level.is_finite() { (level.clamp(0.0, 1.0) * 100.0).round() / 100.0 } else { 0.0 }
 }
 
 /// The level as it is written to a session that is not silenced. One that
@@ -132,12 +168,13 @@ pub(crate) fn gain(level: f32, factor: f32, muted: bool) -> f32 {
     if muted { 0.0 } else { (level * factor).clamp(0.0, MAX_GAIN) }
 }
 
-/// The level for a session that was found at the marker without a booster
-/// playing it: that of its app as far as the app is known, and else full
-/// level, which is what Windows gives an app it has never seen. Never one
-/// that would be found as a marker again.
-pub(crate) fn repair_level(known: Option<f32>) -> f32 {
-    known.filter(|level| level.is_finite()).map_or(1.0, |level| written(level.clamp(0.0, 1.0)))
+/// The level for a session that was found at `marker` without a booster
+/// playing it: the one that is remembered for its app, as far as there is
+/// one, and else the one that the marker carries. Never above 1.0, and never
+/// one that would be found as a marker again.
+pub(crate) fn repair_level(known: Option<f32>, marker: f32) -> f32 {
+    let level = known.filter(|level| level.is_finite()).unwrap_or_else(|| carried_level(marker));
+    written(level.clamp(0.0, 1.0))
 }
 
 /// What the level means that Windows reports for a session.
@@ -157,7 +194,10 @@ pub(crate) enum ReadBack {
 /// is: whether Windows holds the marker for it as far as we know.
 pub(crate) fn read_back(reported: f32, marked: bool, logical: f32, owns_markers: bool) -> ReadBack {
     if owns_markers && is_marker(reported) {
-        // A marker says nothing about the level: it must never become one.
+        // Whatever level it carries, a marker is never taken for the level
+        // itself. Which marker it is does not count either: we write a new
+        // one whenever the level of a silenced session changes, and that is
+        // no change from outside.
         return if marked { ReadBack::Known } else { ReadBack::StrayMarker };
     }
     if marked || (reported != logical && reported != written(logical)) {
@@ -219,8 +259,8 @@ impl AppLevels {
     }
 
     /// No level is above 1.0 any more. An app that waits with such a level
-    /// comes back at 1.0, which is also what a marker without an entry is
-    /// repaired to. Returns whether there was such a level.
+    /// comes back at 1.0, which is also the most that a marker without an
+    /// entry is repaired to. Returns whether there was such a level.
     pub(crate) fn end_boost(&mut self) -> bool {
         let before = self.0.len();
         self.0.retain(|_, level| *level <= 1.0);
@@ -536,9 +576,9 @@ mod tests {
 
     #[test]
     fn the_marker_is_told_from_every_level_somebody_can_choose() {
-        assert!(is_marker(MARKER));
+        assert!(is_marker(MARKER) && is_marker(MARKER + MARKER_SPAN));
         // Windows may hand it back a little off.
-        assert!(is_marker(MARKER * 0.5) && is_marker(MARKER * 5.0));
+        assert!(is_marker(MARKER * 0.5) && is_marker(MARKER * 5.0) && is_marker((MARKER + MARKER_SPAN) * 1.1));
         // The smallest step of a mixer is a hundredth; silence is silence.
         for chosen in [0.0, 0.01, 0.005, 0.5, 1.0, MARKER_LIMIT] {
             assert!(!is_marker(chosen), "{chosen}");
@@ -546,8 +586,54 @@ mod tests {
         for nonsense in [-MARKER, f32::NAN, f32::INFINITY, f32::NEG_INFINITY] {
             assert!(!is_marker(nonsense), "{nonsense}");
         }
-        // Nobody hears it: 120 dB below full level.
-        assert!((20.0 * MARKER.log10() + 120.0).abs() < 0.01);
+        // Nobody hears it: 120 dB below full level, and 100 dB at the most.
+        assert!((20.0 * marker(0.0).log10() + 120.0).abs() < 0.01);
+        assert!(20.0 * marker(1.0).log10() < -100.0);
+    }
+
+    #[test]
+    fn a_marker_carries_the_level_it_stands_in_for() {
+        for percent in 0..=100 {
+            let level = percent as f32 / 100.0;
+            let marker = marker(level);
+            assert!(is_marker(marker), "{percent}");
+            assert!((MARKER..=MARKER + MARKER_SPAN).contains(&marker), "{percent}");
+            assert_eq!(carried_level(marker), level, "{percent}");
+            // Also when Windows hands it back a little off.
+            assert_eq!(carried_level(marker * 1.000_01), level, "{percent}");
+            assert_eq!(carried_level(marker * 0.999_99), level, "{percent}");
+        }
+        // A level between two steps comes back as the nearer one.
+        assert_eq!(carried_level(marker(0.333)), 0.33);
+        assert_eq!(carried_level(marker(0.0999)), 0.1);
+    }
+
+    #[test]
+    fn a_marker_carries_no_level_above_full() {
+        // The part above full level is the booster's. After a crash there
+        // is no booster.
+        assert_eq!(marker(1.5), marker(1.0));
+        assert_eq!(marker(f32::INFINITY), marker(0.0));
+        assert_eq!(marker(-0.3), marker(0.0));
+        assert_eq!(marker(f32::NAN), marker(0.0));
+        assert_eq!(carried_level(marker(2.0)), 1.0);
+    }
+
+    #[test]
+    fn whatever_is_read_as_a_marker_carries_a_level_that_can_be_set() {
+        // From nothing to far beyond every marker, and what is no number.
+        let steps = (0..=4000).map(|step| step as f32 * 5.0e-9);
+        let odd = [-1.0, -MARKER, 0.5, 1.0, 7.0, f32::MAX, f32::MIN, f32::MIN_POSITIVE, f32::EPSILON];
+        let none = [f32::NAN, f32::INFINITY, f32::NEG_INFINITY];
+        for read in steps.chain(odd).chain(none) {
+            let level = carried_level(read);
+            assert!((0.0..=1.0).contains(&level), "{read}: {level}");
+            assert_eq!(level, (level * 100.0).round() / 100.0, "{read}: whole hundredths");
+        }
+        // Below every marker is silence, above every marker full level.
+        assert_eq!(carried_level(MARKER * 0.5), 0.0);
+        assert_eq!(carried_level(MARKER_LIMIT), 1.0);
+        assert_eq!(carried_level(f32::NAN), 0.0);
     }
 
     #[test]
@@ -676,15 +762,35 @@ mod tests {
 
     #[test]
     fn a_stray_marker_is_repaired_to_the_level_of_its_app() {
-        assert_eq!(repair_level(Some(0.4)), 0.4);
-        assert_eq!(repair_level(Some(0.0)), 0.0);
+        // What is remembered for the app counts before what the marker says.
+        assert_eq!(repair_level(Some(0.4), marker(0.9)), 0.4);
+        assert_eq!(repair_level(Some(0.0), marker(0.9)), 0.0);
         // The part above full level is the booster's, not the session's.
-        assert_eq!(repair_level(Some(1.6)), 1.0);
-        // An app nobody remembers, after a crash.
-        assert_eq!(repair_level(None), 1.0);
-        assert_eq!(repair_level(Some(f32::NAN)), 1.0);
+        assert_eq!(repair_level(Some(1.6), marker(0.9)), 1.0);
         // An app that was turned down to next to nothing stays silent.
-        assert_eq!(repair_level(Some(4.0e-6)), 0.0);
+        assert_eq!(repair_level(Some(4.0e-6), marker(0.9)), 0.0);
+    }
+
+    #[test]
+    fn a_stray_marker_nobody_remembers_is_repaired_to_the_level_it_carries() {
+        // The device at 150 % and a chat app at 10 %, so that the app was
+        // captured and its session silenced. EarRust was killed. The next
+        // one finds the marker and knows nothing of the app.
+        let left_behind = marker(0.1);
+        assert_eq!(repair_level(None, left_behind), 0.1, "not at full level");
+        assert_eq!(repair_level(Some(f32::NAN), left_behind), 0.1);
+        for percent in 0..=100 {
+            let level = percent as f32 / 100.0;
+            assert_eq!(repair_level(None, marker(level)), level, "{percent}");
+        }
+        // An app that was above full level comes back at full level.
+        assert_eq!(repair_level(None, marker(1.5)), 1.0);
+        // And whatever Windows made of the marker, never above it, and never
+        // at a level that would be found as a marker again.
+        for read in [f32::MIN_POSITIVE, MARKER * 0.5, 9.99e-6, MARKER_LIMIT, 1.0, 7.0, f32::NAN, f32::INFINITY] {
+            let level = repair_level(None, read);
+            assert!((0.0..=1.0).contains(&level) && !is_marker(level), "{read}: {level}");
+        }
     }
 
     #[test]
@@ -695,6 +801,19 @@ mod tests {
         // Otherwise it was left behind and is put right.
         assert_eq!(read_back(MARKER, false, 0.7, true), ReadBack::StrayMarker);
         assert_eq!(read_back(MARKER, false, 0.0, true), ReadBack::StrayMarker);
+    }
+
+    #[test]
+    fn a_marker_is_ours_whatever_level_it_carries() {
+        for percent in 0..=100 {
+            let marker = marker(percent as f32 / 100.0);
+            // The level of a silenced session was set to 70 % a moment ago,
+            // and the marker for it is written or still on its way.
+            assert_eq!(read_back(marker, true, 0.7, true), ReadBack::Known, "{percent}");
+            assert_eq!(read_back(marker, false, 0.7, true), ReadBack::StrayMarker, "{percent}");
+        }
+        // Somebody else gave the session a level again.
+        assert_eq!(read_back(0.1, true, 0.1, true), ReadBack::Taken(0.1));
     }
 
     #[test]
@@ -749,7 +868,7 @@ mod tests {
         levels.park("quiet", 0.4);
         assert_eq!(levels.get("quiet"), Some(0.4));
         assert_eq!(levels.above("quiet"), None, "it is not boosted by itself");
-        assert_eq!(repair_level(levels.get("quiet")), 0.4);
+        assert_eq!(repair_level(levels.get("quiet"), marker(0.2)), 0.4);
         // Its session is back and holds the level from here on.
         levels.unpark("quiet");
         assert_eq!(levels.get("quiet"), None);
@@ -761,7 +880,7 @@ mod tests {
         levels.choose("loud", Some(1.5));
         // Its last session ends, silenced or not, and a new one comes.
         levels.park("loud", 1.5);
-        assert_eq!(repair_level(levels.get("loud")), 1.0);
+        assert_eq!(repair_level(levels.get("loud"), marker(1.0)), 1.0);
         levels.unpark("loud");
         assert_eq!(levels.above("loud"), Some(1.5));
     }
@@ -776,8 +895,9 @@ mod tests {
         levels.park("gone at full", 1.0);
         assert!(levels.end_boost());
         assert_eq!(levels.get("loud"), None);
-        // Repaired to full level without an entry, which is where it belongs.
-        assert_eq!(repair_level(levels.get("gone and loud")), 1.0);
+        // Repaired to full level without an entry, which is where it belongs:
+        // its marker carries no more than that.
+        assert_eq!(repair_level(levels.get("gone and loud"), marker(2.0)), 1.0);
         assert_eq!(levels.get("gone and quiet"), Some(0.4));
         assert_eq!(levels.get("gone at full"), Some(1.0));
         assert!(!levels.end_boost(), "nothing more to end");

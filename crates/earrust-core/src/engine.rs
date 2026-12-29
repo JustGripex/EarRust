@@ -29,7 +29,7 @@ use windows::Win32::System::Com::{CLSCTX_ALL, CoCreateInstance, STGM_READ};
 use windows::core::{AgileReference, GUID, HSTRING, Interface};
 
 use crate::app_info::{choose_display_name, process_image_path, resolve_indirect_string};
-use crate::boost::{self, AppLevels, Candidate, MARKER, Mode, Presence, ReadBack, Sources, Whereabouts};
+use crate::boost::{self, AppLevels, Candidate, Mode, Presence, ReadBack, Sources, Whereabouts};
 use crate::com::{ComGuard, take_pwstr};
 use crate::error::{Error, Result};
 use crate::model::{AppInfo, AppPeak, AudioEvent, DeviceInfo, DevicePeak, Flow, FormFactor, SessionState, Snapshot};
@@ -931,7 +931,7 @@ impl Device {
         if listed {
             if self.owns_markers() {
                 if session.is_stray() {
-                    session.repair(boost::repair_level(self.known_level(&session.key)));
+                    session.repair(self.boost.levels.get(&session.key));
                 }
                 self.boost.levels.unpark(&session.key);
             }
@@ -977,16 +977,6 @@ impl Device {
     fn app_level(&self, key: &str) -> f32 {
         let levels = self.sessions.iter().filter(|s| s.key == key).map(|s| s.level.volume());
         boost::app_level(levels.fold(0.0, f32::max), self.boost.levels.above(key))
-    }
-
-    /// What is known of the level of an app whose session was found at the
-    /// marker: what is kept for it, or what its other sessions hold.
-    fn known_level(&self, key: &str) -> Option<f32> {
-        self.boost.levels.get(key).or_else(|| {
-            // Sessions that wait for the same repair know nothing either.
-            let known = self.sessions.iter().filter(|s| s.key == key && !s.is_stray());
-            known.map(|s| s.level.volume()).reduce(f32::max)
-        })
     }
 
     /// Whether a booster can be asked for the process of a session.
@@ -1069,8 +1059,8 @@ impl Device {
                 // what it sent about that may still be on its way to us.
                 changed |= self.sessions[index].refresh_levels(false).is_ok_and(|read| read.changed);
                 if self.sessions[index].is_stray() {
-                    let level = boost::repair_level(self.known_level(&self.sessions[index].key));
-                    self.sessions[index].repair(level);
+                    let known = self.boost.levels.get(&self.sessions[index].key);
+                    self.sessions[index].repair(known);
                     changed = true;
                 }
             }
@@ -1153,8 +1143,9 @@ impl Device {
         Ok(())
     }
 
-    /// Sets every session to what it has to hold: the marker while a source
-    /// that can be heard covers its process, and its own level otherwise.
+    /// Sets every session to what it has to hold: the marker for its level
+    /// while a source that can be heard covers its process, and its own level
+    /// otherwise.
     ///
     /// No session is silenced anywhere else, so none is for a capture that
     /// has not started. The booster is told first: what it stops playing is
@@ -1163,10 +1154,15 @@ impl Device {
         let Self { sessions, boost, .. } = self;
         for session in sessions {
             let silenced = boost.sources.silences(session.pid);
-            if silenced == session.marked {
+            let level = session.level.volume();
+            // A silenced session whose level was set meanwhile needs another
+            // marker: the one that Windows holds has to say the level that
+            // the session gets back, also if nobody is left to give it back.
+            let settled = if silenced { session.carries == Some(level) } else { !session.marked };
+            if settled {
                 continue;
             }
-            let volume = if silenced { MARKER } else { boost::written(session.level.volume()) };
+            let volume = if silenced { boost::marker(level) } else { boost::written(level) };
             // SAFETY: a call on a COM object that is alive and belongs to this
             // thread; the GUID is only read during it.
             let set = unsafe { session.simple.SetMasterVolume(volume, boost.context.guid()) };
@@ -1174,6 +1170,7 @@ impl Device {
             // with the next change.
             if set.is_ok() {
                 session.marked = silenced;
+                session.carries = silenced.then_some(level);
             }
         }
     }
@@ -1311,7 +1308,7 @@ impl Device {
         let scaled = move_group(&levels, target).ok_or_else(invalid_volume)?;
         let results = sessions.iter_mut().zip(scaled).map(|(session, level)| {
             // A silenced session only takes note of its level: Windows keeps
-            // the marker for it.
+            // a marker for it, which `silence` writes anew for this level.
             if !session.marked {
                 unsafe { session.simple.SetMasterVolume(boost::written(level.volume()), context.guid())? };
             }
@@ -1426,9 +1423,12 @@ struct Session {
     /// The level the session has for the user. It is also what Windows holds,
     /// except while the session is `marked`.
     level: SessionLevel,
-    /// Whether Windows holds the marker instead, see [`boost::MARKER`]:
+    /// Whether Windows holds a marker instead, see [`boost::marker`]:
     /// because a booster plays the app, or because it was found like that.
     marked: bool,
+    /// The level that the marker carries which we wrote for this session.
+    /// `None` while it is not marked, and for a marker that was found.
+    carries: Option<f32>,
     muted: bool,
     state: SessionState,
     control: IAudioSessionControl,
@@ -1477,6 +1477,7 @@ impl Session {
                 exe_path,
                 level: SessionLevel::default(),
                 marked: false,
+                carries: None,
                 muted: false,
                 state: SessionState::Inactive,
                 control,
@@ -1513,9 +1514,9 @@ impl Session {
             ReadBack::Known => {}
             // The level stays what it is for the user. The device gives it
             // back to the session, or silences the session on purpose.
-            ReadBack::StrayMarker => self.marked = true,
+            ReadBack::StrayMarker => (self.marked, self.carries) = (true, None),
             ReadBack::Taken(volume) => {
-                self.marked = false;
+                (self.marked, self.carries) = (false, None);
                 self.level.observe(volume);
             }
         }
@@ -1530,10 +1531,14 @@ impl Session {
         !self.marked && boost::is_marker(self.level.volume())
     }
 
-    /// Gives a stray session the level it has for the user from now on.
-    /// Windows still holds the marker, until [`Device::silence`] has run.
-    fn repair(&mut self, level: f32) {
-        self.marked = true;
+    /// Gives a stray session the level it has for the user from now on: the
+    /// one that is `known` for its app, or else the one that the marker
+    /// carries, see [`boost::repair_level`]. Windows still holds the marker,
+    /// until [`Device::silence`] has run.
+    fn repair(&mut self, known: Option<f32>) {
+        // A stray session has the marker for its level, as it was read.
+        let level = boost::repair_level(known, self.level.volume());
+        (self.marked, self.carries) = (true, None);
         self.level = SessionLevel::default();
         self.level.observe(level);
     }
