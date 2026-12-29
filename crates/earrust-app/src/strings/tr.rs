@@ -30,6 +30,8 @@ pub static STRINGS: Strings = Strings {
     spectrum_hint: "Çalan sesin frekans dağılımını gösterir",
     volume_sound: "Ses değişince ses çal",
     volume_sound_hint: "Yeni düzeyi duymanızı sağlar",
+    boost: "Ses güçlendirme",
+    boost_hint: "%200'e kadar. İşitmenize zarar verebilir",
     language: "Dil",
     language_system: "Sistem",
     autostart: "Windows ile başlat",

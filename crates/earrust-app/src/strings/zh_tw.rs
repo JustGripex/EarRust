@@ -30,6 +30,8 @@ pub static STRINGS: Strings = Strings {
     spectrum_hint: "顯示正在播放的聲音頻率分布",
     volume_sound: "音量變更提示音",
     volume_sound_hint: "以新音量播放 Windows 提示音",
+    boost: "音量增強",
+    boost_hint: "最高 200%。音量過大可能損害聽力",
     language: "語言",
     language_system: "跟隨系統",
     autostart: "登入 Windows 時啟動",

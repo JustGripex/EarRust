@@ -89,6 +89,10 @@ impl Preferences {
         self.change(Change::VolumeSound(volume_sound), cx);
     }
 
+    pub fn set_boost(&mut self, boost: bool, cx: &mut Context<Self>) {
+        self.change(Change::Boost(boost), cx);
+    }
+
     pub fn set_shortcut(&mut self, shortcut: Option<Hotkey>, cx: &mut Context<Self>) {
         self.change(Change::Shortcut(shortcut), cx);
     }

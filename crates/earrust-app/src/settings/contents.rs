@@ -10,6 +10,7 @@ use crate::hotkey::Hotkey;
 const ANIMATIONS: &str = "animations";
 const SPECTRUM: &str = "spectrum";
 const VOLUME_SOUND: &str = "volume_sound";
+const BOOST: &str = "boost";
 const SHORTCUT: &str = "shortcut";
 const NONE: &str = "none";
 const LANGUAGE: &str = "language";
@@ -48,6 +49,9 @@ impl Contents {
                 }
                 VOLUME_SOUND => {
                     settings.volume_sound = parse_switch(value).unwrap_or(settings.volume_sound);
+                }
+                BOOST => {
+                    settings.boost = parse_switch(value).unwrap_or(settings.boost);
                 }
                 SHORTCUT => {
                     if value.eq_ignore_ascii_case(NONE) {
@@ -97,6 +101,7 @@ impl Contents {
                 switch(settings.volume_sound),
                 settings.volume_sound != old.volume_sound,
             ),
+            (BOOST, switch(settings.boost), settings.boost != old.boost),
             (
                 SHORTCUT,
                 shortcut.as_str(),
@@ -184,10 +189,11 @@ mod tests {
         let shortcuts = [None, Hotkey::parse("Ctrl+Alt+V"), Hotkey::parse("F10")];
         Language::all().flat_map(move |language| {
             shortcuts.into_iter().flat_map(move |shortcut| {
-                (0..16).map(move |bits| Settings {
+                (0..32).map(move |bits| Settings {
                     animations: bits & 1 != 0,
                     spectrum: bits & 2 != 0,
                     volume_sound: bits & 4 != 0,
+                    boost: bits & 16 != 0,
                     shortcut,
                     language,
                     check_updates: bits & 8 != 0,
@@ -207,10 +213,34 @@ mod tests {
     }
 
     #[test]
-    fn a_setting_that_the_file_does_not_know_yet_is_on() {
+    fn a_setting_that_the_file_does_not_know_yet_has_its_default() {
         let settings = read("# EarRust settings\nanimations = off\nlanguage = tr\n");
         assert!(settings.check_updates && settings.volume_sound && settings.spectrum);
         assert!(!settings.animations);
+        // The only one that is off unless somebody turns it on.
+        assert!(!settings.boost);
+    }
+
+    /// What a file from before the boost says about it: nothing, and nothing
+    /// may get louder than Windows allows without having been asked to.
+    #[test]
+    fn boost_is_off_unless_the_file_turns_it_on() {
+        let old = "# EarRust settings\nanimations = on\nspectrum = on\nvolume_sound = on\n\
+                   shortcut = none\nlanguage = system\ncheck_updates = on\n";
+        assert!(!read(old).boost);
+        assert!(!read("boost = maybe\n").boost);
+        assert!(!read("boost = off\n").boost);
+        assert!(read("boost = on\n").boost);
+        // The old file gets the new line and keeps the rest.
+        let turned_on = contents(old).with(Settings {
+            boost: true,
+            ..read(old)
+        });
+        assert_eq!(
+            String::from_utf8_lossy(turned_on.bytes()),
+            format!("{old}boost = on\n")
+        );
+        assert_eq!(contents(old).with(read(old)).bytes(), old.as_bytes());
     }
 
     #[test]
@@ -220,7 +250,7 @@ mod tests {
             assert_eq!(
                 String::from_utf8_lossy(new.bytes()),
                 "# EarRust settings\nanimations = on\nspectrum = on\nvolume_sound = on\n\
-                 shortcut = none\nlanguage = system\ncheck_updates = on\n"
+                 boost = off\nshortcut = none\nlanguage = system\ncheck_updates = on\n"
             );
         }
     }
@@ -234,6 +264,7 @@ mod tests {
             "animations = off\nanimations = on\nanimations = maybe\n",
             "language = xx\nanimations\n= on\n",
             "volume_sound = off\nspectrum = maybe\n",
+            "boost = on\nboost = maybe\n",
             "\u{feff}check_updates=no\r\nlanguage = tr\r\n",
             "a\0n\0i\0m\0=\0\r\0\n\0",
         ] {
@@ -257,6 +288,7 @@ mod tests {
             animations: false,
             spectrum: false,
             volume_sound: false,
+            boost: true,
             shortcut: Hotkey::parse("Ctrl+Alt+V"),
             language: Language::System,
             check_updates: false,
@@ -264,7 +296,7 @@ mod tests {
         let expected =
             b"\xef\xbb\xbf; mine\r\nfuture = 12\r\n\r\n  Animations = x\r\n\tanimations= off  \r\n\
             # off for now\r\n\xff\xfe raw\r\nlanguage = xx\r\nlast\r\nspectrum = off\r\nvolume_sound = off\r\n\
-            shortcut = Ctrl+Alt+V\r\ncheck_updates = off\r\n";
+            boost = on\r\nshortcut = Ctrl+Alt+V\r\ncheck_updates = off\r\n";
         assert_eq!(
             String::from_utf8_lossy(changed.bytes()),
             String::from_utf8_lossy(expected)
