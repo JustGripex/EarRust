@@ -1,0 +1,299 @@
+//! The thread of a booster: captures in, mix out, once for every piece of
+//! sound the device takes.
+
+use std::os::windows::io::{AsRawHandle, OwnedHandle};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Mutex, PoisonError, mpsc};
+use std::time::Instant;
+
+use windows::Win32::Foundation::{HANDLE, WAIT_FAILED};
+use windows::Win32::System::Threading::WaitForMultipleObjects;
+
+use crate::capture::{Capture, Opening, Packet};
+use crate::mix::Mixer;
+use crate::output::{ComGuard, Output};
+use crate::{Event, Result, Source, lineage};
+
+/// The longest the thread sleeps. The device wakes it far more often while it
+/// plays; this is for a device that has stopped doing so, so that its end is
+/// noticed and the captures do not run full.
+const IDLE_CHECK_MS: u32 = 100;
+/// Samples of a capture that are handed to the mix at a time.
+const SCRATCH_SAMPLES: usize = 2048;
+
+/// What the owner of a booster wants from its thread.
+#[derive(Default)]
+pub(crate) struct Shared {
+    /// The newest list of sources that the thread has not seen yet.
+    wanted: Mutex<Option<Vec<Source>>>,
+    stop: AtomicBool,
+}
+
+impl Shared {
+    /// Replaces a list the thread has not taken yet: only the newest counts.
+    pub(crate) fn want(&self, sources: Vec<Source>) {
+        *self.wanted.lock().unwrap_or_else(PoisonError::into_inner) = Some(sources);
+    }
+
+    fn take(&self) -> Option<Vec<Source>> {
+        self.wanted
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .take()
+    }
+
+    pub(crate) fn stop(&self) {
+        self.stop.store(true, Ordering::Release);
+    }
+
+    fn stopped(&self) -> bool {
+        self.stop.load(Ordering::Acquire)
+    }
+}
+
+/// Thread body: opens the device, reports the outcome through `opened`, then
+/// plays until told to stop or until the stream ends by itself.
+pub(crate) fn run(
+    device_id: &str,
+    shared: &Shared,
+    wake: &OwnedHandle,
+    on_event: impl Fn(Event),
+    opened: mpsc::SyncSender<Result<()>>,
+) {
+    // Declared first, so dropped last: every COM object below is gone before
+    // COM itself is.
+    let _com = match ComGuard::new() {
+        Ok(com) => com,
+        Err(error) => {
+            // The caller waits for this message, so it is still listening.
+            let _ = opened.send(Err(error.into()));
+            return;
+        }
+    };
+    let output = match Output::open(device_id) {
+        Ok(output) => output,
+        Err(error) => {
+            let _ = opened.send(Err(error));
+            return;
+        }
+    };
+    let mut worker = Worker::new(output, &on_event);
+    let _ = opened.send(Ok(()));
+    let ended = worker.play(shared, wake);
+    // The stream and the captures are closed before anybody hears of the end:
+    // whoever is told that nothing is played any more can rely on it.
+    drop(worker);
+    if ended.is_err() {
+        on_event(Event::Stopped);
+    }
+}
+
+/// A source that is in the mix.
+struct Playing {
+    pid: u32,
+    capture: Capture,
+}
+
+/// A source whose capture Windows has not delivered yet.
+struct Waiting {
+    pid: u32,
+    /// The gain it starts with, which may change while it waits.
+    gain: f32,
+    opening: Opening,
+}
+
+/// Everything the thread owns while it plays.
+struct Worker<'a> {
+    output: Output,
+    mixer: Mixer,
+    playing: Vec<Playing>,
+    waiting: Vec<Waiting>,
+    /// Processes that are never captured, see [`lineage`].
+    refused: Vec<u32>,
+    /// Where the samples of a capture pass through on their way to the mix.
+    scratch: Vec<f32>,
+    on_event: &'a dyn Fn(Event),
+}
+
+impl<'a> Worker<'a> {
+    fn new(output: Output, on_event: &'a dyn Fn(Event)) -> Self {
+        let format = output.format();
+        Self {
+            mixer: Mixer::new(format.sample_rate, format.channels, output.period_frames()),
+            output,
+            playing: Vec::new(),
+            waiting: Vec::new(),
+            refused: lineage::own(),
+            scratch: vec![0.0; SCRATCH_SAMPLES],
+            on_event,
+        }
+    }
+
+    /// Plays until `shared` says stop, which is `Ok`, or until the stream
+    /// fails, which is the error.
+    fn play(&mut self, shared: &Shared, wake: &OwnedHandle) -> windows::core::Result<()> {
+        let events = [HANDLE(wake.as_raw_handle()), self.output.space_ready()];
+        loop {
+            // SAFETY: both handles are owned by live values for the whole call.
+            if unsafe { WaitForMultipleObjects(&events, false, IDLE_CHECK_MS) } == WAIT_FAILED {
+                return Err(windows::core::Error::from_thread());
+            }
+            // Whatever ended the wait, everything is looked at: each step
+            // returns at once when it has nothing to do.
+            if shared.stopped() {
+                return Ok(());
+            }
+            if let Some(sources) = shared.take() {
+                self.apply(&sources);
+            }
+            self.finish_openings();
+            self.drain_captures();
+            self.output.fill(&mut self.mixer)?;
+        }
+    }
+
+    /// Makes the sources what the owner wants them to be.
+    fn apply(&mut self, sources: &[Source]) {
+        let wanted = |pid: u32| sources.iter().any(|source| source.pid == pid);
+        self.playing.retain(|source| {
+            if !wanted(source.pid) {
+                self.mixer.remove(source.pid);
+            }
+            wanted(source.pid)
+        });
+        self.waiting.retain(|source| wanted(source.pid));
+
+        let now = Instant::now();
+        for source in distinct(sources) {
+            let pid = source.pid;
+            if self.playing.iter().any(|playing| playing.pid == pid) {
+                self.mixer.set_gain(pid, source.gain);
+            } else if let Some(waiting) = self.waiting.iter_mut().find(|waiting| waiting.pid == pid)
+            {
+                waiting.gain = source.gain;
+            } else if self.refused.contains(&pid) {
+                (self.on_event)(Event::Failed { pid });
+            } else {
+                match Opening::begin(pid, now) {
+                    Ok(opening) => self.waiting.push(Waiting {
+                        pid,
+                        gain: source.gain,
+                        opening,
+                    }),
+                    Err(_) => (self.on_event)(Event::Failed { pid }),
+                }
+            }
+        }
+    }
+
+    /// Takes the captures that Windows has delivered meanwhile into the mix.
+    fn finish_openings(&mut self) {
+        let (now, sample_rate) = (Instant::now(), self.output.format().sample_rate);
+        let mut at = 0;
+        while at < self.waiting.len() {
+            let Some(opened) = self.waiting[at].opening.poll(sample_rate, now) else {
+                at += 1;
+                continue;
+            };
+            let Waiting { pid, gain, .. } = self.waiting.swap_remove(at);
+            match opened {
+                Ok(capture) => {
+                    self.mixer.add(pid, gain);
+                    self.playing.push(Playing { pid, capture });
+                    (self.on_event)(Event::Started { pid });
+                }
+                Err(_) => (self.on_event)(Event::Failed { pid }),
+            }
+        }
+    }
+
+    /// Moves what the captures have delivered into the mix.
+    fn drain_captures(&mut self) {
+        let Self {
+            playing,
+            mixer,
+            scratch,
+            on_event,
+            ..
+        } = self;
+        playing.retain(|source| {
+            let pid = source.pid;
+            let drained = source.capture.drain(scratch, |packet| match packet {
+                Packet::Sound(stereo) => mixer.push(pid, stereo),
+                Packet::Silence(frames) => mixer.push_silence(pid, frames),
+            });
+            if drained.is_err() {
+                mixer.remove(pid);
+                on_event(Event::Failed { pid });
+            }
+            drained.is_ok()
+        });
+    }
+}
+
+/// The sources without those that a later one in the list replaces: a process
+/// that is named twice is played once, as it was named last.
+fn distinct(sources: &[Source]) -> impl Iterator<Item = Source> {
+    sources
+        .iter()
+        .enumerate()
+        .filter(|(at, source)| {
+            sources[at + 1..]
+                .iter()
+                .all(|later| later.pid != source.pid)
+        })
+        .map(|(_, source)| *source)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn source(pid: u32, gain: f32) -> Source {
+        Source { pid, gain }
+    }
+
+    #[test]
+    fn the_thread_gets_only_the_newest_list() {
+        let shared = Shared::default();
+        assert_eq!(shared.take(), None);
+
+        shared.want(vec![source(1, 1.5)]);
+        shared.want(vec![source(2, 2.0), source(3, 1.0)]);
+        assert_eq!(shared.take(), Some(vec![source(2, 2.0), source(3, 1.0)]));
+        // Taken is taken: the same list is not applied twice.
+        assert_eq!(shared.take(), None);
+
+        // No sources at all is a list too, and ends every boost.
+        shared.want(Vec::new());
+        assert_eq!(shared.take(), Some(Vec::new()));
+    }
+
+    #[test]
+    fn stopping_is_remembered() {
+        let shared = Shared::default();
+        assert!(!shared.stopped());
+        shared.stop();
+        assert!(shared.stopped());
+    }
+
+    #[test]
+    fn a_process_named_twice_counts_as_named_last() {
+        let list = [
+            source(1, 1.0),
+            source(2, 2.0),
+            source(1, 3.0),
+            source(3, 0.5),
+            source(2, 4.0),
+        ];
+        assert_eq!(
+            distinct(&list).collect::<Vec<_>>(),
+            [source(1, 3.0), source(3, 0.5), source(2, 4.0)]
+        );
+        assert_eq!(distinct(&[]).count(), 0);
+        assert_eq!(
+            distinct(&[source(9, 1.0)]).collect::<Vec<_>>(),
+            [source(9, 1.0)]
+        );
+    }
+}
