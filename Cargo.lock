@@ -978,6 +978,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "earrust-boost"
+version = "0.1.4"
+dependencies = [
+ "thiserror",
+ "windows 0.101.0",
+ "windows-core 0.101.0",
+]
+
+[[package]]
 name = "earrust-cli"
 version = "0.1.4"
 dependencies = [
