@@ -9,6 +9,7 @@ mod gain;
 mod limiter;
 mod lineage;
 mod mix;
+mod output;
 
 pub use error::{Error, Result};
 
