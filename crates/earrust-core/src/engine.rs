@@ -130,8 +130,9 @@ impl AudioEngine {
     /// Sets a device's master volume: a linear scalar, clamped to 0.0–1.0, or
     /// to 0.0–[`MAX_BOOST`](crate::volume::MAX_BOOST) on a playback device
     /// while [boost](Self::set_boost) is on. What lies above 1.0 is added by a
-    /// booster to every app on the device that can be captured; if it cannot
-    /// be started, this fails and the device is at 1.0.
+    /// booster to every app on the device that can be boosted, see
+    /// [`set_app_volume`](Self::set_app_volume); if it cannot be started, this
+    /// fails and the device is at 1.0.
     pub fn set_device_volume(&self, device_id: &str, volume: f32) -> Result<()> {
         self.request(|reply| Msg::SetDeviceVolume { device_id: device_id.into(), volume, reply })?
     }
@@ -149,16 +150,21 @@ impl AudioEngine {
     /// While [boost](Self::set_boost) is on, `volume` is clamped to
     /// 0.0–[`MAX_BOOST`](crate::volume::MAX_BOOST) instead. Above 1.0 the
     /// sessions are set as for 1.0 and a booster plays the app. It has one
-    /// gain for everything a process and the processes it started play, so
+    /// gain for everything a process and the processes it started play. So
     /// while an app is boosted, also by the level of its device, the balance
-    /// between its sessions is not heard and the loudest level in such a
-    /// family counts for all of it.
+    /// between its sessions is not heard, and such a family of processes is
+    /// only boosted while all its apps on the device ask for the same: the
+    /// same level and all muted or none.
     ///
-    /// An app that cannot be boosted stays at 1.0 and
-    /// [`AudioEvent::AppsChanged`] says so: the system sounds, an app whose
-    /// capture failed, and an app that plays on several devices, or whose
-    /// family does, because a capture would bring all of that to this one. If
-    /// the booster cannot be started, this fails and the app is at 1.0.
+    /// An app that cannot be boosted is played by Windows as before, without
+    /// what the level of its device adds above 1.0. Set above 1.0, it comes
+    /// back to 1.0 and [`AudioEvent::AppsChanged`] says so; that also happens
+    /// to an app that was boosted when it cannot be any more. This concerns
+    /// the system sounds, an app whose capture failed, an app in a family
+    /// that does not ask for the same, and an app that plays on several
+    /// devices, or whose family does, because a capture would bring all of
+    /// that to this one. If the booster cannot be started, this fails and the
+    /// app is at 1.0.
     ///
     /// Recording devices are refused with [`Error::InputAppControl`]: there
     /// Windows would move the level of the device itself, and with it that of
@@ -1089,19 +1095,29 @@ impl Device {
         if !self.owns_markers() {
             return Ok(false);
         }
-        let candidates = self.candidates();
-        if self.boost.sources.needs_lineage(&candidates) {
-            // Only read when somebody is to be boosted. Should the table
-            // not be readable, every process stands for itself: a child may
-            // then be heard twice, but each is silenced by a capture of its
-            // own only.
-            let table = candidates.iter().any(|c| c.wanted).then(ProcessTable::read).and_then(|table| table.ok());
-            let lineage = |pid| table.as_ref().map_or_else(|| vec![pid], |table| table.ancestors(pid));
-            self.boost.sources.regroup(&candidates, lineage);
-        } else {
-            self.boost.sources.regain(&candidates);
+        let mut capped = false;
+        loop {
+            let candidates = self.candidates();
+            if self.boost.sources.needs_lineage(&candidates) {
+                // Only read when somebody is to be boosted. Should the table
+                // not be readable, every process stands for itself: a child
+                // may then be heard twice, but each is silenced by a capture
+                // of its own only.
+                let wanted = candidates.iter().any(|c| c.wanted);
+                let table = wanted.then(ProcessTable::read).and_then(|table| table.ok());
+                let lineage = |pid| table.as_ref().map_or_else(|| vec![pid], |table| table.ancestors(pid));
+                self.boost.sources.regroup(&candidates, lineage);
+            } else {
+                self.boost.sources.regain(&candidates);
+            }
+            // A level that came down is a new gain, and may be what the rest
+            // of its family was waiting for. It ends: each round takes away
+            // at least one level above 1.0.
+            if !self.cap_unboosted() {
+                break;
+            }
+            capped = true;
         }
-        let capped = self.cap_unboosted();
         let told = self.tell_booster();
         if told.is_ok() {
             self.silence();

@@ -317,26 +317,52 @@ pub(crate) struct Planned {
     pub(crate) covers: Vec<u32>,
 }
 
-/// Decides which processes are named to the booster.
+/// How far the gains of a family may be apart and still be one gain: less
+/// than half of a hundredth, the step in which a mixer sets levels.
+const SAME_GAIN: f32 = 0.005;
+
+/// The candidates that one capture would carry.
 ///
 /// A capture takes a process together with everything it started, and there
 /// is no way to capture one process alone. Naming a launcher and the game it
 /// started would therefore play the game twice. So only the top of each family
-/// is named: a wanted process none of whose ancestors is wanted.
+/// could be named: a wanted process none of whose ancestors is wanted. Its
+/// capture carries every candidate below it, wanted or not.
+#[derive(Debug)]
+struct Family {
+    /// The process that would be named to the booster.
+    top: u32,
+    /// The candidates in its process tree, itself included.
+    members: Vec<u32>,
+}
+
+impl Family {
+    /// The source that plays this family, if one can.
+    ///
+    /// A capture has one gain for everything it carries. Played with the
+    /// largest gain among its members, a game that was turned down would be
+    /// as loud as its launcher; with the smallest, a muted launcher would
+    /// silence its game. So a family is only played when all of it asks for
+    /// the same gain, and is left to Windows otherwise: that is the one
+    /// choice with which no app is louder or quieter than it was set.
+    fn source(&self, candidates: &[Candidate]) -> Option<Planned> {
+        let gains = || candidates.iter().filter(|c| self.members.contains(&c.pid)).map(|c| c.gain);
+        let (least, most) = (gains().reduce(f32::min)?, gains().reduce(f32::max)?);
+        // Within what counts as the same, the smaller: never louder than set.
+        (most - least < SAME_GAIN).then(|| Planned { pid: self.top, gain: least, covers: self.members.clone() })
+    }
+}
+
+/// Sorts the candidates into families, see [`Family`].
 ///
-/// Its capture carries every candidate below it, wanted or not, and has one
-/// gain for all of them: the largest among them, so that none gets quieter
-/// than it was asked to be. A candidate that is covered without being wanted
-/// has to be silenced like the others, or it would be heard twice.
-///
-/// A family with a member that is blocked is not named at all: the capture
-/// would bring sound to this device that belongs to another.
+/// A family with a member that is blocked is left out: its capture would
+/// bring sound to this device that belongs to another.
 ///
 /// `lineage` returns a process and its ancestors, the nearest first, as
 /// [`ProcessTable::ancestors`](earrust_boost::ProcessTable::ancestors) does.
-pub(crate) fn plan(candidates: &[Candidate], lineage: impl Fn(u32) -> Vec<u32>) -> Vec<Planned> {
+fn families(candidates: &[Candidate], lineage: impl Fn(u32) -> Vec<u32>) -> Vec<Family> {
     let wanted = |pid: u32| candidates.iter().any(|c| c.pid == pid && c.wanted && !c.blocked);
-    let mut planned: Vec<Planned> = Vec::new();
+    let mut families: Vec<Family> = Vec::new();
     let mut tainted: Vec<u32> = Vec::new();
     for candidate in candidates {
         let line = lineage(candidate.pid);
@@ -347,16 +373,13 @@ pub(crate) fn plan(candidates: &[Candidate], lineage: impl Fn(u32) -> Vec<u32>) 
         if candidate.blocked {
             tainted.push(top);
         }
-        match planned.iter_mut().find(|source| source.pid == top) {
-            Some(source) => {
-                source.gain = source.gain.max(candidate.gain);
-                source.covers.push(candidate.pid);
-            }
-            None => planned.push(Planned { pid: top, gain: candidate.gain, covers: vec![candidate.pid] }),
+        match families.iter_mut().find(|family| family.top == top) {
+            Some(family) => family.members.push(candidate.pid),
+            None => families.push(Family { top, members: vec![candidate.pid] }),
         }
     }
-    planned.retain(|source| !tainted.contains(&source.pid));
-    planned
+    families.retain(|family| !tainted.contains(&family.top));
+    families
 }
 
 /// The sources of one booster: which are planned, and how far each has come.
@@ -368,8 +391,11 @@ pub(crate) fn plan(candidates: &[Candidate], lineage: impl Fn(u32) -> Vec<u32>) 
 /// nothing.
 #[derive(Debug, Default)]
 pub(crate) struct Sources {
-    /// The candidates the plan was made for, without their gains and sorted.
+    /// The candidates the families were made for, without their gains and
+    /// sorted.
     grouped: Vec<(u32, bool, bool)>,
+    /// Every family, also those that cannot be played as their gains are.
+    families: Vec<Family>,
     planned: Vec<Planned>,
     started: Vec<Started>,
     tickets: u64,
@@ -390,21 +416,24 @@ impl Sources {
         footprint(candidates) != self.grouped
     }
 
-    /// Plans anew, see [`plan`]. A source that is not planned any more has not
-    /// started either: named again later, it starts again.
+    /// Plans anew: sorts the candidates into families, see [`families`], and
+    /// names a source for each that can be played, see [`Family::source`].
     pub(crate) fn regroup(&mut self, candidates: &[Candidate], lineage: impl Fn(u32) -> Vec<u32>) {
-        self.planned = plan(candidates, lineage);
+        self.families = families(candidates, lineage);
         self.grouped = footprint(candidates);
-        let Self { planned, started, .. } = self;
-        started.retain(|start| planned.iter().any(|source| source.pid == start.pid));
+        self.regain(candidates);
     }
 
-    /// Takes over new gains for the families as they are.
+    /// Takes over new gains for the families as they are. A family whose
+    /// gains have come apart loses its source, and one whose gains have met
+    /// gets one.
+    ///
+    /// A source that is not planned any more has not started either: named
+    /// again later, it starts again.
     pub(crate) fn regain(&mut self, candidates: &[Candidate]) {
-        for source in &mut self.planned {
-            let covered = candidates.iter().filter(|c| source.covers.contains(&c.pid));
-            source.gain = covered.map(|c| c.gain).fold(0.0, f32::max);
-        }
+        let Self { families, planned, started, .. } = self;
+        *planned = families.iter().filter_map(|family| family.source(candidates)).collect();
+        started.retain(|start| planned.iter().any(|source| source.pid == start.pid));
     }
 
     pub(crate) fn planned(&self) -> &[Planned] {
@@ -453,6 +482,7 @@ impl Sources {
     /// The booster is gone: nothing is planned and nothing has started.
     pub(crate) fn clear(&mut self) {
         self.grouped.clear();
+        self.families.clear();
         self.planned.clear();
         self.started.clear();
     }
@@ -765,6 +795,13 @@ mod tests {
         Planned { pid, gain, covers: covers.to_vec() }
     }
 
+    /// The sources that are named for the candidates.
+    fn plan(candidates: &[Candidate], lineage: impl Fn(u32) -> Vec<u32>) -> Vec<Planned> {
+        let mut sources = Sources::default();
+        sources.regroup(candidates, lineage);
+        sources.planned().to_vec()
+    }
+
     #[test]
     fn processes_that_are_not_related_are_each_named() {
         let candidates = [wanted(10, 1.5), wanted(20, 2.0), wanted(30, 0.0)];
@@ -778,29 +815,59 @@ mod tests {
         // A launcher (10), the game it started (20) and a helper of the game
         // (30); 40 has nothing to do with them.
         let parents = [(20, 10), (30, 20), (40, 1)];
-        let candidates = [wanted(30, 3.0), wanted(10, 1.5), wanted(40, 1.2), wanted(20, 2.0)];
+        let candidates = [wanted(30, 1.5), wanted(10, 1.5), wanted(40, 1.2), wanted(20, 1.5)];
         let planned = plan(&candidates, family(&parents));
-        // Named once, with the largest gain, whichever order they come in.
-        assert_eq!(planned, [source(10, 3.0, &[30, 10, 20]), source(40, 1.2, &[40])]);
+        // Named once, whichever order they come in.
+        assert_eq!(planned, [source(10, 1.5, &[30, 10, 20]), source(40, 1.2, &[40])]);
+    }
+
+    #[test]
+    fn a_family_is_only_played_when_all_of_it_asks_for_the_same_gain() {
+        let parents = [(20, 10), (30, 1)];
+        // The launcher at 100 %, its game at 20 %, the device at 120 %: one
+        // gain for both would make the game six times as loud as it was set.
+        let planned = plan(&[wanted(10, 1.2), wanted(20, 0.24), wanted(30, 1.2)], family(&parents));
+        assert_eq!(planned, [source(30, 1.2, &[30])], "who is not of the family is played");
+        // And the smaller one would take the launcher down with the game.
+        assert_eq!(plan(&[wanted(20, 1.2), wanted(10, 0.24)], family(&parents)), []);
+        // One of them is muted.
+        assert_eq!(plan(&[wanted(10, 0.0), wanted(20, 1.5)], family(&parents)), []);
+        assert_eq!(plan(&[wanted(10, 1.5), wanted(20, 0.0)], family(&parents)), []);
+        // Both are: nothing is heard, as it was asked.
+        assert_eq!(plan(&[wanted(10, 0.0), wanted(20, 0.0)], family(&parents)), [source(10, 0.0, &[10, 20])]);
+    }
+
+    #[test]
+    fn gains_closer_than_a_step_of_a_mixer_are_the_same() {
+        let parents = [(20, 10), (30, 10)];
+        // What Windows hands back is not always what was set.
+        let planned = plan(&[wanted(10, 1.503), wanted(20, 1.5), wanted(30, 1.504)], family(&parents));
+        assert_eq!(planned, [source(10, 1.5, &[10, 20, 30])], "the smallest: none is louder than set");
+        assert_eq!(plan(&[wanted(10, 1.5), wanted(20, 1.51)], family(&parents)), [], "the next level");
+        // Not from one to the next, but from the smallest to the largest.
+        assert_eq!(plan(&[wanted(10, 1.5), wanted(20, 1.503), wanted(30, 1.506)], family(&parents)), []);
     }
 
     #[test]
     fn a_family_is_followed_through_processes_without_sessions() {
         // 20 plays nothing on this device, but 30 is still below 10.
         let parents = [(20, 10), (30, 20)];
-        let planned = plan(&[wanted(10, 1.5), wanted(30, 1.1)], family(&parents));
+        let planned = plan(&[wanted(10, 1.5), wanted(30, 1.5)], family(&parents));
         assert_eq!(planned, [source(10, 1.5, &[10, 30])]);
+        // And 20 has no gain that could differ from theirs.
+        assert_eq!(plan(&[wanted(10, 1.5), wanted(30, 1.1)], family(&parents)), []);
     }
 
     #[test]
-    fn a_process_below_a_source_is_covered_though_nobody_wants_it() {
-        // Only the launcher is boosted. Its capture plays the game as well,
-        // which must be silenced with it, and not get quieter than it was.
+    fn a_process_below_a_source_counts_though_nobody_wants_it() {
+        // Only the launcher is to be boosted. Its capture would play the game
+        // as well, at the gain of the launcher.
         let parents = [(20, 10)];
-        let planned = plan(&[wanted(10, 1.5), bystander(20, 0.6)], family(&parents));
-        assert_eq!(planned, [source(10, 1.5, &[10, 20])]);
-        let planned = plan(&[wanted(10, 0.0), bystander(20, 0.6)], family(&parents));
-        assert_eq!(planned, [source(10, 0.6, &[10, 20])], "the launcher is muted, the game is not");
+        assert_eq!(plan(&[wanted(10, 1.5), bystander(20, 0.6)], family(&parents)), []);
+        assert_eq!(plan(&[wanted(10, 0.0), bystander(20, 0.6)], family(&parents)), [], "a muted launcher");
+        // A game that asks for the same is covered, and silenced with it.
+        let planned = plan(&[wanted(10, 0.0), bystander(20, 0.0)], family(&parents));
+        assert_eq!(planned, [source(10, 0.0, &[10, 20])]);
     }
 
     #[test]
@@ -821,8 +888,8 @@ mod tests {
     fn a_family_whose_top_was_refused_is_named_from_the_next_one_down() {
         // The capture of 10 failed, so it is no candidate any more.
         let parents = [(20, 10), (30, 20), (40, 10)];
-        let planned = plan(&[wanted(20, 1.5), wanted(30, 2.0), wanted(40, 1.2)], family(&parents));
-        assert_eq!(planned, [source(20, 2.0, &[20, 30]), source(40, 1.2, &[40])]);
+        let planned = plan(&[wanted(20, 1.5), wanted(30, 1.5), wanted(40, 1.2)], family(&parents));
+        assert_eq!(planned, [source(20, 1.5, &[20, 30]), source(40, 1.2, &[40])]);
     }
 
     #[test]
@@ -892,7 +959,7 @@ mod tests {
 
     #[test]
     fn a_whole_family_is_silenced_with_its_source() {
-        let mut sources = sources(&[wanted(10, 1.5), bystander(20, 0.6), wanted(30, 1.5)], &[(20, 10)]);
+        let mut sources = sources(&[wanted(10, 1.5), wanted(20, 1.5), wanted(30, 1.5)], &[(20, 10)]);
         play(&mut sources, 10);
         assert!(sources.silences(10) && sources.silences(20));
         assert!(!sources.silences(30));
@@ -940,7 +1007,7 @@ mod tests {
         assert!(sources.silences(20));
 
         // The launcher opens a session of its own: now it is the one named.
-        sources.regroup(&[wanted(20, 1.5), wanted(10, 1.2)], family(&parents));
+        sources.regroup(&[wanted(20, 1.5), wanted(10, 1.5)], family(&parents));
         assert_eq!(sources.planned(), [source(10, 1.5, &[20, 10])]);
         assert!(!sources.silences(20), "audible by itself until the new capture plays");
         play(&mut sources, 10);
@@ -955,6 +1022,26 @@ mod tests {
         assert!(!sources.silences(20));
         sources.regroup(&[wanted(10, 1.5), wanted(20, 1.5)], family(&parents));
         assert!(sources.silences(20), "the capture of 10 plays it already");
+    }
+
+    #[test]
+    fn a_process_that_joins_with_another_gain_ends_the_boost_of_its_family() {
+        let parents = [(20, 10)];
+        let mut sources = sources(&[wanted(10, 1.5), wanted(30, 1.5)], &parents);
+        play(&mut sources, 10);
+        play(&mut sources, 30);
+        // The game opens a session, and it was turned down.
+        sources.regroup(&[wanted(10, 1.5), bystander(20, 0.4), wanted(30, 1.5)], family(&parents));
+        assert_eq!(sources.planned(), [source(30, 1.5, &[30])]);
+        assert!(!sources.silences(10) && !sources.silences(20), "both play by themselves");
+        assert!(!sources.covers(10) && !sources.covers(20));
+        assert!(sources.silences(30), "another family");
+        // It goes again.
+        sources.regroup(&[wanted(10, 1.5), wanted(30, 1.5)], family(&parents));
+        assert!(sources.covers(10));
+        assert!(!sources.silences(10), "until the new capture plays");
+        play(&mut sources, 10);
+        assert!(sources.silences(10));
     }
 
     #[test]
@@ -974,9 +1061,12 @@ mod tests {
 
     #[test]
     fn a_source_covers_its_family_as_soon_as_it_is_planned() {
-        let sources = sources(&[wanted(10, 1.5), bystander(20, 0.6), bystander(30, 0.6)], &[(20, 10)]);
+        let mut sources = sources(&[wanted(10, 1.5), wanted(20, 1.5), bystander(30, 0.6)], &[(20, 10)]);
         assert!(sources.covers(10) && sources.covers(20), "before anything has started");
         assert!(!sources.covers(30) && !sources.covers(99));
+        // A family that is not played covers nobody.
+        sources.regain(&[wanted(10, 1.5), wanted(20, 1.2), bystander(30, 0.6)]);
+        assert!(!sources.covers(10) && !sources.covers(20));
     }
 
     fn at<'a>(pid: u32, device: &'a str, active: bool) -> Presence<'a> {
@@ -1043,14 +1133,49 @@ mod tests {
 
     #[test]
     fn new_gains_keep_the_families_and_what_plays() {
-        let candidates = [wanted(10, 1.5), wanted(20, 1.2), wanted(30, 1.2)];
+        let candidates = [wanted(10, 1.5), wanted(20, 1.5), wanted(30, 1.2)];
         let mut sources = sources(&candidates, &[(20, 10)]);
         play(&mut sources, 10);
-        sources.regain(&[wanted(10, 1.1), wanted(20, 0.0), wanted(30, 2.0)]);
+        // The level of the device goes down, and 30 is set anew.
+        sources.regain(&[wanted(10, 1.1), wanted(20, 1.1), wanted(30, 2.0)]);
         assert_eq!(sources.planned(), [source(10, 1.1, &[10, 20]), source(30, 2.0, &[30])]);
         assert!(sources.silences(20));
         sources.regain(&[wanted(10, 0.0), wanted(20, 0.0), wanted(30, 0.0)]);
         assert_eq!(sources.planned(), [source(10, 0.0, &[10, 20]), source(30, 0.0, &[30])], "all muted");
+        assert!(sources.silences(10) && sources.silences(20), "played on all the time");
+    }
+
+    #[test]
+    fn a_family_whose_gains_come_apart_leaves_the_boost_and_may_return() {
+        let parents = [(20, 10)];
+        let mut sources = sources(&[wanted(10, 1.5), wanted(20, 1.5), wanted(30, 1.5)], &parents);
+        let old_ticket = sources.start(10).unwrap();
+        assert!(sources.audible(10, old_ticket));
+        play(&mut sources, 30);
+        assert!(sources.silences(10) && sources.silences(20));
+
+        // The game is turned down: neither is played by the booster any more,
+        // and both are heard by themselves at once.
+        let apart = [wanted(10, 1.5), wanted(20, 1.2), wanted(30, 1.5)];
+        assert!(!sources.needs_lineage(&apart), "the families are as they were");
+        sources.regain(&apart);
+        assert_eq!(sources.planned(), [source(30, 1.5, &[30])]);
+        assert!(!sources.silences(10) && !sources.silences(20));
+        assert!(sources.silences(30), "another family plays on");
+        assert_eq!(sources.start(10), None, "what the booster still says of it is ignored");
+
+        // The same when one of them is muted.
+        sources.regain(&[wanted(10, 0.0), wanted(20, 1.5), wanted(30, 1.5)]);
+        assert_eq!(sources.planned(), [source(30, 1.5, &[30])]);
+
+        // The launcher follows the game down: the family is named again and
+        // has to start again before anything is silenced.
+        sources.regain(&[wanted(10, 1.2), wanted(20, 1.2), wanted(30, 1.5)]);
+        assert_eq!(sources.planned(), [source(10, 1.2, &[10, 20]), source(30, 1.5, &[30])]);
+        assert!(!sources.audible(10, old_ticket), "the start of the capture that was given up");
+        assert!(!sources.silences(10) && !sources.silences(20));
+        play(&mut sources, 10);
+        assert!(sources.silences(10) && sources.silences(20));
     }
 
     #[test]
