@@ -68,6 +68,7 @@ mod limiter;
 mod lineage;
 mod mix;
 mod output;
+mod priority;
 mod worker;
 
 use std::os::windows::io::{AsRawHandle, OwnedHandle};

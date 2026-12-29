@@ -12,6 +12,7 @@ use windows::Win32::System::Threading::WaitForMultipleObjects;
 use crate::capture::{Capture, Opening, Packet};
 use crate::mix::Mixer;
 use crate::output::{ComGuard, Output};
+use crate::priority::AudioPriority;
 use crate::{Event, Result, Source, lineage};
 
 /// The longest the thread sleeps. The device wakes it far more often while it
@@ -63,8 +64,13 @@ pub(crate) fn run(
     on_event: impl Fn(Event),
     opened: mpsc::SyncSender<Result<()>>,
 ) {
-    // Declared first, so dropped last: every COM object below is gone before
-    // COM itself is.
+    // The thread feeds the device a few milliseconds of sound at a time, and
+    // is late for that at ordinary priority when the computer is busy. Not
+    // getting the priority is no reason to give up: it then plays as well as
+    // an ordinary thread can. Given back when the thread ends.
+    let _priority = AudioPriority::claim();
+    // Declared before every COM object, so dropped after them: they are all
+    // gone before COM itself is.
     let _com = match ComGuard::new() {
         Ok(com) => com,
         Err(error) => {
