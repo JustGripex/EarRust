@@ -39,10 +39,11 @@ pub(crate) fn written(volume: f32) -> f32 {
 /// What the host of the engine has said about the boost.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub(crate) enum Mode {
-    /// Nothing yet. Then this engine is not the one that sets markers, and one
-    /// that it finds may belong to an EarRust that is boosting right now, in
-    /// another process: it is left alone and the engine works as it did before
-    /// there was a boost.
+    /// Nothing yet, or nothing that counts yet because another engine owns
+    /// the boost, see [`crate::ownership`]. Then this engine is not the one
+    /// that sets markers, and one that it finds may belong to an EarRust that
+    /// is boosting right now, in another process: it is left alone and the
+    /// engine works as it did before there was a boost.
     #[default]
     Untold,
     /// No level above 1.0; markers that were left behind are put right.

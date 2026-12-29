@@ -36,6 +36,7 @@ use crate::model::{AppInfo, AppPeak, AudioEvent, DeviceInfo, DevicePeak, Flow, F
 use crate::notify::{
     DeviceNotifier, EndpointVolumeNotifier, EventContext, SessionChange, SessionCreatedNotifier, SessionNotifier,
 };
+use crate::ownership::Ownership;
 use crate::policy::{self, AppRouting, DefaultUse};
 use crate::volume::{SessionLevel, move_group};
 
@@ -66,7 +67,14 @@ pub(crate) enum Msg {
     Boost { device_id: String, generation: u64, event: earrust_boost::Event },
     /// The copy of a source that has started can be heard by now.
     BoostAudible { device_id: String, generation: u64, pid: u32, ticket: u64 },
+    /// Time to ask again whether the boost is ours to manage.
+    BoostOwnership,
 }
+
+/// How long the engine waits before it asks again for a boost that another
+/// engine owns. That one is an EarRust about to be replaced by an update, so it
+/// is a matter of seconds.
+const OWNERSHIP_RETRY: Duration = Duration::from_secs(1);
 
 /// How long a booster's copy of an app takes to be heard after its capture has
 /// started, a little short of what `earrust-boost` gives as its delay. For that
@@ -209,6 +217,12 @@ impl AudioEngine {
     /// now. So the one program that manages the boost calls this once when it
     /// starts, and a program that only looks never does.
     ///
+    /// Only one engine per logon session manages the boost. While another one
+    /// does, in a process that has called this before, the call is noted and
+    /// takes effect when that engine is gone; until then this one stops at 1.0
+    /// and leaves silenced sessions alone, and the events named below tell
+    /// when that is over.
+    ///
     /// When a booster cannot be started or stops by itself, its device and the
     /// apps on it go back to at most 1.0, and
     /// [`AudioEvent::DeviceVolumeChanged`] and [`AudioEvent::AppsChanged`] say
@@ -276,7 +290,14 @@ struct Engine {
     state_check: StateCheck,
     /// What the host has said about levels above 1.0, see
     /// [`AudioEngine::set_boost`].
+    asked: Mode,
+    /// What the devices work with: `asked` once the boost is ours to manage,
+    /// and before that as if nothing had been said.
     boost: Mode,
+    /// Our claim to manage the boost. Made when the host first speaks of it.
+    ownership: Option<Ownership>,
+    /// Whether a thread is waiting to have us ask for the boost again.
+    ownership_retry: bool,
     /// By the id of a device that was removed: the levels of the apps it left
     /// silenced, for the day it comes back.
     returning: HashMap<String, AppLevels>,
@@ -301,7 +322,10 @@ impl Engine {
                 input_defaults: Defaults::default(),
                 routing: None,
                 state_check: StateCheck::default(),
+                asked: Mode::default(),
                 boost: Mode::default(),
+                ownership: None,
+                ownership_retry: false,
                 returning: HashMap::new(),
             };
 
@@ -376,14 +400,13 @@ impl Engine {
                 let _ = reply.send(route);
             }
             Msg::SetBoost { enabled, reply } => {
-                let mode = Mode::told(enabled);
-                self.boost = mode;
-                let changed: Vec<String> =
-                    self.devices.iter_mut().filter_map(|d| d.set_boost_mode(mode).then(|| d.id.clone())).collect();
-                for device_id in changed {
-                    self.emit_levels(&device_id);
-                }
+                self.asked = Mode::told(enabled);
+                self.settle_boost();
                 let _ = reply.send(Ok(()));
+            }
+            Msg::BoostOwnership => {
+                self.ownership_retry = false;
+                self.settle_boost();
             }
 
             Msg::DeviceAdded(id) => self.on_device_added(&id),
@@ -463,6 +486,35 @@ impl Engine {
         let (device_id, volume, muted) = (device_id.to_owned(), device.level(), device.muted);
         self.emit(AudioEvent::DeviceVolumeChanged { device_id: device_id.clone(), volume, muted });
         self.emit(AudioEvent::AppsChanged { device_id });
+    }
+
+    /// Puts into effect what the host said about the boost, provided the
+    /// boost is ours to manage. If it is not yet, asks again in a moment.
+    fn settle_boost(&mut self) {
+        if !self.asked.owns_markers() {
+            return;
+        }
+        if self.ownership.is_none() {
+            self.ownership = Ownership::new().ok();
+        }
+        // Without a claim there is no boost: better none than two engines
+        // that undo each other.
+        if !self.ownership.as_mut().is_some_and(Ownership::acquire) {
+            if !self.ownership_retry {
+                let tx = self.tx.clone();
+                self.ownership_retry = spawn_delayed(OWNERSHIP_RETRY, move || {
+                    let _ = tx.send(Msg::BoostOwnership);
+                });
+            }
+            return;
+        }
+        let mode = self.asked;
+        self.boost = mode;
+        let changed: Vec<String> =
+            self.devices.iter_mut().filter_map(|d| d.set_boost_mode(mode).then(|| d.id.clone())).collect();
+        for device_id in changed {
+            self.emit_levels(&device_id);
+        }
     }
 
     /// Lets the booster of a device follow what changed on it, see

@@ -17,6 +17,7 @@ mod engine;
 mod error;
 mod model;
 mod notify;
+mod ownership;
 mod policy;
 pub mod volume;
 
