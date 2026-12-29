@@ -27,6 +27,8 @@ pub struct GroupHeader {
     pub name: SharedString,
     pub full_name: SharedString,
     pub volume: f32,
+    /// Where the slider ends.
+    pub max: f32,
     pub muted: bool,
     pub focus: FocusHandle,
     pub target: Target,
@@ -66,6 +68,7 @@ impl RenderOnce for GroupHeader {
             self.target,
             self.on_volume,
         )
+        .max(self.max)
         .muted(self.muted)
         .in_list(self.list);
         div()
@@ -107,6 +110,7 @@ impl RenderOnce for GroupHeader {
                     )
                     .child(Percent {
                         volume: self.volume,
+                        max: self.max,
                         muted: self.muted,
                     })
                     .child(MuteButton::new(

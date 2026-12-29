@@ -58,6 +58,8 @@ impl RenderOnce for OutputCard {
 #[derive(IntoElement)]
 pub struct Numeral {
     pub volume: f32,
+    /// The loudest it can be. On its way there the number never passes it.
+    pub max: f32,
     pub muted: bool,
 }
 
@@ -76,7 +78,7 @@ impl RenderOnce for Numeral {
         let theme = *cx.global::<Theme>();
         let layout = Layout::new(&theme);
         let (color, metric) = (theme.color, theme.metric);
-        let muted = self.muted;
+        let (muted, max) = (self.muted, self.max);
         let font = ActiveLanguage::get(cx).font;
 
         // Puts the unit on the numeral's baseline: text is centered in its line,
@@ -102,7 +104,7 @@ impl RenderOnce for Numeral {
                                     .text_size(metric.text_numeral)
                                     .line_height(layout.numeral_height())
                                     .text_color(ink)
-                                    .child(format!("{}", (volume.clamp(0.0, 1.0) * 100.0).round())),
+                                    .child(format!("{}", (volume.clamp(0.0, max) * 100.0).round())),
                             )
                             .child(
                                 div()
@@ -124,6 +126,8 @@ pub struct OutputControls {
     /// Of the device, without its adapter.
     pub name: SharedString,
     pub volume: f32,
+    /// Where the slider ends.
+    pub max: f32,
     pub muted: bool,
     pub focus: FocusHandle,
     /// What the slider controls.
@@ -169,6 +173,7 @@ impl RenderOnce for OutputControls {
                         self.target,
                         self.on_volume,
                     )
+                    .max(self.max)
                     .on_commit(self.on_commit)
                     .muted(muted),
                 ),

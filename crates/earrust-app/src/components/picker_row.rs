@@ -234,6 +234,8 @@ pub struct PickerDetails {
     pub name: SharedString,
     pub is_input: bool,
     pub volume: f32,
+    /// Where the slider ends.
+    pub max: f32,
     pub muted: bool,
     pub is_for_calls: bool,
     pub focus: FocusHandle,
@@ -278,6 +280,7 @@ impl RenderOnce for PickerDetails {
                         self.target,
                         self.on_volume,
                     )
+                    .max(self.max)
                     .muted(self.muted)
                     .in_list(self.list)
                     .when_some(self.on_commit, Slider::on_commit),
@@ -285,6 +288,7 @@ impl RenderOnce for PickerDetails {
             )
             .child(Percent {
                 volume: self.volume,
+                max: self.max,
                 muted: self.muted,
             });
         let calls = if self.is_for_calls {

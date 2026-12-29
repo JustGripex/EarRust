@@ -1,5 +1,8 @@
 //! The volume slider. Its track doubles as a stereo peak meter: the filled
 //! part lights up with the live level, left channel above right.
+//!
+//! It ends at 100 %, or wherever [`Slider::max`] says: with the boost the
+//! track goes on to 200 %, evenly, and a mark shows where 100 % is.
 
 use std::cell::Cell;
 use std::rc::Rc;
@@ -25,6 +28,11 @@ use crate::wheel::{self, ListScroll, WheelSteps};
 const STEP: f32 = 0.02;
 /// Change per Page Up/Down press.
 const LARGE_STEP: f32 = 0.10;
+
+/// The mark at 100 % on a track that goes on beyond it: how wide it is, and
+/// how far it reaches above and below the track.
+const MARK_WIDTH: Pixels = px(2.0);
+const MARK_REACH: Pixels = px(3.0);
 
 /// Handler for a volume that the user has changed, and not merely touched.
 pub type OnCommit = Rc<dyn Fn(Adjustment, &mut Window, &mut App)>;
@@ -151,16 +159,16 @@ impl Drag {
     /// returns the value to jump to.
     fn begin(
         area: Bounds<Pixels>,
-        size: SliderSize,
+        scale: Scale,
         value: f32,
         pointer: Point<Pixels>,
     ) -> (Self, Option<f32>) {
-        let grip = pointer.x - thumb_center(area, size, value);
-        let grabbed = grip.abs() <= size.thumb() / 2.0;
+        let grip = pointer.x - scale.thumb_center(area, value);
+        let grabbed = grip.abs() <= scale.size.thumb() / 2.0;
         let origin = if grabbed {
             value
         } else {
-            value_at(area, size, pointer.x)
+            scale.value_at(area, pointer.x)
         };
         let drag = Self {
             start: pointer.x,
@@ -170,13 +178,53 @@ impl Drag {
         (drag, (!grabbed).then_some(origin))
     }
 
-    fn value(&self, area: Bounds<Pixels>, size: SliderSize, pointer: Point<Pixels>) -> f32 {
+    fn value(&self, area: Bounds<Pixels>, scale: Scale, pointer: Point<Pixels>) -> f32 {
         if pointer.x == self.start {
             // Not moved sideways, so not even rounded.
             self.origin
         } else {
-            value_at(area, size, pointer.x - self.grip)
+            scale.value_at(area, pointer.x - self.grip)
         }
+    }
+}
+
+/// How values lie on the track: evenly, from nothing at the left end to `max`
+/// at the right one.
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct Scale {
+    size: SliderSize,
+    /// The value at the right end: 1.0, or more where the boost allows it.
+    max: f32,
+}
+
+impl Scale {
+    /// A track without length would have no place for any value, so it
+    /// reaches at least as far as 100 %.
+    fn new(size: SliderSize, max: f32) -> Self {
+        let max = if max.is_finite() { max.max(1.0) } else { 1.0 };
+        Self { size, max }
+    }
+
+    fn thumb_center(self, area: Bounds<Pixels>, value: f32) -> Pixels {
+        let thumb = self.size.thumb();
+        let part = (value / self.max).clamp(0.0, 1.0);
+        area.left() + thumb / 2.0 + (area.size.width - thumb) * part
+    }
+
+    /// Slider value for a horizontal position, in whole percents.
+    fn value_at(self, area: Bounds<Pixels>, x: Pixels) -> f32 {
+        let thumb = self.size.thumb();
+        let travel = area.size.width - thumb;
+        if travel <= px(0.0) {
+            return 0.0;
+        }
+        let part = (x - area.left() - thumb / 2.0) / travel;
+        ((part.clamp(0.0, 1.0) * self.max) * 100.0).round() / 100.0
+    }
+
+    /// Where 100 % is, if the track goes on beyond it.
+    fn full_mark(self, area: Bounds<Pixels>) -> Option<Pixels> {
+        (self.max > 1.0).then(|| self.thumb_center(area, 1.0))
     }
 }
 
@@ -185,6 +233,7 @@ pub struct Slider {
     id: ElementId,
     size: SliderSize,
     value: f32,
+    max: f32,
     muted: bool,
     live: Option<Rc<LiveSpot>>,
     label: SharedString,
@@ -209,6 +258,7 @@ impl Slider {
             id: id.into(),
             size,
             value,
+            max: 1.0,
             muted: false,
             live: None,
             label: label.into(),
@@ -225,6 +275,13 @@ impl Slider {
     /// the wheel.
     pub fn on_commit(mut self, on_commit: OnCommit) -> Self {
         self.on_commit = Some(on_commit);
+        self
+    }
+
+    /// The value at the right end of the track, 1.0 unless told otherwise.
+    /// Whoever takes the changes has to stop there as well.
+    pub fn max(mut self, max: f32) -> Self {
+        self.max = max;
         self
     }
 
@@ -253,6 +310,7 @@ impl RenderOnce for Slider {
             id,
             size,
             value,
+            max,
             muted,
             live,
             label,
@@ -262,6 +320,8 @@ impl RenderOnce for Slider {
             on_change,
             on_commit,
         } = self;
+        let scale = Scale::new(size, max);
+        let max = scale.max;
         let theme = *cx.global::<Theme>();
         let state = window.use_keyed_state(id.clone(), cx, |_, _| SliderState::new(target.clone()));
         let has_keyboard = focus.is_focused(window) && window.is_window_active();
@@ -284,7 +344,7 @@ impl RenderOnce for Slider {
         let press = {
             let (state, bounds, on_change) = (state.clone(), bounds.clone(), on_change.clone());
             move |event: &gpui::MouseDownEvent, window: &mut Window, cx: &mut App| {
-                let (drag, jump) = Drag::begin(bounds.get(), size, value, event.position);
+                let (drag, jump) = Drag::begin(bounds.get(), scale, value, event.position);
                 state.update(cx, |state, cx| {
                     state.grab(drag);
                     cx.notify();
@@ -328,7 +388,7 @@ impl RenderOnce for Slider {
                     return;
                 }
                 let name = &event.keystroke.key;
-                if let Some(change) = change_for_key(name) {
+                if let Some(change) = change_for_key(name, max) {
                     cx.stop_propagation();
                     let changed = on_change(change, window, cx);
                     state.update(cx, |state, _| {
@@ -363,7 +423,7 @@ impl RenderOnce for Slider {
             .aria_label(label)
             .aria_numeric_value(f64::from(value * 100.0).round())
             .aria_min_numeric_value(0.0)
-            .aria_max_numeric_value(100.0)
+            .aria_max_numeric_value(f64::from(max * 100.0).round())
             .aria_numeric_value_step(f64::from(STEP * 100.0))
             .track_focus(&focus)
             .w_full()
@@ -392,7 +452,7 @@ impl RenderOnce for Slider {
                                 motion::value(muted),
                                 move |element, mute| {
                                     let look = Look {
-                                        size,
+                                        scale,
                                         value,
                                         dot,
                                         mute: mute.0.clamp(0.0, 1.0),
@@ -422,7 +482,7 @@ impl RenderOnce for Slider {
 /// Everything the drawing depends on, after animation.
 #[derive(Clone, Copy)]
 struct Look {
-    size: SliderSize,
+    scale: Scale,
     value: f32,
     dot: f32,
     mute: f32,
@@ -448,7 +508,7 @@ fn track(
         move |area, (), window, _| {
             paint(area, &look, &theme, live.as_deref(), window);
             if let Some(drag) = drag {
-                follow_pointer(area, look.size, drag, state, callbacks, window);
+                follow_pointer(area, look.scale, drag, state, callbacks, window);
             }
         },
     )
@@ -473,7 +533,7 @@ fn let_go(
 /// While dragging, the pointer is tracked wherever it goes.
 fn follow_pointer(
     area: Bounds<Pixels>,
-    size: SliderSize,
+    scale: Scale,
     drag: Drag,
     state: gpui::Entity<SliderState>,
     callbacks: Callbacks,
@@ -490,7 +550,7 @@ fn follow_pointer(
             return;
         }
         if event.pressed_button == Some(MouseButton::Left) {
-            let value = drag.value(area, size, event.position);
+            let value = drag.value(area, scale, event.position);
             if on_change(Change::To(value), window, cx) {
                 state.update(cx, |state, _| state.changed = true);
             }
@@ -518,7 +578,8 @@ fn paint(
     let radius = thickness / 2.0;
     let middle = window.pixel_snap(area.center().y);
     let top = middle - radius;
-    let thumb_x = thumb_center(area, look.size, look.value);
+    let kind = look.scale.size;
+    let thumb_x = look.scale.thumb_center(area, look.value);
     let bar = |left: Pixels, right: Pixels, top: Pixels, height: Pixels| {
         Bounds::new(point(left, top), size((right - left).max(px(0.0)), height))
     };
@@ -531,8 +592,18 @@ fn paint(
         .corner_radii(radius),
     );
 
+    if let Some(full) = look.scale.full_mark(area) {
+        // Two short pieces of track, above and below it, so that the fill and
+        // the light pass between them. Under the thumb they are out of sight.
+        let left = window.pixel_snap(full - MARK_WIDTH / 2.0);
+        for mark_top in [top - MARK_REACH, top + thickness] {
+            let mark = Bounds::new(point(left, mark_top), size(MARK_WIDTH, MARK_REACH));
+            window.paint_quad(fill(mark, color.slider_track));
+        }
+    }
+
     // The master slider is plain accent; rows rest dimmed and light up with sound.
-    let resting = match look.size {
+    let resting = match kind {
         SliderSize::Master => color.accent,
         SliderSize::Row => color.slider_fill,
     };
@@ -543,9 +614,9 @@ fn paint(
 
     let thumb = Thumb {
         center: point(thumb_x, middle),
-        diameter: look.size.thumb(),
+        diameter: kind.thumb(),
         border: color.slider_thumb_border,
-        dot: look.size.thumb() * 0.56 * look.dot,
+        dot: kind.thumb() * 0.56 * look.dot,
         color: mix(color.slider_thumb, color.slider_fill_muted, look.mute),
     };
     match live {
@@ -577,33 +648,15 @@ fn paint(
     }
 }
 
-fn thumb_center(area: Bounds<Pixels>, size: SliderSize, value: f32) -> Pixels {
-    let thumb = size.thumb();
-    area.left() + thumb / 2.0 + (area.size.width - thumb) * value.clamp(0.0, 1.0)
-}
-
-/// Slider value for a horizontal position, in whole percents.
-fn value_at(area: Bounds<Pixels>, size: SliderSize, x: Pixels) -> f32 {
-    let thumb = size.thumb();
-    let travel = area.size.width - thumb;
-    if travel <= px(0.0) {
-        return 0.0;
-    }
-    whole_percent((x - area.left() - thumb / 2.0) / travel)
-}
-
-fn whole_percent(value: f32) -> f32 {
-    (value.clamp(0.0, 1.0) * 100.0).round() / 100.0
-}
-
-fn change_for_key(key: &str) -> Option<Change> {
+/// `max` is the value at the right end of the track.
+fn change_for_key(key: &str, max: f32) -> Option<Change> {
     Some(match key {
         "right" | "up" => Change::By(STEP),
         "left" | "down" => Change::By(-STEP),
         "pageup" => Change::By(LARGE_STEP),
         "pagedown" => Change::By(-LARGE_STEP),
         "home" => Change::To(0.0),
-        "end" => Change::To(1.0),
+        "end" => Change::To(max),
         _ => return None,
     })
 }
@@ -616,9 +669,24 @@ mod tests {
         Bounds::new(point(px(10.0), px(0.0)), size(px(214.0), px(20.0)))
     }
 
+    /// Ends at 100 %, as every slider does without the boost.
+    const ROW: Scale = Scale {
+        size: SliderSize::Row,
+        max: 1.0,
+    };
+    const MASTER: Scale = Scale {
+        size: SliderSize::Master,
+        max: 1.0,
+    };
+    /// Goes on to 200 %.
+    const BOOSTED: Scale = Scale {
+        size: SliderSize::Row,
+        max: 2.0,
+    };
+
     #[test]
     fn pointer_positions_map_to_values() {
-        let at = |x: f32| value_at(area(), SliderSize::Row, px(x));
+        let at = |x: f32| ROW.value_at(area(), px(x));
         assert_eq!(at(17.0), 0.0); // Center of the thumb at the left end.
         assert_eq!(at(117.0), 0.5);
         assert_eq!(at(217.0), 1.0);
@@ -627,17 +695,84 @@ mod tests {
     }
 
     #[test]
+    fn a_boosted_track_is_even_from_nothing_to_twice_as_loud() {
+        let at = |x: f32| BOOSTED.value_at(area(), px(x));
+        assert_eq!(at(17.0), 0.0);
+        assert_eq!(at(67.0), 0.5);
+        assert_eq!(at(117.0), 1.0, "100 % is in the middle");
+        assert_eq!(at(118.0), 1.01, "a pixel is a percent here");
+        assert_eq!(at(167.0), 1.5);
+        assert_eq!(at(217.0), 2.0);
+        assert_eq!(at(-500.0), 0.0);
+        assert_eq!(at(5000.0), 2.0);
+        // And the thumb is where the pointer has put it.
+        for (value, x) in [(0.0, 17.0), (0.5, 67.0), (1.0, 117.0), (2.0, 217.0)] {
+            assert_eq!(BOOSTED.thumb_center(area(), value), px(x), "{value}");
+        }
+        assert_eq!(BOOSTED.thumb_center(area(), 2.6), px(217.0));
+        assert_eq!(ROW.thumb_center(area(), 1.6), px(217.0), "never beyond");
+    }
+
+    #[test]
+    fn only_a_track_that_goes_beyond_full_has_a_mark_there() {
+        assert_eq!(ROW.full_mark(area()), None);
+        assert_eq!(MASTER.full_mark(area()), None);
+        assert_eq!(BOOSTED.full_mark(area()), Some(px(117.0)));
+        let master = Scale {
+            size: SliderSize::Master,
+            max: 2.0,
+        };
+        // Where the middle of the thumb is at 100 %.
+        assert_eq!(master.full_mark(area()), Some(px(117.0)));
+        assert_eq!(
+            master.full_mark(area()),
+            Some(master.thumb_center(area(), 1.0))
+        );
+    }
+
+    #[test]
     fn a_collapsed_slider_does_not_divide_by_zero() {
         let empty = Bounds::new(point(px(0.0), px(0.0)), size(px(0.0), px(20.0)));
-        assert_eq!(value_at(empty, SliderSize::Master, px(5.0)), 0.0);
+        assert_eq!(MASTER.value_at(empty, px(5.0)), 0.0);
+        assert_eq!(BOOSTED.value_at(empty, px(5.0)), 0.0);
     }
 
     #[test]
     fn keys_step_or_jump() {
-        assert_eq!(change_for_key("right"), Some(Change::By(0.02)));
-        assert_eq!(change_for_key("pagedown"), Some(Change::By(-0.10)));
-        assert_eq!(change_for_key("home"), Some(Change::To(0.0)));
-        assert_eq!(change_for_key("a"), None);
+        assert_eq!(change_for_key("right", 1.0), Some(Change::By(0.02)));
+        assert_eq!(change_for_key("pagedown", 1.0), Some(Change::By(-0.10)));
+        assert_eq!(change_for_key("home", 1.0), Some(Change::To(0.0)));
+        assert_eq!(change_for_key("end", 1.0), Some(Change::To(1.0)));
+        assert_eq!(change_for_key("a", 1.0), None);
+        // Only the end is somewhere else with the boost.
+        assert_eq!(change_for_key("end", 2.0), Some(Change::To(2.0)));
+        assert_eq!(change_for_key("home", 2.0), Some(Change::To(0.0)));
+        assert_eq!(change_for_key("right", 2.0), Some(Change::By(0.02)));
+    }
+
+    #[test]
+    fn the_end_of_the_track_is_never_before_full() {
+        let end = |max| Scale::new(SliderSize::Row, max).max;
+        assert_eq!(end(1.0), 1.0);
+        assert_eq!(end(2.0), 2.0);
+        for nonsense in [0.0, -1.0, 0.5, f32::NAN, f32::INFINITY] {
+            assert_eq!(end(nonsense), 1.0, "{nonsense}");
+        }
+    }
+
+    #[test]
+    fn a_drag_on_a_boosted_track_follows_the_pointer_too() {
+        // The thumb of 100 % spans 110 to 124 there.
+        let at = |x: f32| point(px(x), px(10.0));
+        let (drag, jump) = Drag::begin(area(), BOOSTED, 1.003, at(121.0));
+        assert_eq!(jump, None);
+        assert_eq!(drag.value(area(), BOOSTED, at(121.0)), 1.003);
+        assert_eq!(drag.value(area(), BOOSTED, at(141.0)), 1.2);
+        assert_eq!(drag.value(area(), BOOSTED, at(101.0)), 0.8);
+        assert_eq!(drag.value(area(), BOOSTED, at(900.0)), 2.0);
+        // A press on the track beyond the mark jumps above 100 %.
+        let (_, jump) = Drag::begin(area(), BOOSTED, 0.5, at(167.0));
+        assert_eq!(jump, Some(1.5));
     }
 
     #[test]
@@ -645,21 +780,21 @@ mod tests {
         // The thumb of 50 % spans 110 to 124.
         let at = |x: f32| point(px(x), px(10.0));
         for x in [111.0, 117.0, 123.0] {
-            let (drag, jump) = Drag::begin(area(), SliderSize::Row, 0.503, at(x));
+            let (drag, jump) = Drag::begin(area(), ROW, 0.503, at(x));
             assert_eq!(jump, None);
-            assert_eq!(drag.value(area(), SliderSize::Row, at(x)), 0.503);
+            assert_eq!(drag.value(area(), ROW, at(x)), 0.503);
             // The thumb then follows by exactly as much as the pointer moves.
-            assert_eq!(drag.value(area(), SliderSize::Row, at(x + 20.0)), 0.6);
-            assert_eq!(drag.value(area(), SliderSize::Row, at(x - 20.0)), 0.4);
+            assert_eq!(drag.value(area(), ROW, at(x + 20.0)), 0.6);
+            assert_eq!(drag.value(area(), ROW, at(x - 20.0)), 0.4);
         }
     }
 
     #[test]
     fn pressing_the_track_jumps_there() {
         let press = point(px(157.0), px(10.0));
-        let (drag, jump) = Drag::begin(area(), SliderSize::Row, 0.5, press);
+        let (drag, jump) = Drag::begin(area(), ROW, 0.5, press);
         assert_eq!(jump, Some(0.7));
-        assert_eq!(drag.value(area(), SliderSize::Row, press), 0.7);
+        assert_eq!(drag.value(area(), ROW, press), 0.7);
     }
 
     #[test]
@@ -667,7 +802,7 @@ mod tests {
         let target = Target::Device { device: "a".into() };
         let mut state = SliderState::new(target);
         assert_eq!(state.release(), None, "nothing was held");
-        let drag = Drag::begin(area(), SliderSize::Master, 0.5, point(px(117.0), px(10.0))).0;
+        let drag = Drag::begin(area(), MASTER, 0.5, point(px(117.0), px(10.0))).0;
         state.grab(drag);
         assert_eq!(state.release(), Some(false), "a click on the thumb");
         state.grab(drag);
@@ -739,7 +874,7 @@ mod tests {
         state.retarget(&Target::Device { device: "b".into() });
         assert!(!state.release_key("right"));
         state.press_key("right", false, true);
-        state.grab(Drag::begin(area(), SliderSize::Master, 0.5, point(px(117.0), px(10.0))).0);
+        state.grab(Drag::begin(area(), MASTER, 0.5, point(px(117.0), px(10.0))).0);
         assert!(!state.release_key("right"));
 
         // Pressed again, it starts over.
@@ -753,7 +888,7 @@ mod tests {
         let device = |id: &str| Target::Device { device: id.into() };
         let mut state = SliderState::new(device("a"));
         let press = point(px(157.0), px(10.0));
-        state.drag = Some(Drag::begin(area(), SliderSize::Master, 0.5, press).0);
+        state.drag = Some(Drag::begin(area(), MASTER, 0.5, press).0);
         state.wheel.push(0.3);
         state.retarget(&device("a"));
         assert!(state.drag.is_some(), "the same device goes on");

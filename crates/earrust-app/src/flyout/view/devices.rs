@@ -338,9 +338,11 @@ impl FlyoutView {
     }
 
     pub(super) fn numeral(&self, cx: &App) -> Option<AnyElement> {
-        let device = self.mixer.read(cx).default_device(Flow::Output)?;
+        let mixer = self.mixer.read(cx);
+        let device = mixer.default_device(Flow::Output)?;
         let numeral = Numeral {
             volume: device.volume,
+            max: mixer.max_volume(&target(device)),
             muted: device.muted,
         };
         Some(numeral.into_any_element())
@@ -352,11 +354,13 @@ impl FlyoutView {
     }
 
     pub(super) fn output_controls(&self, cx: &App) -> Option<AnyElement> {
-        let device = self.mixer.read(cx).default_device(Flow::Output)?;
+        let mixer = self.mixer.read(cx);
+        let device = mixer.default_device(Flow::Output)?;
         let target = target(device);
         let controls = OutputControls {
             name: SharedString::from(device_name::split(&device.name).0.to_owned()),
             volume: device.volume,
+            max: mixer.max_volume(&target),
             muted: device.muted,
             focus: self.output.volume_focus.clone(),
             target: target.clone(),
@@ -593,6 +597,7 @@ impl FlyoutView {
             name: SharedString::from(device.name.clone()),
             is_input: device.flow == Flow::Input,
             volume: device.volume,
+            max: self.mixer.read(cx).max_volume(&target),
             muted: device.muted,
             is_for_calls: device.is_default_communications,
             focus: if is_unfolded {

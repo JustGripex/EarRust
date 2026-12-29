@@ -26,6 +26,8 @@ pub struct AppRow {
     pub name: SharedString,
     pub avatar: Avatar,
     pub volume: f32,
+    /// Where the slider ends.
+    pub max: f32,
     pub muted: bool,
     pub playing: bool,
     pub live: Rc<LiveSpot>,
@@ -105,6 +107,7 @@ impl RenderOnce for AppRow {
             self.target,
             self.on_volume,
         )
+        .max(self.max)
         .muted(muted)
         .live(self.live)
         .in_list(self.list);
@@ -174,6 +177,7 @@ impl RenderOnce for AppRow {
             )
             .child(Percent {
                 volume: self.volume,
+                max: self.max,
                 muted,
             })
             .child(MuteButton::new("mute", muted, mute_label, self.on_mute))
