@@ -146,7 +146,7 @@ impl<'a> Worker<'a> {
             if shared.stopped() {
                 return Ok(());
             }
-            for sources in shared.take() {
+            for sources in passes(shared.take()) {
                 self.apply(&sources);
             }
             self.finish_openings();
@@ -234,6 +234,23 @@ impl<'a> Worker<'a> {
     }
 }
 
+/// The lists that came since the thread last looked, as they are applied:
+/// each without the processes that the newest one does not name.
+///
+/// Such a process is dropped in the end whatever the lists before say. Named
+/// in one of them only, it would be asked a capture of that the next step
+/// takes away again while Windows is still opening it.
+fn passes(lists: Vec<Vec<Source>>) -> Vec<Vec<Source>> {
+    let Some(newest) = lists.last().cloned() else {
+        return lists;
+    };
+    let stays = |source: &Source| newest.iter().any(|named| named.pid == source.pid);
+    lists
+        .into_iter()
+        .map(|list| list.into_iter().filter(stays).collect())
+        .collect()
+}
+
 /// The sources without those that a later one in the list replaces: a process
 /// that is named twice is played once, as it was named last.
 fn distinct(sources: &[Source]) -> impl Iterator<Item = Source> {
@@ -280,6 +297,33 @@ mod tests {
         // No sources at all is a list too, and ends every boost.
         shared.want(Vec::new());
         assert_eq!(shared.take(), [Vec::new()]);
+    }
+
+    #[test]
+    fn a_process_the_newest_list_drops_is_not_started_on_the_way() {
+        assert!(passes(Vec::new()).is_empty());
+        assert_eq!(passes(vec![vec![source(1, 1.5)]]), [vec![source(1, 1.5)]]);
+        let lists = vec![
+            vec![source(1, 1.0), source(2, 2.0)],
+            vec![source(2, 2.5)],
+            vec![source(1, 1.0), source(2, 2.5), source(3, 3.0)],
+            vec![source(2, 2.0), source(1, 1.5)],
+        ];
+        assert_eq!(
+            passes(lists),
+            [
+                vec![source(1, 1.0), source(2, 2.0)],
+                // 1 is still cut here and captured anew in the next step.
+                vec![source(2, 2.5)],
+                vec![source(1, 1.0), source(2, 2.5)],
+                vec![source(2, 2.0), source(1, 1.5)],
+            ]
+        );
+        // What the newest list ends is ended at the first step.
+        assert_eq!(
+            passes(vec![vec![source(1, 1.0), source(2, 2.0)], Vec::new()]),
+            [Vec::new(), Vec::new()]
+        );
     }
 
     #[test]
