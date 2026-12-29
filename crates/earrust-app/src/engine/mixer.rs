@@ -437,10 +437,11 @@ impl Mixer {
         if self.status != Status::Ready {
             // A request made while the engine was away got lost.
             self.peaks_requested = false;
-            // An engine starts without the boost, so only "on" is news to it.
-            if self.boost {
-                self.bridge.send(Command::SetBoost(true));
-            }
+            // An engine has to hear it either way. Until it does, it leaves
+            // alone what a boost before it has turned down: it could be the
+            // work of another copy that is still running. Told "off", it
+            // gives an app back the sound that a crash has left turned down.
+            self.bridge.send(Command::SetBoost(self.boost));
         }
         self.status = Status::Ready;
         self.outputs = snapshot.devices;
@@ -570,10 +571,15 @@ mod tests {
         })
     }
 
+    /// A mixer that has heard from its engine, with the commands it sends
+    /// from now on. What it tells an engine that has just come up is not
+    /// among them; `an_engine_that_has_just_started_is_told_about_the_boost`
+    /// is about that.
     fn mixer(snapshot: Update) -> (Mixer, Receiver<Command>) {
         let (bridge, commands) = Bridge::detached();
         let mut mixer = Mixer::new(bridge);
         mixer.apply(snapshot);
+        commands.try_iter().count();
         (mixer, commands)
     }
 
@@ -789,11 +795,15 @@ mod tests {
             commands.try_iter().collect::<Vec<_>>(),
             [Command::SetBoost(true)]
         );
-        // "Off" is what it starts with.
+        // "Off" is news to it as well: only then does it repair what a
+        // boost that ended badly has left turned down.
         mixer.apply(Update::Unavailable);
         assert!(mixer.apply_boost(false));
         mixer.apply(outputs(vec![device("d", 0.5, true)]));
-        assert_eq!(commands.try_iter().count(), 0);
+        assert_eq!(
+            commands.try_iter().collect::<Vec<_>>(),
+            [Command::SetBoost(false)]
+        );
     }
 
     #[test]
