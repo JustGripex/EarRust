@@ -438,11 +438,16 @@ start. So a new version may add to them, but what is there keeps its meaning.
   an app alone. During an update the old and the new version run side by side: with another name
   each would take what the other has turned down for left behind and make it loud again.
 - **A level above 0 and below 0.00001** in the volume that Windows keeps for an app means "turned
-  down by a boost", and nothing else; the boost writes 0.000001. Windows remembers that level after
-  EarRust has ended, so every later version has to go on recognising it and give such an app its
-  sound back when it is not boosting it. A version that wrote 0 or muted instead could not be told
-  from the user having done so, and one that read the range differently would leave apps silent
-  that an older version has turned down.
+  down by a boost", and nothing else. Windows remembers that level after EarRust has ended, so every
+  later version has to go on recognising it and give such an app its sound back when it is not
+  boosting it. A version that wrote 0 or muted instead could not be told from the user having done
+  so, and one that read the range differently would leave apps silent that an older version has
+  turned down.
+- **Where in that range the level lies says what the app was set to**: the boost writes
+  0.000001 + 0.000008 × the level, with the level between 0 and 1. A version that ends without
+  putting the levels back, because it crashed or was ended from outside, leaves nothing else to
+  tell the next one. Read differently, an app that somebody had set to 10 % would come back at
+  another level, possibly a much louder one.
 
 ### Waiting times
 
