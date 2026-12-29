@@ -383,7 +383,8 @@ impl Backend for DemoMixer {
             Command::PollPeaks { .. }
             | Command::QueryRoute { .. }
             | Command::Refresh
-            | Command::Changed => Some(()),
+            | Command::Changed
+            | Command::Quit => Some(()),
         }
         .ok_or(Failure::Rejected)
     }

@@ -180,6 +180,12 @@ impl Mixer {
         }
     }
 
+    /// Stops the engine and waits for it, see [`Bridge::shut_down`]. Nothing
+    /// that is asked of the mixer afterwards has any effect.
+    pub fn shut_down(&self) {
+        self.bridge.shut_down();
+    }
+
     /// The latest peaks of the devices that are being watched.
     pub fn peaks(&self) -> &[DevicePeak] {
         &self.peaks
