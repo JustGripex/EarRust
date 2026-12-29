@@ -433,6 +433,16 @@ start. So a new version may add to them, but what is there keeps its meaning.
   that is running can be older or newer than the one that was started.
 - **`WM_CLOSE` to that window quits EarRust.** A setup or an uninstall asks a running copy to quit
   this way, whatever version it is, and waits about ten seconds for it. All releases so far do quit.
+- **The mutex** `Local\EarRust.Boost` says which copy manages the volume boost. Only the copy that
+  holds it turns the own sound of a boosted app down and puts it back; every other copy leaves such
+  an app alone. During an update the old and the new version run side by side: with another name
+  each would take what the other has turned down for left behind and make it loud again.
+- **A level above 0 and below 0.00001** in the volume that Windows keeps for an app means "turned
+  down by a boost", and nothing else; the boost writes 0.000001. Windows remembers that level after
+  EarRust has ended, so every later version has to go on recognising it and give such an app its
+  sound back when it is not boosting it. A version that wrote 0 or muted instead could not be told
+  from the user having done so, and one that read the range differently would leave apps silent
+  that an older version has turned down.
 
 ### Waiting times
 
