@@ -11,6 +11,7 @@
 #![cfg(windows)]
 
 mod app_info;
+mod boost;
 mod com;
 mod engine;
 mod error;

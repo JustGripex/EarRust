@@ -50,7 +50,10 @@ pub struct DeviceInfo {
     /// Windows endpoint id (`{0.0.0.00000000}.{guid}`).
     pub id: String,
     pub name: String,
-    /// Linear scalar master volume, 0.0–1.0.
+    /// Linear scalar master volume: 0.0–1.0, or up to
+    /// [`MAX_BOOST`](crate::volume::MAX_BOOST) on a playback device while
+    /// [boost](crate::AudioEngine::set_boost) is on. Above 1.0 the endpoint
+    /// is at 1.0 and the rest is added to its apps by a booster.
     pub volume: f32,
     pub muted: bool,
     pub flow: Flow,
@@ -110,7 +113,10 @@ pub struct AppInfo {
     pub display_name: String,
     pub exe_path: Option<PathBuf>,
     pub pids: Vec<u32>,
-    /// Linear scalar volume of the loudest session, 0.0–1.0.
+    /// Linear scalar volume of the loudest session, 0.0–1.0. On a playback
+    /// device it can be up to [`MAX_BOOST`](crate::volume::MAX_BOOST) while
+    /// [boost](crate::AudioEngine::set_boost) is on: then the loudest session
+    /// counts as 1.0 and a booster adds the rest.
     pub volume: f32,
     /// `true` only when every session of the app is muted.
     pub muted: bool,
@@ -138,6 +144,7 @@ pub enum AudioEvent {
     DevicesChanged,
     /// The default device of a flow (multimedia role) is now a different one.
     DefaultDeviceChanged { flow: Flow, device_id: Option<String> },
+    /// `volume` is what [`DeviceInfo::volume`] is now, so it can be above 1.0.
     DeviceVolumeChanged { device_id: String, volume: f32, muted: bool },
     /// The app list of a device, or the level/state of one of its apps, changed.
     AppsChanged { device_id: String },

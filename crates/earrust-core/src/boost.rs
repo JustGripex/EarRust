@@ -1,0 +1,891 @@
+//! The decisions of the volume boost, free of COM so that they can be tested.
+//!
+//! Windows knows no level above 1.0. What lies above is played by a
+//! [`Booster`](earrust_boost::Booster): it captures an app, amplifies the copy
+//! and plays it, while the engine turns the app's own sessions down to a level
+//! nobody hears, the [`MARKER`]. This module decides who is played that way,
+//! how loud, and what a level that Windows reports means. The engine only
+//! carries it out.
+
+use std::collections::HashMap;
+
+use earrust_boost::MAX_GAIN;
+
+use crate::volume::MAX_BOOST;
+
+/// The level of a session while a booster plays its app, about -120 dB.
+///
+/// Neither zero nor mute, on purpose: Windows remembers the level of an app
+/// beyond the life of its session and of this program. This one can be told
+/// from every level a person chose, so an engine that finds it later knows
+/// that it has to be put right.
+pub(crate) const MARKER: f32 = 1.0e-6;
+
+/// Above zero and below this a level is read as the marker, which need not
+/// come back from Windows bit for bit.
+const MARKER_LIMIT: f32 = 1.0e-5;
+
+pub(crate) fn is_marker(volume: f32) -> bool {
+    volume > 0.0 && volume < MARKER_LIMIT
+}
+
+/// The level as it is written to a session that is not silenced. One that
+/// would read as the marker is as good as silence and written as that, so
+/// that a level somebody chose is never taken for one that needs repair.
+pub(crate) fn written(volume: f32) -> f32 {
+    if is_marker(volume) { 0.0 } else { volume }
+}
+
+/// What the host of the engine has said about the boost.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) enum Mode {
+    /// Nothing yet. Then this engine is not the one that sets markers, and one
+    /// that it finds may belong to an EarRust that is boosting right now, in
+    /// another process: it is left alone and the engine works as it did before
+    /// there was a boost.
+    #[default]
+    Untold,
+    /// No level above 1.0; markers that were left behind are put right.
+    Off,
+    On,
+}
+
+impl Mode {
+    pub(crate) fn told(enabled: bool) -> Self {
+        if enabled { Self::On } else { Self::Off }
+    }
+
+    /// Whether a marker is ours to recognize, to set and to put right.
+    pub(crate) fn owns_markers(self) -> bool {
+        self != Self::Untold
+    }
+
+    pub(crate) fn allows_boost(self) -> bool {
+        self == Self::On
+    }
+}
+
+/// The highest level that can be asked for.
+pub(crate) fn limit(boostable: bool) -> f32 {
+    if boostable { MAX_BOOST } else { 1.0 }
+}
+
+/// Splits the level asked for a device into what its endpoint is set to and
+/// the factor that the booster adds on top, which is 1.0 for none. `None`
+/// when the level is not a finite number.
+pub(crate) fn split_device_level(level: f32, limit: f32) -> Option<(f32, f32)> {
+    let level = clamp_level(level, limit)?;
+    Some((level.min(1.0), level.max(1.0)))
+}
+
+/// The level of a device as it is reported. A level that Windows or the user
+/// changed from outside leaves the factor alone, so both can be off 1.0.
+pub(crate) fn device_level(scalar: f32, factor: f32) -> f32 {
+    scalar * factor
+}
+
+/// Splits the level asked for an app into the level its loudest session gets
+/// and, if it lies above 1.0, the level that is kept beside the sessions.
+/// `None` when the level is not a finite number.
+pub(crate) fn split_app_level(level: f32, limit: f32) -> Option<(f32, Option<f32>)> {
+    let level = clamp_level(level, limit)?;
+    Some((level.min(1.0), (level > 1.0).then_some(level)))
+}
+
+fn clamp_level(level: f32, limit: f32) -> Option<f32> {
+    level.is_finite().then(|| level.clamp(0.0, limit))
+}
+
+/// The level of an app as it is reported: that of its loudest session, unless
+/// one above 1.0 is kept for it.
+pub(crate) fn app_level(group: f32, above: Option<f32>) -> f32 {
+    above.filter(|&level| level > 1.0).unwrap_or(group)
+}
+
+/// Whether the sound of a process can be captured at all. System sounds
+/// belong to no process, and a process whose capture has failed is not asked
+/// again as long as it is listed in `refused`.
+pub(crate) fn can_capture(pid: u32, is_system_sounds: bool, refused: &[u32]) -> bool {
+    pid != 0 && !is_system_sounds && !refused.contains(&pid)
+}
+
+/// Whether an app is played by the booster rather than by itself: only where
+/// that is allowed and possible, and only when its own level or that of its
+/// device asks for more than Windows can give.
+pub(crate) fn is_boosted(allowed: bool, capturable: bool, level: f32, factor: f32) -> bool {
+    allowed && capturable && (level > 1.0 || factor > 1.0)
+}
+
+// The loudest app on the loudest device still fits into what a booster plays.
+const _: () = assert!(MAX_BOOST * MAX_BOOST <= MAX_GAIN);
+
+/// How much louder or quieter than captured the booster plays an app. The
+/// capture hears an app before its level and its mute are applied, so both
+/// are in here: a muted app is still captured, and played at nothing.
+pub(crate) fn gain(level: f32, factor: f32, muted: bool) -> f32 {
+    if muted { 0.0 } else { (level * factor).clamp(0.0, MAX_GAIN) }
+}
+
+/// The level for a session that was found at the marker without a booster
+/// playing it: that of its app as far as the app is known, and else full
+/// level, which is what Windows gives an app it has never seen. Never one
+/// that would be found as a marker again.
+pub(crate) fn repair_level(known: Option<f32>) -> f32 {
+    known.filter(|level| level.is_finite()).map_or(1.0, |level| written(level.clamp(0.0, 1.0)))
+}
+
+/// What the level means that Windows reports for a session.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) enum ReadBack {
+    /// What we know already.
+    Known,
+    /// The marker, though we do not silence this session: left behind by a
+    /// crash or by an earlier session of the app, and to be put right.
+    StrayMarker,
+    /// A level that somebody else has set, in another mixer.
+    Taken(f32),
+}
+
+/// Judges the level `reported` for a session of which we know the level
+/// `logical`, the one it has for the user, and whether it is `marked`, that
+/// is: whether Windows holds the marker for it as far as we know.
+pub(crate) fn read_back(reported: f32, marked: bool, logical: f32, owns_markers: bool) -> ReadBack {
+    if owns_markers && is_marker(reported) {
+        // A marker says nothing about the level: it must never become one.
+        return if marked { ReadBack::Known } else { ReadBack::StrayMarker };
+    }
+    if marked || (reported != logical && reported != written(logical)) {
+        ReadBack::Taken(reported)
+    } else {
+        ReadBack::Known
+    }
+}
+
+/// The levels of apps that their sessions cannot hold: a level above 1.0,
+/// which Windows does not have, and the level of an app that has no session
+/// left but may have left the marker behind in what Windows remembers of it.
+///
+/// For an app with sessions there is an entry exactly when its level is above
+/// 1.0. The entry of an app without sessions waits for its return.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub(crate) struct AppLevels(HashMap<String, f32>);
+
+impl AppLevels {
+    pub(crate) fn get(&self, key: &str) -> Option<f32> {
+        self.0.get(key).copied()
+    }
+
+    /// The level of an app if it is above 1.0.
+    pub(crate) fn above(&self, key: &str) -> Option<f32> {
+        self.get(key).filter(|&level| level > 1.0)
+    }
+
+    pub(crate) fn is_empty(&self) -> bool {
+        self.0.is_empty()
+    }
+
+    /// The app was set through us: `above` is what [`split_app_level`] gave.
+    pub(crate) fn choose(&mut self, key: &str, above: Option<f32>) {
+        match above {
+            Some(level) => self.0.insert(key.to_owned(), level),
+            None => self.0.remove(key),
+        };
+    }
+
+    /// The level of the app is that of its sessions again, because somebody
+    /// else set it or because the app cannot be boosted any more.
+    pub(crate) fn forget(&mut self, key: &str) {
+        self.0.remove(key);
+    }
+
+    /// The last session of an app went while it was silenced. Its level is
+    /// kept for the session that finds the marker.
+    pub(crate) fn park(&mut self, key: &str, level: f32) {
+        self.0.insert(key.to_owned(), level);
+    }
+
+    /// A session of the app is there again and holds its level from now on. A
+    /// level above 1.0 stays: the app is to be boosted as it was.
+    pub(crate) fn unpark(&mut self, key: &str) {
+        if self.above(key).is_none() {
+            self.0.remove(key);
+        }
+    }
+
+    /// No level is above 1.0 any more. An app that waits with such a level
+    /// comes back at 1.0, which is also what a marker without an entry is
+    /// repaired to. Returns whether there was such a level.
+    pub(crate) fn end_boost(&mut self) -> bool {
+        let before = self.0.len();
+        self.0.retain(|_, level| *level <= 1.0);
+        self.0.len() != before
+    }
+
+    /// What is worth keeping when the device goes away, for its return: the
+    /// levels of the apps that wait, and of those that are `silenced` now and
+    /// may not get their level back in time. For the device the boost is over.
+    pub(crate) fn for_return(&self, silenced: impl IntoIterator<Item = (String, f32)>) -> Self {
+        let mut kept = self.clone();
+        kept.end_boost();
+        kept.0.extend(silenced.into_iter().map(|(key, level)| (key, level.min(1.0))));
+        kept
+    }
+}
+
+/// A process with a session on the device that could be captured.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) struct Candidate {
+    pub(crate) pid: u32,
+    /// What [`gain`] gives for its app.
+    pub(crate) gain: f32,
+    /// Whether its app is to be boosted, see [`is_boosted`].
+    pub(crate) wanted: bool,
+}
+
+/// One source of a booster and the candidates whose sound it carries.
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) struct Planned {
+    /// The process that is named to the booster.
+    pub(crate) pid: u32,
+    pub(crate) gain: f32,
+    /// The candidates in its process tree, itself included.
+    pub(crate) covers: Vec<u32>,
+}
+
+/// Decides which processes are named to the booster.
+///
+/// A capture takes a process together with everything it started, and there
+/// is no way to capture one process alone. Naming a launcher and the game it
+/// started would therefore play the game twice. So only the top of each family
+/// is named: a wanted process none of whose ancestors is wanted.
+///
+/// Its capture carries every candidate below it, wanted or not, and has one
+/// gain for all of them: the largest among them, so that none gets quieter
+/// than it was asked to be. A candidate that is covered without being wanted
+/// has to be silenced like the others, or it would be heard twice.
+///
+/// `lineage` returns a process and its ancestors, the nearest first, as
+/// [`ProcessTable::ancestors`](earrust_boost::ProcessTable::ancestors) does.
+pub(crate) fn plan(candidates: &[Candidate], lineage: impl Fn(u32) -> Vec<u32>) -> Vec<Planned> {
+    let wanted = |pid: u32| candidates.iter().any(|c| c.pid == pid && c.wanted);
+    let mut planned: Vec<Planned> = Vec::new();
+    for candidate in candidates {
+        let line = lineage(candidate.pid);
+        // The line may not know the process itself, which is then its own top.
+        let top = line.iter().rev().copied().find(|&pid| wanted(pid)).or(candidate.wanted.then_some(candidate.pid));
+        let Some(top) = top else { continue };
+        match planned.iter_mut().find(|source| source.pid == top) {
+            Some(source) => {
+                source.gain = source.gain.max(candidate.gain);
+                source.covers.push(candidate.pid);
+            }
+            None => planned.push(Planned { pid: top, gain: candidate.gain, covers: vec![candidate.pid] }),
+        }
+    }
+    planned
+}
+
+/// The sources of one booster: which are planned, and how far each has come.
+///
+/// A source goes through three steps. It is planned and named to the booster;
+/// the booster reports that it has started; and a moment later, when its copy
+/// can be heard, the sessions it covers are silenced. Before that last step
+/// the app plays by itself, so that a capture which never starts costs it
+/// nothing.
+#[derive(Debug, Default)]
+pub(crate) struct Sources {
+    /// The candidates the plan was made for, without their gains and sorted.
+    grouped: Vec<(u32, bool)>,
+    planned: Vec<Planned>,
+    started: Vec<Started>,
+    tickets: u64,
+}
+
+#[derive(Debug)]
+struct Started {
+    pid: u32,
+    /// Tells this start from an earlier one of the same process.
+    ticket: u64,
+    audible: bool,
+}
+
+impl Sources {
+    /// Whether the families have to be looked up again, because the processes
+    /// or what is wanted of them changed. A new gain alone does not need it.
+    pub(crate) fn needs_lineage(&self, candidates: &[Candidate]) -> bool {
+        footprint(candidates) != self.grouped
+    }
+
+    /// Plans anew, see [`plan`]. A source that is not planned any more has not
+    /// started either: named again later, it starts again.
+    pub(crate) fn regroup(&mut self, candidates: &[Candidate], lineage: impl Fn(u32) -> Vec<u32>) {
+        self.planned = plan(candidates, lineage);
+        self.grouped = footprint(candidates);
+        let Self { planned, started, .. } = self;
+        started.retain(|start| planned.iter().any(|source| source.pid == start.pid));
+    }
+
+    /// Takes over new gains for the families as they are.
+    pub(crate) fn regain(&mut self, candidates: &[Candidate]) {
+        for source in &mut self.planned {
+            let covered = candidates.iter().filter(|c| source.covers.contains(&c.pid));
+            source.gain = covered.map(|c| c.gain).fold(0.0, f32::max);
+        }
+    }
+
+    pub(crate) fn planned(&self) -> &[Planned] {
+        &self.planned
+    }
+
+    /// The booster reports that the capture of `pid` plays. Returns the ticket
+    /// to hand to [`audible`](Self::audible) once the copy can be heard, or
+    /// `None` if the source is not planned any more or has started already.
+    pub(crate) fn start(&mut self, pid: u32) -> Option<u64> {
+        let planned = self.planned.iter().any(|source| source.pid == pid);
+        if !planned || self.started.iter().any(|start| start.pid == pid) {
+            return None;
+        }
+        self.tickets += 1;
+        self.started.push(Started { pid, ticket: self.tickets, audible: false });
+        Some(self.tickets)
+    }
+
+    /// The copy of the source can be heard by now. Returns whether that is
+    /// news: a ticket of a start that has been given up meanwhile is not.
+    pub(crate) fn audible(&mut self, pid: u32, ticket: u64) -> bool {
+        let start = self.started.iter_mut().find(|start| start.pid == pid && start.ticket == ticket);
+        start.is_some_and(|start| !std::mem::replace(&mut start.audible, true))
+    }
+
+    /// The booster reports that the capture of `pid` failed. Returns whether
+    /// the source was planned; if so, nothing it covers is silenced any more.
+    pub(crate) fn fail(&mut self, pid: u32) -> bool {
+        self.started.retain(|start| start.pid != pid);
+        self.planned.iter().any(|source| source.pid == pid)
+    }
+
+    /// Whether the sessions of `pid` are to be at the marker: exactly while a
+    /// source that covers it can be heard.
+    pub(crate) fn silences(&self, pid: u32) -> bool {
+        let audible = |source: &Planned| self.started.iter().any(|start| start.pid == source.pid && start.audible);
+        self.planned.iter().any(|source| source.covers.contains(&pid) && audible(source))
+    }
+
+    /// The booster is gone: nothing is planned and nothing has started.
+    pub(crate) fn clear(&mut self) {
+        self.grouped.clear();
+        self.planned.clear();
+        self.started.clear();
+    }
+}
+
+fn footprint(candidates: &[Candidate]) -> Vec<(u32, bool)> {
+    let mut footprint: Vec<_> = candidates.iter().map(|c| (c.pid, c.wanted)).collect();
+    footprint.sort_unstable();
+    footprint
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_marker_is_told_from_every_level_somebody_can_choose() {
+        assert!(is_marker(MARKER));
+        // Windows may hand it back a little off.
+        assert!(is_marker(MARKER * 0.5) && is_marker(MARKER * 5.0));
+        // The smallest step of a mixer is a hundredth; silence is silence.
+        for chosen in [0.0, 0.01, 0.005, 0.5, 1.0, MARKER_LIMIT] {
+            assert!(!is_marker(chosen), "{chosen}");
+        }
+        for nonsense in [-MARKER, f32::NAN, f32::INFINITY, f32::NEG_INFINITY] {
+            assert!(!is_marker(nonsense), "{nonsense}");
+        }
+        // Nobody hears it: 120 dB below full level.
+        assert!((20.0 * MARKER.log10() + 120.0).abs() < 0.01);
+    }
+
+    #[test]
+    fn no_level_is_written_that_would_read_as_the_marker() {
+        for level in [0.0, 0.01, 0.3, 1.0, MARKER_LIMIT] {
+            assert_eq!(written(level), level);
+        }
+        // A quiet session of an app that was turned far down.
+        for level in [MARKER, 4.0e-6, 9.9e-6] {
+            assert_eq!(written(level), 0.0);
+        }
+        for level in (0..=2000).map(|step| step as f32 / 1.0e6) {
+            assert!(!is_marker(written(level)), "{level}");
+        }
+    }
+
+    #[test]
+    fn an_engine_that_was_told_nothing_owns_no_marker() {
+        assert_eq!(Mode::default(), Mode::Untold);
+        assert!(!Mode::Untold.owns_markers() && !Mode::Untold.allows_boost());
+        assert_eq!(Mode::told(false), Mode::Off);
+        assert!(Mode::Off.owns_markers() && !Mode::Off.allows_boost());
+        assert_eq!(Mode::told(true), Mode::On);
+        assert!(Mode::On.owns_markers() && Mode::On.allows_boost());
+    }
+
+    #[test]
+    fn a_device_level_splits_into_endpoint_and_factor() {
+        let split = |level| split_device_level(level, limit(true));
+        assert_eq!(split(0.0), Some((0.0, 1.0)));
+        assert_eq!(split(0.4), Some((0.4, 1.0)));
+        assert_eq!(split(1.0), Some((1.0, 1.0)));
+        assert_eq!(split(1.5), Some((1.0, 1.5)));
+        assert_eq!(split(2.0), Some((1.0, 2.0)));
+        assert_eq!(split(7.0), Some((1.0, MAX_BOOST)));
+        assert_eq!(split(-1.0), Some((0.0, 1.0)));
+        for bad in [f32::NAN, f32::INFINITY, f32::NEG_INFINITY] {
+            assert_eq!(split(bad), None);
+        }
+        // What is reported is what was asked for.
+        for level in [0.0, 0.37, 1.0, 1.01, 1.5, 2.0] {
+            let (scalar, factor) = split(level).unwrap();
+            assert_eq!(device_level(scalar, factor), level);
+        }
+    }
+
+    #[test]
+    fn without_boost_a_device_stops_at_full_level() {
+        let split = |level| split_device_level(level, limit(false));
+        assert_eq!(split(0.4), Some((0.4, 1.0)));
+        assert_eq!(split(1.5), Some((1.0, 1.0)));
+        assert_eq!(split(f32::NAN), None);
+    }
+
+    #[test]
+    fn a_change_from_outside_keeps_the_factor() {
+        // 150 %, then two taps on the volume key of the keyboard.
+        let (_, factor) = split_device_level(1.5, limit(true)).unwrap();
+        assert_eq!(device_level(0.96, factor), 0.96 * 1.5);
+        assert_eq!(device_level(0.0, factor), 0.0);
+    }
+
+    #[test]
+    fn an_app_level_above_full_is_kept_beside_the_sessions() {
+        let split = |level| split_app_level(level, limit(true));
+        assert_eq!(split(0.0), Some((0.0, None)));
+        assert_eq!(split(0.6), Some((0.6, None)));
+        assert_eq!(split(1.0), Some((1.0, None)));
+        assert_eq!(split(1.25), Some((1.0, Some(1.25))));
+        assert_eq!(split(9.0), Some((1.0, Some(MAX_BOOST))));
+        assert_eq!(split(-0.1), Some((0.0, None)));
+        assert_eq!(split(f32::NAN), None);
+        // An app that cannot be boosted stops where Windows does.
+        assert_eq!(split_app_level(1.25, limit(false)), Some((1.0, None)));
+        assert_eq!(split_app_level(f32::INFINITY, limit(false)), None);
+    }
+
+    #[test]
+    fn an_app_reports_the_kept_level_only_above_full() {
+        assert_eq!(app_level(1.0, Some(1.7)), 1.7);
+        assert_eq!(app_level(0.3, None), 0.3);
+        // A level that only waits for the return of the app is not above.
+        assert_eq!(app_level(0.3, Some(0.8)), 0.3);
+        assert_eq!(app_level(0.3, Some(1.0)), 0.3);
+    }
+
+    #[test]
+    fn system_sounds_and_refused_processes_cannot_be_captured() {
+        assert!(can_capture(7, false, &[]));
+        assert!(can_capture(7, false, &[8, 9]));
+        assert!(!can_capture(7, false, &[8, 7]));
+        assert!(!can_capture(0, false, &[]));
+        assert!(!can_capture(0, true, &[]));
+        assert!(!can_capture(7, true, &[]), "system sounds that report a host process");
+    }
+
+    #[test]
+    fn an_app_is_boosted_only_when_a_level_asks_for_more_than_full() {
+        assert!(is_boosted(true, true, 1.2, 1.0));
+        assert!(is_boosted(true, true, 0.5, 1.5), "the device is boosted");
+        assert!(is_boosted(true, true, 0.0, 2.0));
+        assert!(!is_boosted(true, true, 1.0, 1.0));
+        assert!(!is_boosted(true, true, 0.3, 1.0));
+        assert!(!is_boosted(false, true, 1.2, 1.5), "boost is off");
+        assert!(!is_boosted(true, false, 1.2, 1.5), "it cannot be captured");
+    }
+
+    #[test]
+    fn the_gain_is_the_level_of_the_app_times_the_factor_of_the_device() {
+        assert_eq!(gain(1.5, 1.0, false), 1.5);
+        assert_eq!(gain(0.5, 1.5, false), 0.75);
+        assert_eq!(gain(2.0, 2.0, false), 4.0);
+        assert_eq!(gain(0.0, 2.0, false), 0.0);
+        // The capture does not hear the mute of the app.
+        assert_eq!(gain(2.0, 2.0, true), 0.0);
+        assert_eq!(gain(9.0, 9.0, false), MAX_GAIN);
+        assert_eq!(gain(-1.0, 1.0, false), 0.0);
+    }
+
+    #[test]
+    fn the_loudest_boost_is_not_cut_by_the_booster() {
+        assert_eq!(gain(MAX_BOOST, MAX_BOOST, false), MAX_BOOST * MAX_BOOST);
+    }
+
+    #[test]
+    fn a_stray_marker_is_repaired_to_the_level_of_its_app() {
+        assert_eq!(repair_level(Some(0.4)), 0.4);
+        assert_eq!(repair_level(Some(0.0)), 0.0);
+        // The part above full level is the booster's, not the session's.
+        assert_eq!(repair_level(Some(1.6)), 1.0);
+        // An app nobody remembers, after a crash.
+        assert_eq!(repair_level(None), 1.0);
+        assert_eq!(repair_level(Some(f32::NAN)), 1.0);
+        // An app that was turned down to next to nothing stays silent.
+        assert_eq!(repair_level(Some(4.0e-6)), 0.0);
+    }
+
+    #[test]
+    fn a_marker_read_back_never_becomes_a_level() {
+        // While we silence the session it is what we expect.
+        assert_eq!(read_back(MARKER, true, 0.7, true), ReadBack::Known);
+        assert_eq!(read_back(MARKER * 1.01, true, 0.7, true), ReadBack::Known);
+        // Otherwise it was left behind and is put right.
+        assert_eq!(read_back(MARKER, false, 0.7, true), ReadBack::StrayMarker);
+        assert_eq!(read_back(MARKER, false, 0.0, true), ReadBack::StrayMarker);
+    }
+
+    #[test]
+    fn a_level_set_by_somebody_else_is_taken_over() {
+        assert_eq!(read_back(0.7, false, 0.7, true), ReadBack::Known);
+        assert_eq!(read_back(0.3, false, 0.7, true), ReadBack::Taken(0.3));
+        assert_eq!(read_back(0.0, false, 0.7, true), ReadBack::Taken(0.0));
+        // A silenced session that holds a level again was set in another
+        // mixer, even to the very level it has for us.
+        assert_eq!(read_back(0.3, true, 0.7, true), ReadBack::Taken(0.3));
+        assert_eq!(read_back(0.7, true, 0.7, true), ReadBack::Taken(0.7));
+        assert_eq!(read_back(0.0, true, 0.7, true), ReadBack::Taken(0.0));
+    }
+
+    #[test]
+    fn a_level_we_wrote_as_silence_is_known_when_it_comes_back() {
+        assert_eq!(written(4.0e-6), 0.0);
+        assert_eq!(read_back(0.0, false, 4.0e-6, true), ReadBack::Known);
+        assert_eq!(read_back(0.0, false, 4.0e-6, false), ReadBack::Known);
+        assert_eq!(read_back(0.2, false, 4.0e-6, true), ReadBack::Taken(0.2));
+    }
+
+    #[test]
+    fn an_engine_that_owns_no_marker_reads_it_as_any_other_level() {
+        // First read of a session that another EarRust is boosting.
+        assert_eq!(read_back(MARKER, false, 0.0, false), ReadBack::Taken(MARKER));
+        assert_eq!(read_back(MARKER, false, MARKER, false), ReadBack::Known);
+        assert_eq!(read_back(0.5, false, MARKER, false), ReadBack::Taken(0.5));
+        assert_eq!(read_back(0.5, false, 0.5, false), ReadBack::Known);
+    }
+
+    #[test]
+    fn only_a_level_above_full_is_kept_for_an_app_that_was_set() {
+        let mut levels = AppLevels::default();
+        levels.choose("a", split_app_level(1.5, 2.0).unwrap().1);
+        assert_eq!(levels.above("a"), Some(1.5));
+        levels.choose("a", split_app_level(1.8, 2.0).unwrap().1);
+        assert_eq!(levels.above("a"), Some(1.8));
+        levels.choose("a", split_app_level(0.8, 2.0).unwrap().1);
+        assert_eq!(levels.get("a"), None);
+        assert!(levels.is_empty());
+
+        levels.choose("a", Some(1.5));
+        levels.forget("a");
+        assert_eq!(levels.get("a"), None, "another mixer took over");
+        levels.forget("never there");
+    }
+
+    #[test]
+    fn an_app_that_left_while_silenced_finds_its_level_again() {
+        let mut levels = AppLevels::default();
+        levels.park("quiet", 0.4);
+        assert_eq!(levels.get("quiet"), Some(0.4));
+        assert_eq!(levels.above("quiet"), None, "it is not boosted by itself");
+        assert_eq!(repair_level(levels.get("quiet")), 0.4);
+        // Its session is back and holds the level from here on.
+        levels.unpark("quiet");
+        assert_eq!(levels.get("quiet"), None);
+    }
+
+    #[test]
+    fn an_app_that_was_above_full_is_boosted_again_when_it_returns() {
+        let mut levels = AppLevels::default();
+        levels.choose("loud", Some(1.5));
+        // Its last session ends, silenced or not, and a new one comes.
+        levels.park("loud", 1.5);
+        assert_eq!(repair_level(levels.get("loud")), 1.0);
+        levels.unpark("loud");
+        assert_eq!(levels.above("loud"), Some(1.5));
+    }
+
+    #[test]
+    fn the_end_of_the_boost_leaves_no_level_above_full() {
+        let mut levels = AppLevels::default();
+        assert!(!levels.end_boost());
+        levels.choose("loud", Some(1.5));
+        levels.park("gone and loud", 2.0);
+        levels.park("gone and quiet", 0.4);
+        levels.park("gone at full", 1.0);
+        assert!(levels.end_boost());
+        assert_eq!(levels.get("loud"), None);
+        // Repaired to full level without an entry, which is where it belongs.
+        assert_eq!(repair_level(levels.get("gone and loud")), 1.0);
+        assert_eq!(levels.get("gone and quiet"), Some(0.4));
+        assert_eq!(levels.get("gone at full"), Some(1.0));
+        assert!(!levels.end_boost(), "nothing more to end");
+    }
+
+    #[test]
+    fn a_device_that_goes_keeps_the_levels_of_what_it_silenced() {
+        let mut levels = AppLevels::default();
+        levels.choose("loud", Some(1.5));
+        levels.park("gone", 0.4);
+        levels.park("gone and loud", 1.5);
+        let silenced = [("loud".to_owned(), 1.5), ("quiet".to_owned(), 0.25)];
+        let kept = levels.for_return(silenced);
+        assert_eq!(kept.get("loud"), Some(1.0), "no boost waits for the device");
+        assert_eq!(kept.get("quiet"), Some(0.25));
+        assert_eq!(kept.get("gone"), Some(0.4));
+        assert_eq!(kept.get("gone and loud"), None);
+        assert_eq!(kept.above("loud"), None);
+
+        assert!(AppLevels::default().for_return([]).is_empty());
+        let mut only_loud = AppLevels::default();
+        only_loud.choose("loud", Some(1.5));
+        assert!(only_loud.for_return([]).is_empty(), "nothing was silenced");
+    }
+
+    fn wanted(pid: u32, gain: f32) -> Candidate {
+        Candidate { pid, gain, wanted: true }
+    }
+
+    fn bystander(pid: u32, gain: f32) -> Candidate {
+        Candidate { pid, gain, wanted: false }
+    }
+
+    /// A lineage from pairs of a process and its parent.
+    fn family(parents: &[(u32, u32)]) -> impl Fn(u32) -> Vec<u32> + '_ {
+        |pid| {
+            let mut line = vec![pid];
+            while let Some(&(_, parent)) = parents.iter().find(|(child, _)| *child == line[line.len() - 1]) {
+                line.push(parent);
+            }
+            line
+        }
+    }
+
+    fn source(pid: u32, gain: f32, covers: &[u32]) -> Planned {
+        Planned { pid, gain, covers: covers.to_vec() }
+    }
+
+    #[test]
+    fn processes_that_are_not_related_are_each_named() {
+        let candidates = [wanted(10, 1.5), wanted(20, 2.0), wanted(30, 0.0)];
+        let planned = plan(&candidates, family(&[(10, 1), (20, 1), (30, 2)]));
+        assert_eq!(planned, [source(10, 1.5, &[10]), source(20, 2.0, &[20]), source(30, 0.0, &[30])]);
+        assert_eq!(plan(&[], family(&[])), []);
+    }
+
+    #[test]
+    fn a_process_is_carried_by_the_top_of_its_family() {
+        // A launcher (10), the game it started (20) and a helper of the game
+        // (30); 40 has nothing to do with them.
+        let parents = [(20, 10), (30, 20), (40, 1)];
+        let candidates = [wanted(30, 3.0), wanted(10, 1.5), wanted(40, 1.2), wanted(20, 2.0)];
+        let planned = plan(&candidates, family(&parents));
+        // Named once, with the largest gain, whichever order they come in.
+        assert_eq!(planned, [source(10, 3.0, &[30, 10, 20]), source(40, 1.2, &[40])]);
+    }
+
+    #[test]
+    fn a_family_is_followed_through_processes_without_sessions() {
+        // 20 plays nothing on this device, but 30 is still below 10.
+        let parents = [(20, 10), (30, 20)];
+        let planned = plan(&[wanted(10, 1.5), wanted(30, 1.1)], family(&parents));
+        assert_eq!(planned, [source(10, 1.5, &[10, 30])]);
+    }
+
+    #[test]
+    fn a_process_below_a_source_is_covered_though_nobody_wants_it() {
+        // Only the launcher is boosted. Its capture plays the game as well,
+        // which must be silenced with it, and not get quieter than it was.
+        let parents = [(20, 10)];
+        let planned = plan(&[wanted(10, 1.5), bystander(20, 0.6)], family(&parents));
+        assert_eq!(planned, [source(10, 1.5, &[10, 20])]);
+        let planned = plan(&[wanted(10, 0.0), bystander(20, 0.6)], family(&parents));
+        assert_eq!(planned, [source(10, 0.6, &[10, 20])], "the launcher is muted, the game is not");
+    }
+
+    #[test]
+    fn a_process_above_a_source_is_left_alone() {
+        // Only the game is boosted: the launcher is not in its capture.
+        let parents = [(20, 10)];
+        let planned = plan(&[bystander(10, 0.9), wanted(20, 1.5)], family(&parents));
+        assert_eq!(planned, [source(20, 1.5, &[20])]);
+    }
+
+    #[test]
+    fn nothing_is_named_when_nothing_is_wanted() {
+        let parents = [(20, 10)];
+        assert_eq!(plan(&[bystander(10, 0.9), bystander(20, 0.5)], family(&parents)), []);
+    }
+
+    #[test]
+    fn a_family_whose_top_was_refused_is_named_from_the_next_one_down() {
+        // The capture of 10 failed, so it is no candidate any more.
+        let parents = [(20, 10), (30, 20), (40, 10)];
+        let planned = plan(&[wanted(20, 1.5), wanted(30, 2.0), wanted(40, 1.2)], family(&parents));
+        assert_eq!(planned, [source(20, 2.0, &[20, 30]), source(40, 1.2, &[40])]);
+    }
+
+    #[test]
+    fn a_process_the_table_does_not_know_stands_for_itself() {
+        let unknown = |_: u32| Vec::new();
+        assert_eq!(plan(&[wanted(10, 1.5), bystander(20, 0.5)], unknown), [source(10, 1.5, &[10])]);
+    }
+
+    fn sources(candidates: &[Candidate], parents: &[(u32, u32)]) -> Sources {
+        let mut sources = Sources::default();
+        sources.regroup(candidates, family(parents));
+        sources
+    }
+
+    /// Lets the source of `pid` start and its copy become audible.
+    fn play(sources: &mut Sources, pid: u32) {
+        let ticket = sources.start(pid).expect("planned and not started");
+        assert!(sources.audible(pid, ticket));
+    }
+
+    #[test]
+    fn a_session_is_silenced_only_when_its_copy_can_be_heard() {
+        let mut sources = sources(&[wanted(10, 1.5), wanted(20, 1.5)], &[]);
+        assert!(!sources.silences(10), "named, but the capture is not open");
+        let ticket = sources.start(10).unwrap();
+        assert!(!sources.silences(10), "started, but the copy is still on its way");
+        assert!(sources.audible(10, ticket));
+        assert!(sources.silences(10));
+        assert!(!sources.silences(20), "another source");
+        assert!(!sources.silences(99), "no candidate");
+    }
+
+    #[test]
+    fn a_source_that_fails_silences_nothing() {
+        let mut sources = sources(&[wanted(10, 1.5)], &[]);
+        assert!(sources.fail(10), "before it started");
+        assert!(!sources.silences(10));
+
+        play(&mut sources, 10);
+        assert!(sources.fail(10), "while it played");
+        assert!(!sources.silences(10));
+        assert!(!sources.fail(99), "never planned");
+    }
+
+    #[test]
+    fn a_whole_family_is_silenced_with_its_source() {
+        let mut sources = sources(&[wanted(10, 1.5), bystander(20, 0.6), wanted(30, 1.5)], &[(20, 10)]);
+        play(&mut sources, 10);
+        assert!(sources.silences(10) && sources.silences(20));
+        assert!(!sources.silences(30));
+        // Never one for itself: it is not named to the booster.
+        assert_eq!(sources.start(20), None);
+    }
+
+    #[test]
+    fn events_for_sources_that_are_not_planned_are_ignored() {
+        let mut sources = sources(&[wanted(10, 1.5)], &[]);
+        assert_eq!(sources.start(99), None);
+        let ticket = sources.start(10).unwrap();
+        assert_eq!(sources.start(10), None, "reported twice");
+        assert!(!sources.audible(10, ticket + 1));
+        assert!(!sources.audible(99, ticket));
+        assert!(sources.audible(10, ticket));
+        assert!(!sources.audible(10, ticket), "no news the second time");
+    }
+
+    #[test]
+    fn a_source_that_is_dropped_and_named_again_starts_again() {
+        let mut sources = sources(&[wanted(10, 1.5), wanted(20, 1.5)], &[]);
+        let old_ticket = sources.start(10).unwrap();
+        play(&mut sources, 20);
+
+        // The app of 10 leaves the boost and comes back.
+        sources.regroup(&[bystander(10, 0.8), wanted(20, 1.5)], family(&[]));
+        assert!(!sources.silences(10));
+        sources.regroup(&[wanted(10, 1.5), wanted(20, 1.5)], family(&[]));
+        assert!(sources.silences(20), "20 played on all the time");
+
+        // The moment of the first start passes: it must not silence the app
+        // before the new capture plays.
+        assert!(!sources.audible(10, old_ticket));
+        assert!(!sources.silences(10));
+        play(&mut sources, 10);
+        assert!(sources.silences(10));
+    }
+
+    #[test]
+    fn a_new_top_takes_the_family_over_from_the_source_below_it() {
+        let parents = [(20, 10)];
+        let mut sources = sources(&[wanted(20, 1.5)], &parents);
+        play(&mut sources, 20);
+        assert!(sources.silences(20));
+
+        // The launcher opens a session of its own: now it is the one named.
+        sources.regroup(&[wanted(20, 1.5), wanted(10, 1.2)], family(&parents));
+        assert_eq!(sources.planned(), [source(10, 1.5, &[20, 10])]);
+        assert!(!sources.silences(20), "audible by itself until the new capture plays");
+        play(&mut sources, 10);
+        assert!(sources.silences(20) && sources.silences(10));
+    }
+
+    #[test]
+    fn a_process_that_joins_a_playing_family_is_silenced_at_once() {
+        let parents = [(20, 10)];
+        let mut sources = sources(&[wanted(10, 1.5)], &parents);
+        play(&mut sources, 10);
+        assert!(!sources.silences(20));
+        sources.regroup(&[wanted(10, 1.5), wanted(20, 1.5)], family(&parents));
+        assert!(sources.silences(20), "the capture of 10 plays it already");
+    }
+
+    #[test]
+    fn only_new_processes_or_wishes_need_the_families_again() {
+        let mut sources = Sources::default();
+        assert!(!sources.needs_lineage(&[]));
+        let candidates = [wanted(10, 1.5), bystander(20, 0.5)];
+        assert!(sources.needs_lineage(&candidates));
+        sources.regroup(&candidates, family(&[(20, 10)]));
+        assert!(!sources.needs_lineage(&candidates));
+        assert!(!sources.needs_lineage(&[bystander(20, 0.1), wanted(10, 2.0)]), "gains and order do not count");
+        assert!(sources.needs_lineage(&[wanted(10, 1.5)]));
+        assert!(sources.needs_lineage(&[wanted(10, 1.5), wanted(20, 1.5)]));
+        assert!(sources.needs_lineage(&[wanted(10, 1.5), bystander(20, 0.5), bystander(30, 0.5)]));
+    }
+
+    #[test]
+    fn new_gains_keep_the_families_and_what_plays() {
+        let candidates = [wanted(10, 1.5), wanted(20, 1.2), wanted(30, 1.2)];
+        let mut sources = sources(&candidates, &[(20, 10)]);
+        play(&mut sources, 10);
+        sources.regain(&[wanted(10, 1.1), wanted(20, 0.0), wanted(30, 2.0)]);
+        assert_eq!(sources.planned(), [source(10, 1.1, &[10, 20]), source(30, 2.0, &[30])]);
+        assert!(sources.silences(20));
+        sources.regain(&[wanted(10, 0.0), wanted(20, 0.0), wanted(30, 0.0)]);
+        assert_eq!(sources.planned(), [source(10, 0.0, &[10, 20]), source(30, 0.0, &[30])], "all muted");
+    }
+
+    #[test]
+    fn nothing_plays_after_the_booster_is_gone() {
+        let candidates = [wanted(10, 1.5)];
+        let mut sources = sources(&candidates, &[]);
+        let ticket = sources.start(10).unwrap();
+        sources.clear();
+        assert_eq!(sources.planned(), []);
+        assert!(!sources.audible(10, ticket) && !sources.silences(10));
+        assert!(sources.needs_lineage(&candidates), "the next booster is planned from scratch");
+
+        sources.regroup(&candidates, family(&[]));
+        let again = sources.start(10).unwrap();
+        assert_ne!(again, ticket);
+    }
+}
