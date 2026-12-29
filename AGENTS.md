@@ -13,6 +13,7 @@ the repository does today, say so instead of guessing.
 | Path | What it is |
 | --- | --- |
 | `crates/earrust-core` | Audio engine (WASAPI); all COM objects live on one thread |
+| `crates/earrust-boost` | Volume boost: plays chosen apps again, louder than Windows allows |
 | `crates/earrust-spectrum` | Spectrum from the loopback stream of the output device |
 | `crates/earrust-theme`, `crates/earrust-icons` | Windows theme; names and icons of apps |
 | `crates/earrust-update` | Finds, verifies and installs updates |
