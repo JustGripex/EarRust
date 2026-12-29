@@ -71,8 +71,11 @@ fn ancestors(pid: u32, parents: &[(u32, u32)], created: impl Fn(u32) -> Option<u
         if parent == 0 || !running || line.contains(&parent) {
             break;
         }
-        // A process whose age stays unknown is refused rather than risked: it
-        // is one that Windows protects, and nothing a user turns up.
+        // A process whose age stays unknown is one that Windows protects, and
+        // nothing a user turns up. Its parent is believed. For this program
+        // that refuses one process too many rather than risking the howl; for
+        // a table it can count a process to a family that does not carry it,
+        // which is quieter than playing one twice.
         if let (Some(parent_start), Some(child_start)) = (created(parent), created(child))
             && parent_start > child_start
         {
