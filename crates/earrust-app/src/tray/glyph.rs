@@ -190,6 +190,9 @@ mod tests {
         assert_eq!(Speaker::for_state(Some((0.1, false))), Speaker::Low);
         assert_eq!(Speaker::for_state(Some((0.5, false))), Speaker::Medium);
         assert_eq!(Speaker::for_state(Some((1.0, false))), Speaker::High);
+        // Boosted is as loud as the icon gets, and muted all the same.
+        assert_eq!(Speaker::for_state(Some((2.0, false))), Speaker::High);
+        assert_eq!(Speaker::for_state(Some((1.5, true))), Speaker::Muted);
     }
 
     #[test]
