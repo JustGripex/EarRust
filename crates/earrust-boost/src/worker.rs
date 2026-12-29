@@ -24,22 +24,25 @@ const SCRATCH_SAMPLES: usize = 2048;
 /// What the owner of a booster wants from its thread.
 #[derive(Default)]
 pub(crate) struct Shared {
-    /// The newest list of sources that the thread has not seen yet.
-    wanted: Mutex<Option<Vec<Source>>>,
+    /// The lists of sources that the thread has not seen yet, oldest first.
+    wanted: Mutex<Vec<Vec<Source>>>,
     stop: AtomicBool,
 }
 
 impl Shared {
-    /// Replaces a list the thread has not taken yet: only the newest counts.
+    /// Adds a list behind those the thread has not taken yet. None of them is
+    /// skipped: the owner takes a process that it left out of one list and
+    /// named in the next for stopped and started anew, and waits for the event
+    /// that says so.
     pub(crate) fn want(&self, sources: Vec<Source>) {
-        *self.wanted.lock().unwrap_or_else(PoisonError::into_inner) = Some(sources);
-    }
-
-    fn take(&self) -> Option<Vec<Source>> {
         self.wanted
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
-            .take()
+            .push(sources);
+    }
+
+    fn take(&self) -> Vec<Vec<Source>> {
+        std::mem::take(&mut *self.wanted.lock().unwrap_or_else(PoisonError::into_inner))
     }
 
     pub(crate) fn stop(&self) {
@@ -143,7 +146,7 @@ impl<'a> Worker<'a> {
             if shared.stopped() {
                 return Ok(());
             }
-            if let Some(sources) = shared.take() {
+            for sources in shared.take() {
                 self.apply(&sources);
             }
             self.finish_openings();
@@ -254,19 +257,29 @@ mod tests {
     }
 
     #[test]
-    fn the_thread_gets_only_the_newest_list() {
+    fn the_thread_gets_every_list_in_the_order_it_was_wanted() {
         let shared = Shared::default();
-        assert_eq!(shared.take(), None);
+        assert!(shared.take().is_empty());
 
-        shared.want(vec![source(1, 1.5)]);
-        shared.want(vec![source(2, 2.0), source(3, 1.0)]);
-        assert_eq!(shared.take(), Some(vec![source(2, 2.0), source(3, 1.0)]));
+        // A process that is dropped and named again between two looks of the
+        // thread must not pass for one that played on.
+        shared.want(vec![source(1, 1.5), source(2, 2.0)]);
+        shared.want(vec![source(2, 2.0)]);
+        shared.want(vec![source(1, 1.5), source(2, 2.0)]);
+        assert_eq!(
+            shared.take(),
+            [
+                vec![source(1, 1.5), source(2, 2.0)],
+                vec![source(2, 2.0)],
+                vec![source(1, 1.5), source(2, 2.0)],
+            ]
+        );
         // Taken is taken: the same list is not applied twice.
-        assert_eq!(shared.take(), None);
+        assert!(shared.take().is_empty());
 
         // No sources at all is a list too, and ends every boost.
         shared.want(Vec::new());
-        assert_eq!(shared.take(), Some(Vec::new()));
+        assert_eq!(shared.take(), [Vec::new()]);
     }
 
     #[test]

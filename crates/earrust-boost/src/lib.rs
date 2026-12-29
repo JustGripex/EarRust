@@ -154,6 +154,10 @@ impl Booster {
     /// A pid that is new gets a capture, one that is gone loses it, one that
     /// stays only changes its gain, without a gap in its sound. Of a pid that
     /// is named more than once, the last entry counts.
+    ///
+    /// Every call is applied, in the order of the calls: a pid that one call
+    /// leaves out and the next one names is cut and captured anew, and
+    /// [`Event::Started`] is sent for it again.
     pub fn set_sources(&self, sources: Vec<Source>) {
         self.shared.want(sources);
         self.wake();
