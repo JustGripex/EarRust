@@ -142,7 +142,7 @@ beide können nebeneinander laufen.
 ## 🔧 Einstellungen
 
 Die Einstellungen stehen als Zeilen der Form `key = value` in `%APPDATA%\EarRust\settings.ini`: `animations`,
-`spectrum`, `volume_sound`, `shortcut`, `language` und `check_updates`. Die Datei wird nur geschrieben, wenn
+`spectrum`, `volume_sound`, `boost`, `shortcut`, `language` und `check_updates`. Die Datei wird nur geschrieben, wenn
 eine Einstellung geändert wird; nicht erkannte Zeilen bleiben unverändert erhalten. „Mit Windows starten“ und
 die globale Tastenkombination befinden sich auf der Einstellungsseite. Die Tastenkombination ist
 standardmäßig nicht festgelegt; sie öffnet und schließt das Panel auf dem Bildschirm des aktiven Fensters,

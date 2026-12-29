@@ -141,7 +141,7 @@ executadas lado a lado.
 ## 🔧 Configurações
 
 As configurações são salvas como linhas `key = value` em `%APPDATA%\EarRust\settings.ini`: `animations`,
-`spectrum`, `volume_sound`, `shortcut`, `language` e `check_updates`. O arquivo só é gravado quando uma
+`spectrum`, `volume_sound`, `boost`, `shortcut`, `language` e `check_updates`. O arquivo só é gravado quando uma
 configuração é alterada; as linhas não reconhecidas são mantidas como estão. “Iniciar com o Windows” e o
 atalho de teclado global ficam na página de configurações. O atalho não vem definido por padrão; ele abre e
 fecha o painel no monitor da janela ativa, inclusive sobre jogos em tela cheia sem bordas.

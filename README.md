@@ -141,7 +141,7 @@ başlayan kopya, asıl çalışan EarRust'tan ayrı sayılır; ikisi yan yana ç
 ## 🔧 Ayarlar
 
 Ayarlar `%APPDATA%\EarRust\settings.ini` dosyasında `anahtar = değer` satırları olarak durur:
-`animations`, `spectrum`, `volume_sound`, `shortcut`, `language` ve `check_updates`. Dosya yalnızca
+`animations`, `spectrum`, `volume_sound`, `boost`, `shortcut`, `language` ve `check_updates`. Dosya yalnızca
 bir ayar değiştirildiğinde yazılır; tanınmayan satırlar olduğu gibi korunur. "Windows ile başlat" ve
 genel klavye kısayolu ayarlar sayfasındadır. Kısayol varsayılan olarak atanmamıştır; paneli etkin
 pencerenin bulunduğu monitörde açıp kapatır, çerçevesiz tam ekran oyunların üzerinde de çalışır.

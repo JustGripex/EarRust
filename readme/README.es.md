@@ -142,7 +142,7 @@ ejecutarse a la vez.
 ## 🔧 Configuración
 
 La configuración se guarda como líneas `key = value` en `%APPDATA%\EarRust\settings.ini`: `animations`,
-`spectrum`, `volume_sound`, `shortcut`, `language` y `check_updates`. El archivo solo se escribe cuando se
+`spectrum`, `volume_sound`, `boost`, `shortcut`, `language` y `check_updates`. El archivo solo se escribe cuando se
 cambia una opción; las líneas que no se reconocen se conservan tal cual. «Iniciar con Windows» y el atajo de
 teclado global están en la página de configuración. El atajo no está asignado de forma predeterminada; abre
 y cierra el panel en el monitor de la ventana activa, también sobre juegos a pantalla completa sin bordes.
