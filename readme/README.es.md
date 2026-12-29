@@ -147,6 +147,13 @@ cambia una opción; las líneas que no se reconocen se conservan tal cual. «Ini
 teclado global están en la página de configuración. El atajo no está asignado de forma predeterminada; abre
 y cierra el panel en el monitor de la ventana activa, también sobre juegos a pantalla completa sin bordes.
 
+`boost` está desactivado mientras no lo actives («Amplificar el volumen» en la página de configuración).
+Con él activado, los dispositivos de salida y las aplicaciones que suenan en ellos pueden subirse hasta
+el 200 %; los micrófonos se quedan en el 100 %. Windows no tiene ningún nivel por encima del 100 %, por
+lo que EarRust captura el sonido de una aplicación así, lo amplifica y lo reproduce él mismo, con un
+limitador que evita que los pasajes fuertes se distorsionen. Ese sonido llega un instante más tarde y en
+estéreo.
+
 ## 🔄 Actualizaciones
 
 EarRust consulta [las versiones de este repositorio](https://github.com/JustGripex/EarRust/releases). Si

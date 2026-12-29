@@ -146,6 +146,12 @@ configuração é alterada; as linhas não reconhecidas são mantidas como estã
 atalho de teclado global ficam na página de configurações. O atalho não vem definido por padrão; ele abre e
 fecha o painel no monitor da janela ativa, inclusive sobre jogos em tela cheia sem bordas.
 
+`boost` fica desativado até que você o ative (“Amplificação de volume” na página de configurações). Com
+ele ativado, os dispositivos de saída e os aplicativos que tocam neles podem ser aumentados até 200%; os
+microfones continuam em 100%. O próprio Windows não tem nível acima de 100%, então o EarRust captura o
+som de um aplicativo assim, o amplifica e o reproduz por conta própria, com um limitador que evita que
+os trechos altos distorçam. Esse som chega um instante depois e em estéreo.
+
 ## 🔄 Atualizações
 
 O EarRust verifica [as versões deste repositório](https://github.com/JustGripex/EarRust/releases). Se

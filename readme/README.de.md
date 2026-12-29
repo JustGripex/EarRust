@@ -148,6 +148,12 @@ die globale Tastenkombination befinden sich auf der Einstellungsseite. Die Taste
 standardmäßig nicht festgelegt; sie öffnet und schließt das Panel auf dem Bildschirm des aktiven Fensters,
 auch über Spielen im randlosen Vollbildmodus.
 
+`boost` ist aus, solange Sie es nicht einschalten („Lautstärke-Boost“ auf der Einstellungsseite). Ist es
+an, lassen sich Ausgabegeräte und die Apps darauf bis auf 200 % aufdrehen; Mikrofone bleiben bei 100 %.
+Windows selbst kennt keinen Pegel über 100 %, deshalb greift EarRust den Ton einer solchen App ab,
+verstärkt ihn und gibt ihn selbst wieder, mit einem Limiter, der verhindert, dass laute Stellen
+verzerren. Dieser Ton kommt einen Moment später und in Stereo an.
+
 ## 🔄 Updates
 
 EarRust prüft [die Releases dieses Repositorys](https://github.com/JustGripex/EarRust/releases). Gibt es

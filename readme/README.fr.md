@@ -148,6 +148,12 @@ Windows » et le raccourci clavier global se trouvent sur la page des paramètr
 par défaut ; il ouvre et ferme le panneau sur l’écran de la fenêtre active, y compris par-dessus les jeux en
 plein écran sans bordure.
 
+`boost` reste désactivé tant que vous ne l’activez pas (« Amplification du volume » sur la page des
+paramètres). Lorsqu’il est activé, le volume des périphériques de sortie et de leurs applications peut
+être monté jusqu’à 200 % ; les microphones restent à 100 %. Windows lui-même n’a aucun niveau au-delà de
+100 %, si bien qu’EarRust capture le son d’une telle application, l’amplifie et le lit lui-même, avec un
+limiteur qui évite la distorsion des passages forts. Ce son arrive un instant plus tard et en stéréo.
+
 ## 🔄 Mises à jour
 
 EarRust consulte [les versions publiées dans ce dépôt](https://github.com/JustGripex/EarRust/releases). S’il

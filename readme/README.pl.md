@@ -146,6 +146,12 @@ ustawienia; nierozpoznane wiersze pozostają bez zmian. Opcja „Uruchamiaj z sy
 klawiszowy znajdują się na stronie ustawień. Skrót domyślnie nie jest ustawiony; otwiera i zamyka panel na
 monitorze z aktywnym oknem, także nad grami w trybie pełnoekranowym bez ramek.
 
+Ustawienie `boost` jest domyślnie wyłączone; włącza się je opcją „Wzmocnienie głośności” na stronie
+ustawień. Po włączeniu głośność urządzeń wyjściowych i odtwarzających na nich aplikacji można zwiększyć
+do 200%; mikrofony pozostają przy 100%. Sam system Windows nie ma poziomu powyżej 100%, dlatego EarRust
+przechwytuje dźwięk takiej aplikacji, wzmacnia go i odtwarza samodzielnie, z limiterem, który chroni
+głośne fragmenty przed zniekształceniem. Taki dźwięk dociera chwilę później i w stereo.
+
 ## 🔄 Aktualizacje
 
 EarRust sprawdza [wydania w tym repozytorium](https://github.com/JustGripex/EarRust/releases). Jeśli

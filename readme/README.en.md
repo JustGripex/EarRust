@@ -143,6 +143,11 @@ changed; lines that are not recognized are kept as they are. "Start with Windows
 shortcut are on the settings page. The shortcut is not set by default; it opens and closes the flyout on the
 monitor of the active window, also over borderless fullscreen games.
 
+`boost` is off unless you turn it on ("Volume boost" on the settings page). With it on, output devices
+and the apps on them can be turned up to 200%; microphones stay at 100%. Windows itself has no level
+above 100%, so EarRust captures the sound of such an app, amplifies it and plays it itself, with a
+limiter that keeps loud passages from distorting. That sound arrives a moment later and in stereo.
+
 ## 🔄 Updates
 
 EarRust checks [the releases of this repository](https://github.com/JustGripex/EarRust/releases). If

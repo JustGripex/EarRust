@@ -147,6 +147,12 @@ scorciatoia da tastiera globale sono nella pagina delle impostazioni. Per impost
 scorciatoia non è assegnata; apre e chiude il pannello sul monitor della finestra attiva, anche sopra i
 giochi a schermo intero senza bordi.
 
+`boost` resta disattivato finché non lo attivi ("Amplificazione del volume" nella pagina delle
+impostazioni). Quando è attivo, i dispositivi di output e le app che li usano si possono alzare fino al
+200%; i microfoni restano al 100%. Windows di suo non ha livelli oltre il 100%, perciò EarRust cattura
+l'audio di un'app del genere, lo amplifica e lo riproduce da sé, con un limitatore che evita la
+distorsione dei passaggi più forti. Quell'audio arriva un istante dopo e in stereo.
+
 ## 🔄 Aggiornamenti
 
 EarRust controlla [le versioni pubblicate in questo repository](https://github.com/JustGripex/EarRust/releases).
