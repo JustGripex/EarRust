@@ -457,8 +457,8 @@ pub(crate) fn plan(candidates: &[Candidate], lineage: impl Fn(u32) -> Vec<u32>) 
 /// A source goes through three steps. It is planned and named to the booster;
 /// the booster reports that it has started; and a moment later, when its copy
 /// can be heard, the sessions it covers are silenced. Before that last step
-/// the app plays by itself, so that a capture which never starts costs it
-/// nothing.
+/// the app plays by itself, so that a capture which never starts, or never
+/// delivers a sound, costs it nothing.
 #[derive(Debug, Default)]
 pub(crate) struct Sources {
     /// The candidates the lines were looked up for, sorted.

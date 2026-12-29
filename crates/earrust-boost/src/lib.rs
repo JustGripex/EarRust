@@ -95,9 +95,16 @@ pub struct Source {
 /// What a [`Booster`] tells its owner.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Event {
-    /// The capture of this process is open and what it delivers is being played
-    /// from now on. Sent once per started source. Only after this may the caller
-    /// silence the process's own sound.
+    /// The capture of this process has delivered sound for the first time, and
+    /// that sound is being played. Sent once per started source. Only after this
+    /// may the caller silence the process's own sound.
+    ///
+    /// A capture that is open is in the mix at once, but it is only reported
+    /// when something that can be heard arrives through it: a packet that is
+    /// not flagged as silent and holds a sample that is not zero. A process
+    /// that plays nothing yet is therefore not reported before it does, and one
+    /// whose capture stays silent, as that of protected content does, never is.
+    /// Until then the process is heard by itself, as it should be.
     Started { pid: u32 },
     /// The capture of this process could not be opened, or stopped working. The
     /// source is dropped and not retried; naming the pid again in a later
@@ -158,7 +165,7 @@ impl Booster {
     ///
     /// Every call is applied, in the order of the calls: a pid that one call
     /// leaves out and the next one names is cut and captured anew, and
-    /// [`Event::Started`] is sent for it again.
+    /// [`Event::Started`] is sent for it again once it is heard again.
     pub fn set_sources(&self, sources: Vec<Source>) {
         self.shared.want(sources);
         self.wake();

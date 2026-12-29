@@ -76,9 +76,10 @@ pub(crate) enum Msg {
 /// is a matter of seconds.
 const OWNERSHIP_RETRY: Duration = Duration::from_secs(1);
 
-/// How long a booster's copy of an app takes to be heard after its capture has
-/// started, a little short of what `earrust-boost` gives as its delay. For that
-/// long the app still plays by itself; silenced earlier, it would have a gap.
+/// How long a booster's copy of an app takes to be heard after the booster has
+/// reported the first sound of its capture, a little short of what
+/// `earrust-boost` gives as its delay. For that long the app still plays by
+/// itself; silenced earlier, it would have a gap.
 const SILENCE_AFTER: Duration = Duration::from_millis(40);
 
 /// Handle to the audio engine. Cheap to call from any thread; dropping it stops
@@ -1193,9 +1194,9 @@ impl Device {
         self.boost.running.as_ref().is_some_and(|running| running.generation == generation)
     }
 
-    /// The capture of a source plays. Its sessions are silenced once the copy
-    /// can be heard, which a thread of its own waits for: neither this thread
-    /// nor that of the booster may sleep.
+    /// The capture of a source has delivered its first sound. Its sessions
+    /// are silenced once the copy can be heard, which a thread of its own
+    /// waits for: neither this thread nor that of the booster may sleep.
     fn on_source_started(&mut self, pid: u32) {
         let (Some(ticket), Some(running)) = (self.boost.sources.start(pid), &self.boost.running) else { return };
         let generation = running.generation;

@@ -95,6 +95,8 @@ pub(crate) fn run(
 struct Playing {
     pid: u32,
     capture: Capture,
+    /// Whether its capture has delivered sound, and the owner was told so.
+    heard: bool,
 }
 
 /// A source whose capture Windows has not delivered yet.
@@ -202,15 +204,27 @@ impl<'a> Worker<'a> {
             match opened {
                 Ok(capture) => {
                     self.mixer.add(pid, gain);
-                    self.playing.push(Playing { pid, capture });
-                    (self.on_event)(Event::Started { pid });
+                    // Nobody is told yet: that the capture is open does not
+                    // say that the process can be heard through it.
+                    self.playing.push(Playing {
+                        pid,
+                        capture,
+                        heard: false,
+                    });
                 }
                 Err(_) => (self.on_event)(Event::Failed { pid }),
             }
         }
     }
 
-    /// Moves what the captures have delivered into the mix.
+    /// Moves what the captures have delivered into the mix, and tells the
+    /// owner of every source that was heard for the first time.
+    ///
+    /// The owner silences a process once it is told that the copy plays. A
+    /// capture can be open and deliver nothing but silence: of protected
+    /// content, or of a process whose sound comes from a process that the
+    /// capture does not carry. Told too early, the owner would silence an app
+    /// that nobody plays in its place.
     fn drain_captures(&mut self) {
         let Self {
             playing,
@@ -219,19 +233,42 @@ impl<'a> Worker<'a> {
             on_event,
             ..
         } = self;
-        playing.retain(|source| {
+        playing.retain_mut(|source| {
             let pid = source.pid;
+            // Looked for only as long as none was found: afterwards a pause
+            // is a pause of something that is known to arrive.
+            let mut sound = source.heard;
             let drained = source.capture.drain(scratch, |packet| match packet {
-                Packet::Sound(stereo) => mixer.push(pid, stereo),
+                Packet::Sound(stereo) => {
+                    sound = sound || has_sound(stereo);
+                    mixer.push(pid, stereo);
+                }
                 Packet::Silence(frames) => mixer.push_silence(pid, frames),
             });
             if drained.is_err() {
                 mixer.remove(pid);
                 on_event(Event::Failed { pid });
+                return false;
             }
-            drained.is_ok()
+            if sound && !source.heard {
+                source.heard = true;
+                on_event(Event::Started { pid });
+            }
+            true
         });
     }
+}
+
+/// Whether a piece of captured sound holds anything to hear: at least one
+/// sample that is a number and not zero.
+///
+/// A capture that has nothing delivers packets all the same, flagged as
+/// silent or full of zeros. What is not a number does not count either: the
+/// mix plays none of it.
+fn has_sound(samples: &[f32]) -> bool {
+    samples
+        .iter()
+        .any(|sample| sample.is_finite() && *sample != 0.0)
 }
 
 /// The lists that came since the thread last looked, as they are applied:
@@ -324,6 +361,26 @@ mod tests {
             passes(vec![vec![source(1, 1.0), source(2, 2.0)], Vec::new()]),
             [Vec::new(), Vec::new()]
         );
+    }
+
+    #[test]
+    fn only_a_sample_that_is_not_zero_is_sound() {
+        assert!(!has_sound(&[]));
+        assert!(!has_sound(&[0.0; 960]));
+        assert!(!has_sound(&[0.0, -0.0, 0.0, -0.0]));
+        // One sample is enough, wherever it is and however quiet.
+        let mut packet = [0.0; 960];
+        packet[959] = -1.0e-4;
+        assert!(has_sound(&packet));
+        assert!(has_sound(&[f32::MIN_POSITIVE, 0.0]));
+        assert!(has_sound(&[0.0, 1.0]));
+    }
+
+    #[test]
+    fn what_is_not_a_number_is_not_sound() {
+        assert!(!has_sound(&[f32::NAN, 0.0]));
+        assert!(!has_sound(&[f32::INFINITY, f32::NEG_INFINITY]));
+        assert!(has_sound(&[f32::NAN, 0.25]));
     }
 
     #[test]
