@@ -4,8 +4,9 @@
 //! sound reaches the device, and before the volume that Windows keeps for the
 //! app is applied. It listens to programs only: no microphone is involved.
 
+use std::ffi::c_void;
 use std::os::windows::io::{AsRawHandle, OwnedHandle};
-use std::sync::mpsc;
+use std::sync::{OnceLock, mpsc};
 use std::time::{Duration, Instant};
 
 use windows::Win32::Foundation::{E_UNEXPECTED, ERROR_TIMEOUT, HANDLE};
@@ -14,13 +15,16 @@ use windows::Win32::Media::Audio::{
     AUDCLNT_STREAMFLAGS_EVENTCALLBACK, AUDCLNT_STREAMFLAGS_LOOPBACK,
     AUDCLNT_STREAMFLAGS_SRC_DEFAULT_QUALITY, AUDIOCLIENT_ACTIVATION_PARAMS,
     AUDIOCLIENT_ACTIVATION_PARAMS_0, AUDIOCLIENT_ACTIVATION_TYPE_PROCESS_LOOPBACK,
-    AUDIOCLIENT_PROCESS_LOOPBACK_PARAMS, ActivateAudioInterfaceAsync,
-    IActivateAudioInterfaceAsyncOperation, IActivateAudioInterfaceCompletionHandler,
-    IActivateAudioInterfaceCompletionHandler_Impl, IAudioCaptureClient, IAudioClient,
-    PROCESS_LOOPBACK_MODE_INCLUDE_TARGET_PROCESS_TREE, VIRTUAL_AUDIO_DEVICE_PROCESS_LOOPBACK,
+    AUDIOCLIENT_PROCESS_LOOPBACK_PARAMS, IActivateAudioInterfaceAsyncOperation,
+    IActivateAudioInterfaceCompletionHandler, IActivateAudioInterfaceCompletionHandler_Impl,
+    IAudioCaptureClient, IAudioClient, PROCESS_LOOPBACK_MODE_INCLUDE_TARGET_PROCESS_TREE,
+    VIRTUAL_AUDIO_DEVICE_PROCESS_LOOPBACK,
 };
 use windows::Win32::System::Com::StructuredStorage::PROPVARIANT;
-use windows::core::{HRESULT, IUnknown, Interface, Ref, implement};
+use windows::Win32::System::LibraryLoader::{
+    GetProcAddress, LOAD_LIBRARY_SEARCH_SYSTEM32, LoadLibraryExW,
+};
+use windows::core::{GUID, HRESULT, IUnknown, Interface, PCWSTR, Ref, implement, s, w};
 
 use crate::format::{CAPTURE_CHANNELS, capture_format};
 use crate::output::create_event;
@@ -45,6 +49,42 @@ const OPEN_TIMEOUT: Duration = Duration::from_secs(3);
 /// Packets taken from one capture in one go. More than that are never waiting;
 /// the bound only keeps a capture that misbehaves from holding up the others.
 const MAX_PACKETS: usize = 256;
+
+/// `ActivateAudioInterfaceAsync` of `mmdevapi.dll`.
+type Activate = unsafe extern "system" fn(
+    device: PCWSTR,
+    interface: *const GUID,
+    params: *const PROPVARIANT,
+    handler: *mut c_void,
+    operation: *mut *mut c_void,
+) -> HRESULT;
+
+/// Looks the function up when it is first needed, instead of linking to it.
+///
+/// Linked, `mmdevapi.dll` would be one more DLL that the program needs before
+/// it starts, and the DLLs that one needs in turn would be searched for next
+/// to the program, where anybody can put a file. Here the DLL comes from the
+/// system folder and nowhere else, and only once an app is boosted.
+fn activate() -> windows::core::Result<Activate> {
+    static FOUND: OnceLock<windows::core::Result<Activate>> = OnceLock::new();
+    FOUND
+        .get_or_init(|| {
+            // SAFETY: both names are constant strings that end in a zero, and
+            // the function has had this signature since Windows 8. The module
+            // is never freed, so the address stays valid.
+            unsafe {
+                let module =
+                    LoadLibraryExW(w!("mmdevapi.dll"), None, LOAD_LIBRARY_SEARCH_SYSTEM32)?;
+                let address = GetProcAddress(module, s!("ActivateAudioInterfaceAsync"))
+                    .ok_or_else(windows::core::Error::from_thread)?;
+                Ok(std::mem::transmute::<
+                    unsafe extern "system" fn() -> isize,
+                    Activate,
+                >(address))
+            }
+        })
+        .clone()
+}
 
 /// Tells the thread that waits for a capture that Windows has answered.
 #[implement(IActivateAudioInterfaceCompletionHandler)]
@@ -121,16 +161,23 @@ impl Opening {
 
         let (sender, answered) = mpsc::channel();
         let handler: IActivateAudioInterfaceCompletionHandler = Answered(sender).into();
+        let activate = activate()?;
         // SAFETY: the variant has the layout of a PROPVARIANT with a blob, and
         // it and the parameters it points at live in a box that this value
-        // keeps, so they do not move and outlive the request.
+        // keeps, so they do not move and outlive the request. The handler is a
+        // live COM object, of which Windows takes a reference of its own, and
+        // what comes back on success is an operation that this value owns.
         let operation = unsafe {
-            ActivateAudioInterfaceAsync(
+            let mut operation = std::ptr::null_mut();
+            activate(
                 VIRTUAL_AUDIO_DEVICE_PROCESS_LOOPBACK,
                 &IAudioClient::IID,
-                Some((&raw const request.variant).cast()),
-                &handler,
-            )?
+                (&raw const request.variant).cast(),
+                handler.as_raw(),
+                &mut operation,
+            )
+            .ok()?;
+            IActivateAudioInterfaceAsyncOperation::from_raw(operation)
         };
         Ok(Self {
             operation,
