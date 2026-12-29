@@ -6,7 +6,8 @@
 
 use std::ffi::c_void;
 use std::os::windows::io::{AsRawHandle, OwnedHandle};
-use std::sync::{OnceLock, mpsc};
+use std::ptr::NonNull;
+use std::sync::{Arc, OnceLock, mpsc};
 use std::time::{Duration, Instant};
 
 use windows::Win32::Foundation::{E_UNEXPECTED, ERROR_TIMEOUT, HANDLE};
@@ -88,7 +89,12 @@ fn activate() -> windows::core::Result<Activate> {
 
 /// Tells the thread that waits for a capture that Windows has answered.
 #[implement(IActivateAudioInterfaceCompletionHandler)]
-struct Answered(mpsc::Sender<()>);
+struct Answered {
+    answered: mpsc::Sender<()>,
+    /// Kept for Windows, which may read it for as long as it has not called
+    /// this handler, see [`Opening::begin`].
+    _request: Arc<Request>,
+}
 
 impl IActivateAudioInterfaceCompletionHandler_Impl for Answered_Impl {
     fn ActivateCompleted(
@@ -96,7 +102,7 @@ impl IActivateAudioInterfaceCompletionHandler_Impl for Answered_Impl {
         _operation: Ref<IActivateAudioInterfaceAsyncOperation>,
     ) -> windows::core::Result<()> {
         // Nobody listens any more when the source was taken back meanwhile.
-        let _ = self.0.send(());
+        let _ = self.answered.send(());
         Ok(())
     }
 }
@@ -117,30 +123,20 @@ const VARIANT_BLOB: u16 = 65;
 // What is passed as a `PROPVARIANT` must be as large as one.
 const _: () = assert!(size_of::<BlobVariant>() == size_of::<PROPVARIANT>());
 
-/// What Windows is asked for, kept in one place in memory for as long as the
-/// request runs: the variant points at the parameters.
-struct Request {
+/// What Windows is asked for: a variant and the parameters it points at.
+struct Blob {
     params: AUDIOCLIENT_ACTIVATION_PARAMS,
     variant: BlobVariant,
 }
 
-/// A capture that Windows has been asked for and has not delivered yet.
-///
-/// Asking does not wait for the answer, so that the sources already playing
-/// are not held up while one more is opened.
-pub(crate) struct Opening {
-    operation: IActivateAudioInterfaceAsyncOperation,
-    answered: mpsc::Receiver<()>,
-    deadline: Instant,
-    /// Not known to be copied by Windows before the answer, so it stays.
-    _request: Box<Request>,
-}
+/// A [`Blob`] in a place in memory of its own, which it keeps until this
+/// value is dropped.
+struct Request(NonNull<Blob>);
 
-impl Opening {
-    /// Asks Windows for a capture of the process `pid` and of the processes
-    /// it started.
-    pub(crate) fn begin(pid: u32, now: Instant) -> windows::core::Result<Self> {
-        let mut request = Box::new(Request {
+impl Request {
+    /// Asks for what the process `pid` and the processes it started play.
+    fn new(pid: u32) -> Self {
+        let blob = Box::into_raw(Box::new(Blob {
             params: AUDIOCLIENT_ACTIVATION_PARAMS {
                 ActivationType: AUDIOCLIENT_ACTIVATION_TYPE_PROCESS_LOOPBACK,
                 Anonymous: AUDIOCLIENT_ACTIVATION_PARAMS_0 {
@@ -156,23 +152,90 @@ impl Opening {
                 size: size_of::<AUDIOCLIENT_ACTIVATION_PARAMS>() as u32,
                 data: std::ptr::null(),
             },
-        });
-        request.variant.data = (&raw const request.params).cast();
+        }));
+        // SAFETY: the pointer comes from a box a moment ago, so it is not
+        // null and points at a blob that nobody else knows of yet.
+        unsafe {
+            (*blob).variant.data = (&raw const (*blob).params).cast();
+            Self(NonNull::new_unchecked(blob))
+        }
+    }
 
+    /// The variant as Windows takes it. It is valid for as long as this
+    /// request lives.
+    fn variant(&self) -> *const PROPVARIANT {
+        // SAFETY: the blob is alive as long as `self` is; only an address
+        // inside it is taken, nothing is read.
+        unsafe { (&raw const (*self.0.as_ptr()).variant).cast() }
+    }
+}
+
+impl Drop for Request {
+    fn drop(&mut self) {
+        // SAFETY: the pointer came from `Box::into_raw` in `new` and is given
+        // back exactly once, here.
+        drop(unsafe { Box::from_raw(self.0.as_ptr()) });
+    }
+}
+
+// SAFETY: after `new` the blob is never written again, so it can be read from
+// any thread, and it is plain memory, which any thread can free. That matters
+// because Windows calls the handler, and may let go of it, on a thread of its
+// own.
+unsafe impl Send for Request {}
+// SAFETY: see above; nothing in it changes behind a shared reference.
+unsafe impl Sync for Request {}
+
+/// A capture that Windows has been asked for and has not delivered yet.
+///
+/// Asking does not wait for the answer, so that the sources already playing
+/// are not held up while one more is opened.
+// Fields drop in declaration order: the operation before the request that it
+// may still refer to.
+pub(crate) struct Opening {
+    operation: IActivateAudioInterfaceAsyncOperation,
+    answered: mpsc::Receiver<()>,
+    deadline: Instant,
+    /// Not known to be copied by Windows, so it stays for as long as the
+    /// operation does. The handler keeps it as well, see [`Self::begin`].
+    _request: Arc<Request>,
+}
+
+impl Opening {
+    /// Asks Windows for a capture of the process `pid` and of the processes
+    /// it started.
+    pub(crate) fn begin(pid: u32, now: Instant) -> windows::core::Result<Self> {
+        let request = Arc::new(Request::new(pid));
         let (sender, answered) = mpsc::channel();
-        let handler: IActivateAudioInterfaceCompletionHandler = Answered(sender).into();
+        let handler: IActivateAudioInterfaceCompletionHandler = Answered {
+            answered: sender,
+            _request: request.clone(),
+        }
+        .into();
         let activate = activate()?;
         // SAFETY: the variant has the layout of a PROPVARIANT with a blob, and
-        // it and the parameters it points at live in a box that this value
-        // keeps, so they do not move and outlive the request. The handler is a
-        // live COM object, of which Windows takes a reference of its own, and
-        // what comes back on success is an operation that this value owns.
+        // it and the parameters it points at have a place in memory of their
+        // own, which does not move.
+        //
+        // Nothing says whether Windows copies them during this call or reads
+        // them later, while it activates. So they live as long as Windows can
+        // be at work on this request, whatever becomes of this value, which
+        // is dropped early when the source is taken back or when the answer
+        // takes too long. The handler owns them, and Windows holds a reference
+        // to the handler from this call on until it has called it, which is
+        // how an activation ends: it cannot call what it has let go of. This
+        // value owns them too, for as long as it has the operation that it may
+        // still ask for the result. They are freed when both are gone, and
+        // never if Windows should keep the handler for ever.
+        //
+        // The handler is a live COM object, and what comes back on success is
+        // an operation that this value owns.
         let operation = unsafe {
             let mut operation = std::ptr::null_mut();
             activate(
                 VIRTUAL_AUDIO_DEVICE_PROCESS_LOOPBACK,
                 &IAudioClient::IID,
-                (&raw const request.variant).cast(),
+                request.variant(),
                 handler.as_raw(),
                 &mut operation,
             )
@@ -304,5 +367,77 @@ impl Drop for Capture {
         // SAFETY: the client is alive. Stop only fails when the capture is
         // gone already, which leaves nothing to stop.
         let _ = unsafe { self.client.Stop() };
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_request_says_which_process_is_asked_for() {
+        let request = Request::new(1234);
+        let variant = request.variant().cast::<BlobVariant>();
+        // SAFETY: `request` is alive, and with it the blob that the variant
+        // is part of and points into.
+        unsafe {
+            assert_eq!((*variant).vt, VARIANT_BLOB);
+            assert_eq!(
+                (*variant).size as usize,
+                size_of::<AUDIOCLIENT_ACTIVATION_PARAMS>()
+            );
+            let params = (*variant).data.cast::<AUDIOCLIENT_ACTIVATION_PARAMS>();
+            assert_eq!(
+                (*params).ActivationType,
+                AUDIOCLIENT_ACTIVATION_TYPE_PROCESS_LOOPBACK
+            );
+            let asked = (*params).Anonymous.ProcessLoopbackParams;
+            assert_eq!(asked.TargetProcessId, 1234);
+            assert_eq!(
+                asked.ProcessLoopbackMode,
+                PROCESS_LOOPBACK_MODE_INCLUDE_TARGET_PROCESS_TREE
+            );
+        }
+    }
+
+    #[test]
+    fn a_request_lives_as_long_as_the_handler_that_windows_holds() {
+        let request = Arc::new(Request::new(1234));
+        let variant = request.variant();
+        let (sender, _answered) = mpsc::channel();
+        let handler: IActivateAudioInterfaceCompletionHandler = Answered {
+            answered: sender,
+            _request: request.clone(),
+        }
+        .into();
+        // What Windows does when it is handed the handler.
+        let held_by_windows = handler.clone();
+        drop(handler);
+        // The opening is given up before Windows has answered.
+        let weak = Arc::downgrade(&request);
+        drop(request);
+        let kept = weak.upgrade().expect("the handler keeps it");
+        assert_eq!(kept.variant(), variant, "and where it was");
+        drop(kept);
+        // Windows has called the handler and lets go of it.
+        drop(held_by_windows);
+        assert!(weak.upgrade().is_none());
+    }
+
+    #[test]
+    fn a_request_lives_as_long_as_the_opening_that_may_ask_for_the_result() {
+        let request = Arc::new(Request::new(1234));
+        let (sender, _answered) = mpsc::channel();
+        let handler: IActivateAudioInterfaceCompletionHandler = Answered {
+            answered: sender,
+            _request: request.clone(),
+        }
+        .into();
+        let weak = Arc::downgrade(&request);
+        // Windows lets go of the handler as soon as it has called it.
+        drop(handler);
+        assert!(weak.upgrade().is_some(), "the opening still has it");
+        drop(request);
+        assert!(weak.upgrade().is_none());
     }
 }
