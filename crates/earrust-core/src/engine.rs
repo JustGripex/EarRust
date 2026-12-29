@@ -152,19 +152,20 @@ impl AudioEngine {
     /// sessions are set as for 1.0 and a booster plays the app. It has one
     /// gain for everything a process and the processes it started play. So
     /// while an app is boosted, also by the level of its device, the balance
-    /// between its sessions is not heard, and such a family of processes is
-    /// only boosted while all its apps on the device ask for the same: the
-    /// same level and all muted or none.
+    /// between its sessions is not heard. And an app whose process started
+    /// others that play on the device is only boosted while their apps ask
+    /// for the same as it does: the same level, and all muted or none.
+    /// Otherwise those it started are boosted without it.
     ///
     /// An app that cannot be boosted is played by Windows as before, without
     /// what the level of its device adds above 1.0. Set above 1.0, it comes
     /// back to 1.0 and [`AudioEvent::AppsChanged`] says so; that also happens
     /// to an app that was boosted when it cannot be any more. This concerns
-    /// the system sounds, an app whose capture failed, an app in a family
-    /// that does not ask for the same, and an app that plays on several
-    /// devices, or whose family does, because a capture would bring all of
-    /// that to this one. If the booster cannot be started, this fails and the
-    /// app is at 1.0.
+    /// the system sounds, an app whose capture failed, an app that started
+    /// others which do not ask for the same, and an app that plays on several
+    /// devices, or started one that does, because a capture would bring all
+    /// of that to this device. If the booster cannot be started, this fails
+    /// and the app is at 1.0.
     ///
     /// Recording devices are refused with [`Error::InputAppControl`]: there
     /// Windows would move the level of the device itself, and with it that of
@@ -1110,9 +1111,9 @@ impl Device {
             } else {
                 self.boost.sources.regain(&candidates);
             }
-            // A level that came down is a new gain, and may be what the rest
-            // of its family was waiting for. It ends: each round takes away
-            // at least one level above 1.0.
+            // A level that came down is a new gain, and may be the one that
+            // those which its process started ask for. It ends: each round
+            // takes away at least one level above 1.0.
             if !self.cap_unboosted() {
                 break;
             }
@@ -1143,6 +1144,9 @@ impl Device {
         if let Some(running) = &mut self.boost.running
             && running.sent != sources
         {
+            // One list also when a process changes from one source to
+            // another: the booster ends what a list does not name any more
+            // before it opens what is new in it.
             running.booster.set_sources(sources.clone());
             running.sent = sources;
         }

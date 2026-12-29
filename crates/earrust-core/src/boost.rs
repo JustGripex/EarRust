@@ -325,15 +325,17 @@ const SAME_GAIN: f32 = 0.005;
 ///
 /// A capture takes a process together with everything it started, and there
 /// is no way to capture one process alone. Naming a launcher and the game it
-/// started would therefore play the game twice. So only the top of each family
-/// could be named: a wanted process none of whose ancestors is wanted. Its
-/// capture carries every candidate below it, wanted or not.
+/// started would therefore play the game twice. So only the top of a family
+/// can be named. Its capture carries every candidate below it, wanted or not.
 #[derive(Debug)]
 struct Family {
     /// The process that would be named to the booster.
     top: u32,
     /// The candidates in its process tree, itself included.
     members: Vec<u32>,
+    /// Whether one of them is blocked: the capture would bring sound to this
+    /// device that belongs to another.
+    blocked: bool,
 }
 
 impl Family {
@@ -343,43 +345,71 @@ impl Family {
     /// largest gain among its members, a game that was turned down would be
     /// as loud as its launcher; with the smallest, a muted launcher would
     /// silence its game. So a family is only played when all of it asks for
-    /// the same gain, and is left to Windows otherwise: that is the one
-    /// choice with which no app is louder or quieter than it was set.
+    /// the same gain.
     fn source(&self, candidates: &[Candidate]) -> Option<Planned> {
         let gains = || candidates.iter().filter(|c| self.members.contains(&c.pid)).map(|c| c.gain);
         let (least, most) = (gains().reduce(f32::min)?, gains().reduce(f32::max)?);
         // Within what counts as the same, the smaller: never louder than set.
-        (most - least < SAME_GAIN).then(|| Planned { pid: self.top, gain: least, covers: self.members.clone() })
+        let playable = !self.blocked && most - least < SAME_GAIN;
+        playable.then(|| Planned { pid: self.top, gain: least, covers: self.members.clone() })
     }
 }
 
-/// Sorts the candidates into families, see [`Family`].
+/// Sorts the candidates into families, see [`Family`]. The top of each is a
+/// wanted process none of whose ancestors is wanted; those in `left_out` do
+/// not count as wanted.
 ///
-/// A family with a member that is blocked is left out: its capture would
-/// bring sound to this device that belongs to another.
-///
-/// `lineage` returns a process and its ancestors, the nearest first, as
-/// [`ProcessTable::ancestors`](earrust_boost::ProcessTable::ancestors) does.
-fn families(candidates: &[Candidate], lineage: impl Fn(u32) -> Vec<u32>) -> Vec<Family> {
-    let wanted = |pid: u32| candidates.iter().any(|c| c.pid == pid && c.wanted && !c.blocked);
+/// `lines` holds for each candidate the process and its ancestors, the
+/// nearest first.
+fn families(candidates: &[Candidate], lines: &[Vec<u32>], left_out: &[u32]) -> Vec<Family> {
+    let named = |c: &Candidate| c.wanted && !c.blocked && !left_out.contains(&c.pid);
+    let wanted = |pid: u32| candidates.iter().any(|c| c.pid == pid && named(c));
     let mut families: Vec<Family> = Vec::new();
-    let mut tainted: Vec<u32> = Vec::new();
-    for candidate in candidates {
-        let line = lineage(candidate.pid);
+    for (candidate, line) in candidates.iter().zip(lines) {
         // The line may not know the process itself, which is then its own top.
         let own = wanted(candidate.pid).then_some(candidate.pid);
         let top = line.iter().rev().copied().find(|&pid| wanted(pid)).or(own);
         let Some(top) = top else { continue };
-        if candidate.blocked {
-            tainted.push(top);
-        }
         match families.iter_mut().find(|family| family.top == top) {
-            Some(family) => family.members.push(candidate.pid),
-            None => families.push(Family { top, members: vec![candidate.pid] }),
+            Some(family) => {
+                family.members.push(candidate.pid);
+                family.blocked |= candidate.blocked;
+            }
+            None => families.push(Family { top, members: vec![candidate.pid], blocked: candidate.blocked }),
         }
     }
-    families.retain(|family| !tainted.contains(&family.top));
     families
+}
+
+/// Decides which processes are named to the booster.
+///
+/// The candidates are sorted into families, each as large as it can be. A
+/// family that cannot be played as a whole, see [`Family::source`], is not
+/// given up altogether: only its top is left out, because the capture of a
+/// process does not carry the process that started it. What is below the top
+/// is sorted again, until every family can be played. A launcher and a game
+/// at different levels thus leave the game boosted and the launcher to
+/// Windows, where it plays as it was set, only without what a booster adds.
+///
+/// Nothing is ever played louder than it was set, and no process is carried
+/// by two sources: a source carries everything below it, so none is below
+/// another.
+///
+/// `lineage` returns a process and its ancestors, the nearest first, as
+/// [`ProcessTable::ancestors`](earrust_boost::ProcessTable::ancestors) does.
+pub(crate) fn plan(candidates: &[Candidate], lineage: impl Fn(u32) -> Vec<u32>) -> Vec<Planned> {
+    let lines: Vec<Vec<u32>> = candidates.iter().map(|c| lineage(c.pid)).collect();
+    let mut left_out: Vec<u32> = Vec::new();
+    // It ends: every round but the last leaves out at least one candidate.
+    loop {
+        let families = families(candidates, &lines, &left_out);
+        let unplayable = families.iter().filter(|family| family.source(candidates).is_none());
+        let known = left_out.len();
+        left_out.extend(unplayable.map(|family| family.top));
+        if left_out.len() == known {
+            return families.iter().filter_map(|family| family.source(candidates)).collect();
+        }
+    }
 }
 
 /// The sources of one booster: which are planned, and how far each has come.
@@ -391,11 +421,11 @@ fn families(candidates: &[Candidate], lineage: impl Fn(u32) -> Vec<u32>) -> Vec<
 /// nothing.
 #[derive(Debug, Default)]
 pub(crate) struct Sources {
-    /// The candidates the families were made for, without their gains and
+    /// The candidates the lines were looked up for, without their gains and
     /// sorted.
     grouped: Vec<(u32, bool, bool)>,
-    /// Every family, also those that cannot be played as their gains are.
-    families: Vec<Family>,
+    /// By candidate: the process and its ancestors, the nearest first.
+    lines: Vec<(u32, Vec<u32>)>,
     planned: Vec<Planned>,
     started: Vec<Started>,
     tickets: u64,
@@ -416,23 +446,24 @@ impl Sources {
         footprint(candidates) != self.grouped
     }
 
-    /// Plans anew: sorts the candidates into families, see [`families`], and
-    /// names a source for each that can be played, see [`Family::source`].
+    /// Plans anew, see [`plan`], with the families looked up again.
     pub(crate) fn regroup(&mut self, candidates: &[Candidate], lineage: impl Fn(u32) -> Vec<u32>) {
-        self.families = families(candidates, lineage);
+        self.lines = candidates.iter().map(|c| (c.pid, lineage(c.pid))).collect();
         self.grouped = footprint(candidates);
         self.regain(candidates);
     }
 
-    /// Takes over new gains for the families as they are. A family whose
-    /// gains have come apart loses its source, and one whose gains have met
-    /// gets one.
+    /// Plans anew for new gains, see [`plan`], with the families as they were
+    /// looked up last. Gains that have come apart or have met change which
+    /// processes are named.
     ///
     /// A source that is not planned any more has not started either: named
-    /// again later, it starts again.
+    /// again later, it starts again. One that stays goes on playing, also
+    /// when it carries more or less than before.
     pub(crate) fn regain(&mut self, candidates: &[Candidate]) {
-        let Self { families, planned, started, .. } = self;
-        *planned = families.iter().filter_map(|family| family.source(candidates)).collect();
+        let Self { lines, planned, started, .. } = self;
+        let line = |pid: u32| lines.iter().find(|(process, _)| *process == pid).map(|(_, line)| line.clone());
+        *planned = plan(candidates, |pid| line(pid).unwrap_or_default());
         started.retain(|start| planned.iter().any(|source| source.pid == start.pid));
     }
 
@@ -482,7 +513,7 @@ impl Sources {
     /// The booster is gone: nothing is planned and nothing has started.
     pub(crate) fn clear(&mut self) {
         self.grouped.clear();
-        self.families.clear();
+        self.lines.clear();
         self.planned.clear();
         self.started.clear();
     }
@@ -795,13 +826,6 @@ mod tests {
         Planned { pid, gain, covers: covers.to_vec() }
     }
 
-    /// The sources that are named for the candidates.
-    fn plan(candidates: &[Candidate], lineage: impl Fn(u32) -> Vec<u32>) -> Vec<Planned> {
-        let mut sources = Sources::default();
-        sources.regroup(candidates, lineage);
-        sources.planned().to_vec()
-    }
-
     #[test]
     fn processes_that_are_not_related_are_each_named() {
         let candidates = [wanted(10, 1.5), wanted(20, 2.0), wanted(30, 0.0)];
@@ -822,17 +846,17 @@ mod tests {
     }
 
     #[test]
-    fn a_family_is_only_played_when_all_of_it_asks_for_the_same_gain() {
+    fn a_family_is_only_played_as_one_when_all_of_it_asks_for_the_same_gain() {
         let parents = [(20, 10), (30, 1)];
         // The launcher at 100 %, its game at 20 %, the device at 120 %: one
-        // gain for both would make the game six times as loud as it was set.
+        // gain for both would make the game six times as loud as it was set,
+        // or the launcher a fifth of it. The launcher is left to Windows.
         let planned = plan(&[wanted(10, 1.2), wanted(20, 0.24), wanted(30, 1.2)], family(&parents));
-        assert_eq!(planned, [source(30, 1.2, &[30])], "who is not of the family is played");
-        // And the smaller one would take the launcher down with the game.
-        assert_eq!(plan(&[wanted(20, 1.2), wanted(10, 0.24)], family(&parents)), []);
+        assert_eq!(planned, [source(20, 0.24, &[20]), source(30, 1.2, &[30])]);
+        assert_eq!(plan(&[wanted(20, 1.2), wanted(10, 0.24)], family(&parents)), [source(20, 1.2, &[20])]);
         // One of them is muted.
-        assert_eq!(plan(&[wanted(10, 0.0), wanted(20, 1.5)], family(&parents)), []);
-        assert_eq!(plan(&[wanted(10, 1.5), wanted(20, 0.0)], family(&parents)), []);
+        assert_eq!(plan(&[wanted(10, 0.0), wanted(20, 1.5)], family(&parents)), [source(20, 1.5, &[20])]);
+        assert_eq!(plan(&[wanted(10, 1.5), wanted(20, 0.0)], family(&parents)), [source(20, 0.0, &[20])]);
         // Both are: nothing is heard, as it was asked.
         assert_eq!(plan(&[wanted(10, 0.0), wanted(20, 0.0)], family(&parents)), [source(10, 0.0, &[10, 20])]);
     }
@@ -843,9 +867,82 @@ mod tests {
         // What Windows hands back is not always what was set.
         let planned = plan(&[wanted(10, 1.503), wanted(20, 1.5), wanted(30, 1.504)], family(&parents));
         assert_eq!(planned, [source(10, 1.5, &[10, 20, 30])], "the smallest: none is louder than set");
-        assert_eq!(plan(&[wanted(10, 1.5), wanted(20, 1.51)], family(&parents)), [], "the next level");
+        // The next level is another one.
+        assert_eq!(plan(&[wanted(10, 1.5), wanted(20, 1.51)], family(&parents)), [source(20, 1.51, &[20])]);
         // Not from one to the next, but from the smallest to the largest.
-        assert_eq!(plan(&[wanted(10, 1.5), wanted(20, 1.503), wanted(30, 1.506)], family(&parents)), []);
+        let planned = plan(&[wanted(10, 1.5), wanted(20, 1.503), wanted(30, 1.506)], family(&parents));
+        assert_eq!(planned, [source(20, 1.503, &[20]), source(30, 1.506, &[30])]);
+    }
+
+    #[test]
+    fn a_game_stays_boosted_whatever_its_launcher_is_set_to() {
+        // The launcher (10) at 100 % and the game (20) at 150 %, the device
+        // not above 100 %: nobody wants anything of the launcher.
+        let parents = [(20, 10)];
+        let alone = [source(20, 1.5, &[20])];
+        assert_eq!(plan(&[bystander(10, 1.0), wanted(20, 1.5)], family(&parents)), alone);
+        // The launcher is dragged up. On the way it is left out, and the
+        // source of the game is the same all the time.
+        for level in [1.01, 1.2, 1.49, 1.51, 2.0] {
+            assert_eq!(plan(&[wanted(10, level), wanted(20, 1.5)], family(&parents)), alone, "{level}");
+        }
+        // Where the levels meet, one capture carries both.
+        let planned = plan(&[wanted(10, 1.5), wanted(20, 1.5)], family(&parents));
+        assert_eq!(planned, [source(10, 1.5, &[10, 20])]);
+    }
+
+    #[test]
+    fn only_the_parent_is_left_out_when_its_children_ask_for_other_gains() {
+        // The device at 150 %. The parent (10) at 100 %; its children at
+        // 50 % (20), muted (30) and at 100 % (40), which has a child (50)
+        // at 100 % as well.
+        let parents = [(20, 10), (30, 10), (40, 10), (50, 40)];
+        let candidates = [wanted(10, 1.5), wanted(20, 0.75), wanted(30, 0.0), wanted(40, 1.5), wanted(50, 1.5)];
+        let planned = plan(&candidates, family(&parents));
+        // 40 asks for the same as the parent, but no capture of the parent
+        // comes without the others.
+        assert_eq!(planned, [source(20, 0.75, &[20]), source(30, 0.0, &[30]), source(40, 1.5, &[40, 50])]);
+    }
+
+    #[test]
+    fn a_family_is_cut_from_the_top_down_until_what_is_left_asks_for_the_same() {
+        // A (10) started B (20), which started C (30).
+        let parents = [(20, 10), (30, 20)];
+        let planned = plan(&[wanted(10, 1.2), wanted(20, 1.5), wanted(30, 1.5)], family(&parents));
+        assert_eq!(planned, [source(20, 1.5, &[20, 30])], "A is not like B and C");
+        // A and B are alike, but neither comes without C.
+        let planned = plan(&[wanted(10, 1.5), wanted(20, 1.5), wanted(30, 1.2)], family(&parents));
+        assert_eq!(planned, [source(30, 1.2, &[30])]);
+        let planned = plan(&[wanted(10, 1.5), wanted(20, 1.2), wanted(30, 1.5)], family(&parents));
+        assert_eq!(planned, [source(30, 1.5, &[30])], "B stands between them");
+        // Nobody wants anything of C, which then cannot be played alone.
+        assert_eq!(plan(&[wanted(10, 1.5), wanted(20, 1.5), bystander(30, 0.8)], family(&parents)), []);
+        let planned = plan(&[wanted(10, 1.5), wanted(20, 1.5), wanted(30, 1.5)], family(&parents));
+        assert_eq!(planned, [source(10, 1.5, &[10, 20, 30])]);
+    }
+
+    #[test]
+    fn no_process_is_carried_by_two_sources() {
+        // Two trees, 10 and 60, in every mix of three gains.
+        let parents = [(20, 10), (30, 20), (40, 20), (50, 10), (70, 60)];
+        let pids = [10, 20, 30, 40, 50, 60, 70];
+        let gains = [0.0, 1.2, 1.5];
+        for mix in 0..gains.len().pow(pids.len() as u32) {
+            let gain = |at: usize| gains[mix / gains.len().pow(at as u32) % gains.len()];
+            let candidates: Vec<Candidate> = pids.iter().enumerate().map(|(at, &pid)| wanted(pid, gain(at))).collect();
+            let planned = plan(&candidates, family(&parents));
+            for candidate in &candidates {
+                let carriers: Vec<&Planned> = planned.iter().filter(|s| s.covers.contains(&candidate.pid)).collect();
+                assert!(carriers.len() <= 1, "{candidates:?}");
+                // And what carries it plays it as it was set.
+                assert!(carriers.iter().all(|source| source.gain == candidate.gain), "{candidates:?}");
+            }
+            for source in &planned {
+                // A capture carries all that is below its process.
+                let below = pids.iter().filter(|&&pid| family(&parents)(pid).contains(&source.pid));
+                assert!(below.eq(source.covers.iter()), "{candidates:?}");
+            }
+        }
     }
 
     #[test]
@@ -855,7 +952,7 @@ mod tests {
         let planned = plan(&[wanted(10, 1.5), wanted(30, 1.5)], family(&parents));
         assert_eq!(planned, [source(10, 1.5, &[10, 30])]);
         // And 20 has no gain that could differ from theirs.
-        assert_eq!(plan(&[wanted(10, 1.5), wanted(30, 1.1)], family(&parents)), []);
+        assert_eq!(plan(&[wanted(10, 1.5), wanted(30, 1.1)], family(&parents)), [source(30, 1.1, &[30])]);
     }
 
     #[test]
@@ -902,6 +999,17 @@ mod tests {
         // Whichever of them comes first.
         let candidates = [blocked(20), wanted(40, 1.2), wanted(10, 1.5)];
         assert_eq!(plan(&candidates, family(&parents)), [source(40, 1.2, &[40])]);
+    }
+
+    #[test]
+    fn a_process_that_plays_elsewhere_blocks_only_what_would_capture_it() {
+        // 10 started 20 and 30; 30 started 40, which plays on the headphones,
+        // and 50.
+        let parents = [(20, 10), (30, 10), (40, 30), (50, 30)];
+        let candidates = [wanted(10, 1.5), wanted(20, 1.5), wanted(30, 1.5), blocked(40), wanted(50, 1.5)];
+        // Neither 10 nor 30 comes without 40. Next to it and below it, the
+        // captures do not reach it.
+        assert_eq!(plan(&candidates, family(&parents)), [source(20, 1.5, &[20]), source(50, 1.5, &[50])]);
     }
 
     #[test]
@@ -1064,8 +1172,10 @@ mod tests {
         let mut sources = sources(&[wanted(10, 1.5), wanted(20, 1.5), bystander(30, 0.6)], &[(20, 10)]);
         assert!(sources.covers(10) && sources.covers(20), "before anything has started");
         assert!(!sources.covers(30) && !sources.covers(99));
-        // A family that is not played covers nobody.
+        // A process that is left out is covered by nobody.
         sources.regain(&[wanted(10, 1.5), wanted(20, 1.2), bystander(30, 0.6)]);
+        assert!(!sources.covers(10) && sources.covers(20));
+        sources.regain(&[wanted(10, 1.5), bystander(20, 0.9), bystander(30, 0.6)]);
         assert!(!sources.covers(10) && !sources.covers(20));
     }
 
@@ -1146,7 +1256,7 @@ mod tests {
     }
 
     #[test]
-    fn a_family_whose_gains_come_apart_leaves_the_boost_and_may_return() {
+    fn gains_that_part_and_meet_change_who_carries_a_process() {
         let parents = [(20, 10)];
         let mut sources = sources(&[wanted(10, 1.5), wanted(20, 1.5), wanted(30, 1.5)], &parents);
         let old_ticket = sources.start(10).unwrap();
@@ -1154,28 +1264,54 @@ mod tests {
         play(&mut sources, 30);
         assert!(sources.silences(10) && sources.silences(20));
 
-        // The game is turned down: neither is played by the booster any more,
-        // and both are heard by themselves at once.
+        // The game is turned down. The capture of the launcher, which carried
+        // both, is not named any more, and both are heard by themselves at
+        // once. The game gets a capture of its own, which has not started.
         let apart = [wanted(10, 1.5), wanted(20, 1.2), wanted(30, 1.5)];
         assert!(!sources.needs_lineage(&apart), "the families are as they were");
         sources.regain(&apart);
-        assert_eq!(sources.planned(), [source(30, 1.5, &[30])]);
+        assert_eq!(sources.planned(), [source(20, 1.2, &[20]), source(30, 1.5, &[30])]);
         assert!(!sources.silences(10) && !sources.silences(20));
         assert!(sources.silences(30), "another family plays on");
         assert_eq!(sources.start(10), None, "what the booster still says of it is ignored");
+        play(&mut sources, 20);
+        assert!(sources.silences(20) && !sources.silences(10));
 
-        // The same when one of them is muted.
-        sources.regain(&[wanted(10, 0.0), wanted(20, 1.5), wanted(30, 1.5)]);
-        assert_eq!(sources.planned(), [source(30, 1.5, &[30])]);
+        // The launcher is muted: for the game nothing changes.
+        sources.regain(&[wanted(10, 0.0), wanted(20, 1.2), wanted(30, 1.5)]);
+        assert_eq!(sources.planned(), [source(20, 1.2, &[20]), source(30, 1.5, &[30])]);
+        assert!(sources.silences(20), "it played on");
 
-        // The launcher follows the game down: the family is named again and
-        // has to start again before anything is silenced.
+        // The launcher follows the game: its capture carries both again. That
+        // of the game is not named any more, so the game is heard by itself
+        // until the new one plays, and never from both.
         sources.regain(&[wanted(10, 1.2), wanted(20, 1.2), wanted(30, 1.5)]);
         assert_eq!(sources.planned(), [source(10, 1.2, &[10, 20]), source(30, 1.5, &[30])]);
         assert!(!sources.audible(10, old_ticket), "the start of the capture that was given up");
         assert!(!sources.silences(10) && !sources.silences(20));
+        assert_eq!(sources.start(20), None, "what the booster still says of it is ignored");
         play(&mut sources, 10);
         assert!(sources.silences(10) && sources.silences(20));
+    }
+
+    #[test]
+    fn a_source_that_stays_plays_on_while_others_come_and_go_around_it() {
+        // A (10) started B (20), which started C (30).
+        let parents = [(20, 10), (30, 20)];
+        let mut sources = sources(&[wanted(10, 1.2), wanted(20, 1.5), wanted(30, 1.5)], &parents);
+        play(&mut sources, 20);
+        assert!(sources.silences(20) && sources.silences(30) && !sources.silences(10));
+        // A is set to this and that: B is named all the time.
+        for level in [1.0, 1.4, 0.0, 1.6] {
+            sources.regain(&[wanted(10, level), wanted(20, 1.5), wanted(30, 1.5)]);
+            assert_eq!(sources.planned(), [source(20, 1.5, &[20, 30])]);
+            assert!(sources.silences(20) && sources.silences(30), "{level}");
+        }
+        // C parts from B: the capture that carried both goes, and that of C
+        // has yet to start.
+        sources.regain(&[wanted(10, 1.6), wanted(20, 1.5), wanted(30, 1.0)]);
+        assert_eq!(sources.planned(), [source(30, 1.0, &[30])]);
+        assert!(!sources.silences(20) && !sources.silences(30));
     }
 
     #[test]
