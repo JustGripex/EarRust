@@ -23,6 +23,10 @@ const MAX_RETRY_DELAY: Duration = Duration::from_secs(30);
 /// a few milliseconds; the limit is for an engine that hangs in a call to
 /// Windows, and well below what a version that ended this one waits for it.
 const QUIT_PATIENCE: Duration = Duration::from_secs(1);
+/// The name of the worker thread.
+const WORKER: &str = "earrust-bridge";
+/// The name of the thread that `earrust-core` gives its engine.
+const ENGINE: &str = "earrust-audio";
 
 /// Where audio data comes from.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -154,7 +158,7 @@ impl Bridge {
         let serving = Arc::new(AtomicBool::new(false));
         let (its_ended, its_serving) = (ended.clone(), serving.clone());
         std::thread::Builder::new()
-            .name("earrust-bridge".into())
+            .name(WORKER.into())
             .spawn(move || {
                 run(source, &command_rx, &event_tx, &update_tx, &its_serving);
                 // Only now is the engine gone, with everything it held.
@@ -183,6 +187,23 @@ impl Bridge {
         }
     }
 
+    /// Makes a panic stop the engine before the program ends. The program is
+    /// built to abort on a panic, and an engine that is cut off leaves every
+    /// app silent that it was boosting, until an EarRust runs again.
+    ///
+    /// This is for the whole process and for good, so only the app calls it.
+    pub fn stop_on_panic(&self) {
+        let bridge = self.clone();
+        let earlier = std::panic::take_hook();
+        std::panic::set_hook(Box::new(move |info| {
+            // First the message: should the rest go wrong, it is out.
+            earlier(info);
+            if can_end(std::thread::current().name()) {
+                bridge.shut_down();
+            }
+        }));
+    }
+
     pub fn source(&self) -> Source {
         self.source
     }
@@ -208,6 +229,12 @@ impl Bridge {
             receiver,
         )
     }
+}
+
+/// Whether a thread of this name that panics can still have the engine
+/// stopped. The two that stop it cannot: they would wait for themselves.
+fn can_end(panicking: Option<&str>) -> bool {
+    !matches!(panicking, Some(WORKER | ENGINE))
 }
 
 /// Why an audio source did not do what it was asked to.
@@ -758,6 +785,14 @@ mod tests {
         // Whatever is asked afterwards goes nowhere and holds nothing up.
         bridge.send(volume(0.5));
         bridge.shut_down();
+    }
+
+    #[test]
+    fn a_panic_stops_the_engine_unless_it_is_in_a_thread_that_would_have_to() {
+        assert!(can_end(Some("main")));
+        assert!(can_end(None));
+        assert!(!can_end(Some(WORKER)));
+        assert!(!can_end(Some(ENGINE)));
     }
 
     #[test]

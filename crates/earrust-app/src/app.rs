@@ -105,6 +105,7 @@ pub fn start(
     install_theme(&theme, cx);
 
     let (bridge, updates) = Bridge::start(options.source)?;
+    bridge.stop_on_panic();
     let mixer = cx.new(|cx| {
         let mut mixer = Mixer::new(bridge);
         mixer.set_boost(settings.boost, cx);
