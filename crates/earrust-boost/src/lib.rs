@@ -7,6 +7,7 @@ mod fifo;
 mod format;
 mod gain;
 mod limiter;
+mod lineage;
 mod mix;
 
 pub use error::{Error, Result};
