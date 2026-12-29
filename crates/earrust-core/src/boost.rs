@@ -421,9 +421,10 @@ pub(crate) fn plan(candidates: &[Candidate], lineage: impl Fn(u32) -> Vec<u32>) 
 /// nothing.
 #[derive(Debug, Default)]
 pub(crate) struct Sources {
-    /// The candidates the lines were looked up for, without their gains and
-    /// sorted.
-    grouped: Vec<(u32, bool, bool)>,
+    /// The candidates the lines were looked up for, sorted.
+    grouped: Vec<u32>,
+    /// Whether one of them was wanted then. If none was, nobody had to look.
+    looked_up: bool,
     /// By candidate: the process and its ancestors, the nearest first.
     lines: Vec<(u32, Vec<u32>)>,
     planned: Vec<Planned>,
@@ -440,22 +441,25 @@ struct Started {
 }
 
 impl Sources {
-    /// Whether the families have to be looked up again, because the processes
-    /// or what is wanted of them changed. A new gain alone does not need it.
+    /// Whether the families have to be looked up again: because the
+    /// processes are not the same any more, or because one is wanted now and
+    /// none was when they were looked up. Who started whom does not change
+    /// with a gain, or with what is wanted of a process.
     pub(crate) fn needs_lineage(&self, candidates: &[Candidate]) -> bool {
-        footprint(candidates) != self.grouped
+        footprint(candidates) != self.grouped || (!self.looked_up && candidates.iter().any(|c| c.wanted))
     }
 
     /// Plans anew, see [`plan`], with the families looked up again.
     pub(crate) fn regroup(&mut self, candidates: &[Candidate], lineage: impl Fn(u32) -> Vec<u32>) {
         self.lines = candidates.iter().map(|c| (c.pid, lineage(c.pid))).collect();
         self.grouped = footprint(candidates);
+        self.looked_up = candidates.iter().any(|c| c.wanted);
         self.regain(candidates);
     }
 
-    /// Plans anew for new gains, see [`plan`], with the families as they were
-    /// looked up last. Gains that have come apart or have met change which
-    /// processes are named.
+    /// Plans anew for new gains and wishes, see [`plan`], with the families
+    /// as they were looked up last. Gains that have come apart or have met
+    /// change which processes are named.
     ///
     /// A source that is not planned any more has not started either: named
     /// again later, it starts again. One that stays goes on playing, also
@@ -513,14 +517,15 @@ impl Sources {
     /// The booster is gone: nothing is planned and nothing has started.
     pub(crate) fn clear(&mut self) {
         self.grouped.clear();
+        self.looked_up = false;
         self.lines.clear();
         self.planned.clear();
         self.started.clear();
     }
 }
 
-fn footprint(candidates: &[Candidate]) -> Vec<(u32, bool, bool)> {
-    let mut footprint: Vec<_> = candidates.iter().map(|c| (c.pid, c.wanted, c.blocked)).collect();
+fn footprint(candidates: &[Candidate]) -> Vec<u32> {
+    let mut footprint: Vec<_> = candidates.iter().map(|c| c.pid).collect();
     footprint.sort_unstable();
     footprint
 }
@@ -1153,7 +1158,7 @@ mod tests {
     }
 
     #[test]
-    fn only_new_processes_or_wishes_need_the_families_again() {
+    fn only_other_processes_or_the_first_wish_need_the_families_again() {
         let mut sources = Sources::default();
         assert!(!sources.needs_lineage(&[]));
         let candidates = [wanted(10, 1.5), bystander(20, 0.5)];
@@ -1162,9 +1167,29 @@ mod tests {
         assert!(!sources.needs_lineage(&candidates));
         assert!(!sources.needs_lineage(&[bystander(20, 0.1), wanted(10, 2.0)]), "gains and order do not count");
         assert!(sources.needs_lineage(&[wanted(10, 1.5)]));
-        assert!(sources.needs_lineage(&[wanted(10, 1.5), wanted(20, 1.5)]));
         assert!(sources.needs_lineage(&[wanted(10, 1.5), bystander(20, 0.5), bystander(30, 0.5)]));
-        assert!(sources.needs_lineage(&[wanted(10, 1.5), blocked(20)]), "it plays elsewhere now");
+        // Who started whom is the same whatever is wanted of them, and
+        // wherever they play.
+        assert!(!sources.needs_lineage(&[wanted(10, 1.5), wanted(20, 1.5)]));
+        assert!(!sources.needs_lineage(&[bystander(10, 0.5), wanted(20, 1.5)]));
+        assert!(!sources.needs_lineage(&[wanted(10, 1.5), blocked(20)]));
+        sources.regain(&[wanted(10, 1.5), wanted(20, 1.5)]);
+        assert_eq!(sources.planned(), [source(10, 1.5, &[10, 20])], "from what was looked up before");
+    }
+
+    #[test]
+    fn the_families_are_looked_up_when_the_first_process_is_wanted() {
+        // While nothing is wanted nobody looks, and every process is taken to
+        // stand for itself.
+        let nobody = [bystander(10, 0.5), bystander(20, 0.5)];
+        let mut sources = Sources::default();
+        sources.regroup(&nobody, |pid| vec![pid]);
+        assert!(!sources.needs_lineage(&nobody));
+        let somebody = [wanted(10, 1.5), wanted(20, 1.5)];
+        assert!(sources.needs_lineage(&somebody));
+        sources.regroup(&somebody, family(&[(20, 10)]));
+        assert_eq!(sources.planned(), [source(10, 1.5, &[10, 20])]);
+        assert!(!sources.needs_lineage(&nobody) && !sources.needs_lineage(&somebody), "it is known now");
     }
 
     #[test]
