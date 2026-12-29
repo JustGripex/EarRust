@@ -227,6 +227,7 @@ cargo run -p earrust-cli -- watch 30
 | --- | --- | --- |
 | Звуковой движок (WASAPI) | `crates/earrust-core` | Работает |
 | Спектр (loopback + FFT) | `crates/earrust-spectrum` | Работает |
+| Усиление громкости (захват, усиление, повторное воспроизведение) | `crates/earrust-boost` | Написано, на настоящем звуке еще не проверено |
 | Определение темы Windows | `crates/earrust-theme` | Работает |
 | Значки и названия приложений | `crates/earrust-icons` | Работает |
 | Обновления (GitHub Releases) | `crates/earrust-update` | Работает, на настоящем обновлении еще не проверено |

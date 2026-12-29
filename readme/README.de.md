@@ -231,6 +231,7 @@ Ausgabegeräts berechnet; ein Mikrofon-Stream wird nie geöffnet.
 | --- | --- | --- |
 | Audio-Engine (WASAPI) | `crates/earrust-core` | Funktioniert |
 | Spektrum (Loopback + FFT) | `crates/earrust-spectrum` | Funktioniert |
+| Lautstärke-Boost (abgreifen, verstärken, erneut wiedergeben) | `crates/earrust-boost` | Geschrieben, noch nicht mit echtem Ton getestet |
 | Erkennung des Windows-Designs | `crates/earrust-theme` | Funktioniert |
 | App-Symbole und -Namen | `crates/earrust-icons` | Funktioniert |
 | Updates (GitHub Releases) | `crates/earrust-update` | Funktioniert, noch nicht mit einem echten Update getestet |

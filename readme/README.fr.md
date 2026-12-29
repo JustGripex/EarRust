@@ -231,6 +231,7 @@ loopback du périphérique de sortie ; aucun flux de microphone n’est jamais 
 | --- | --- | --- |
 | Moteur audio (WASAPI) | `crates/earrust-core` | Fonctionne |
 | Spectre (loopback + FFT) | `crates/earrust-spectrum` | Fonctionne |
+| Amplification du volume (capturer, amplifier, rejouer) | `crates/earrust-boost` | Écrit, pas encore testé avec du vrai son |
 | Détection du thème Windows | `crates/earrust-theme` | Fonctionne |
 | Icônes et noms des applications | `crates/earrust-icons` | Fonctionne |
 | Mises à jour (GitHub Releases) | `crates/earrust-update` | Fonctionne, pas encore testé avec une vraie mise à jour |

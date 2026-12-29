@@ -227,6 +227,7 @@ loopback akışından hesaplanır; mikrofon akışı hiç açılmaz.
 | --- | --- | --- |
 | Ses motoru (WASAPI) | `crates/earrust-core` | Çalışıyor |
 | Spektrum (loopback + FFT) | `crates/earrust-spectrum` | Çalışıyor |
+| Ses güçlendirme (yakala, yükselt, yeniden çal) | `crates/earrust-boost` | Yazıldı, gerçek seste henüz sınanmadı |
 | Windows tema algılama | `crates/earrust-theme` | Çalışıyor |
 | Uygulama simgeleri ve adları | `crates/earrust-icons` | Çalışıyor |
 | Güncelleme (GitHub Releases) | `crates/earrust-update` | Çalışıyor, gerçek bir güncellemeyle henüz sınanmadı |
