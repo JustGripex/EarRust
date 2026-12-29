@@ -401,6 +401,7 @@ ICONS = {
     "spectrum": "M-5.2-6.6H5.2a1.4 1.4 0 0 1 1.4 1.4V5.2a1.4 1.4 0 0 1-1.4 1.4H-5.2"
     "a1.4 1.4 0 0 1-1.4-1.4V-5.2a1.4 1.4 0 0 1 1.4-1.4zM-4.4 .4h2L-.9-3.1 1.1 3.2 2.5 .4h2",
     "ringer": "M-6.3 4.1H6.3L5.3 2.3V-2a5.3 5.3 0 0 0-10.6 0V2.3zM-1.9 4.3a1.9 1.9 0 0 0 3.8 0",
+    "boost": "M-6.6-1.5v3l10.4 3.9V-5.4zM-3.7 2.7v1.5a2 2 0 0 0 3.9-.1M6.4-1.8v3.6",
     "startup": "M0-6.4V.1M-3.2-4.9a6.6 6.6 0 1 0 6.4 0",
     "keyboard": "M-6.1-4.5H6.1a1.4 1.4 0 0 1 1.4 1.4V3.1a1.4 1.4 0 0 1-1.4 1.4H-6.1"
     "a1.4 1.4 0 0 1-1.4-1.4V-3.1a1.4 1.4 0 0 1 1.4-1.4zM-4.6-1.7h.1M-1.6-1.7h.1M1.4-1.7h.1"
@@ -1275,6 +1276,7 @@ SWITCHES = [
     ("motion", "animations", True),
     ("spectrum", "spectrum", True),
     ("ringer", "volume_sound", True),
+    ("boost", "boost", False),
     ("startup", "autostart", False),
 ]
 # A row and the line below it.
@@ -1338,7 +1340,7 @@ UPDATES = 234
 
 def updates_card(pic, *faces):
     """components/update_card.rs, 119 px high from `UPDATES`, which is where it
-    is with three rows of the page scrolled away."""
+    is with four rows of the page scrolled away."""
     return "".join(
         [
             pic.bordered(12, UPDATES, 348, 119, "card", "card_border", 8),
@@ -1378,16 +1380,16 @@ def settings(texts, palette, names):
         # `centered` in flyout/view/languages.rs, in whole entries.
         scrolled = min(content - height, 34 * round((4 + 34 * (pick + 0.5) - height / 2) / 34))
     # The row of the language, and the end of the card below it. The page is
-    # higher than the picture: its first row is above it, which makes room for
-    # the one of the shortcut.
-    row = 49 + ROW * len(SWITCHES)
+    # higher than the picture: its first two rows are above it, which makes
+    # room for the one of the shortcut.
+    row = 49 + ROW * (len(SWITCHES) - 1)
     end = row + 58
     page = row - 49
 
     body = [pic.bordered(12, 38, 348, end + 1 - 38 + height, "card", "card_border", 8)]
     hover = pic.shown((1.2, 2.4))
     body.append(pic.group(hover, pic.rect(17, row + 4, 338, 50, pic.fill("hover"), 6)))
-    body.append(settings_options(pic, scrolled=1))
+    body.append(settings_options(pic, scrolled=2))
     # Chosen at once, but back to the beginning of the story step by step.
     for value, span, rise, fall in (
         (entries[0], (back + 0.15, chosen), 0.15, 0),
@@ -1557,9 +1559,9 @@ def update(texts, palette):
     )
 
     # The page is higher than the picture, which is about its second card. So the
-    # first three rows are above it, and the first card begins below the header.
+    # first four rows are above it, and the first card begins below the header.
     pic.add(pic.bordered(12, 38, 348, 188, "card", "card_border", 8), settings_header(pic))
-    pic.add(settings_options(pic, scrolled=3), pic.icon("down", 334.2, 196, "secondary"))
+    pic.add(settings_options(pic, scrolled=4), pic.icon("down", 334.2, 196, "secondary"))
     pic.add(pic.text(texts("language_system"), 54, 167 + HINT, "muted", 12, 260))
     pic.add(updates_card(pic, *faces))
     first, second = 322, (download_at + 349) / 2 + 8
