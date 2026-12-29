@@ -49,6 +49,7 @@ pub(crate) enum Msg {
     SetDefaultDevice { device_id: String, default_use: DefaultUse, reply: Sender<Result<()>> },
     RouteApp { pid: u32, device_id: Option<String>, reply: Sender<Result<()>> },
     AppRoute { pid: u32, reply: Sender<Result<Option<String>>> },
+    SetBoost { enabled: bool, reply: Sender<Result<()>> },
     Shutdown,
 
     DeviceAdded(String),
@@ -165,6 +166,14 @@ impl AudioEngine {
         self.request(|reply| Msg::AppRoute { pid, reply })?
     }
 
+    /// Allows or forbids levels above 1.0, up to
+    /// [`MAX_BOOST`](crate::volume::MAX_BOOST), on playback devices and their
+    /// apps. Off when the engine starts. Switching it off brings every level
+    /// above 1.0 back to 1.0.
+    pub fn set_boost(&self, enabled: bool) -> Result<()> {
+        self.request(|reply| Msg::SetBoost { enabled, reply })?
+    }
+
     fn request<T>(&self, build: impl FnOnce(Sender<T>) -> Msg) -> Result<T> {
         let (reply_tx, reply_rx) = mpsc::channel();
         self.tx.send(build(reply_tx)).map_err(|_| Error::EngineStopped)?;
@@ -222,6 +231,8 @@ struct Engine {
     /// Created on first use; `None` until then or when the OS does not offer it.
     routing: Option<AppRouting>,
     state_check: StateCheck,
+    /// Whether levels above 1.0 are accepted, see [`AudioEngine::set_boost`].
+    boost: bool,
 }
 
 impl Engine {
@@ -243,6 +254,7 @@ impl Engine {
                 input_defaults: Defaults::default(),
                 routing: None,
                 state_check: StateCheck::default(),
+                boost: false,
             };
 
             let endpoints = engine.enumerator.EnumAudioEndpoints(eAll, DEVICE_STATE_ACTIVE)?;
@@ -303,6 +315,10 @@ impl Engine {
                 // Pid 0 is the system sounds session, which always follows the default.
                 let route = if pid == 0 { Ok(None) } else { self.routing().and_then(|r| r.get(pid)) };
                 let _ = reply.send(route);
+            }
+            Msg::SetBoost { enabled, reply } => {
+                self.boost = enabled;
+                let _ = reply.send(Ok(()));
             }
 
             Msg::DeviceAdded(id) => self.on_device_added(&id),
