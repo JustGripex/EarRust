@@ -105,7 +105,11 @@ pub fn start(
     install_theme(&theme, cx);
 
     let (bridge, updates) = Bridge::start(options.source)?;
-    let mixer = cx.new(|_| Mixer::new(bridge));
+    let mixer = cx.new(|cx| {
+        let mut mixer = Mixer::new(bridge);
+        mixer.set_boost(settings.boost, cx);
+        mixer
+    });
     let sound = cx.new(|_| VolumeSound::new(options.source, preferences.clone()));
     cx.set_global(VolumeSoundHandle(sound));
     let (tray, events) = Tray::new(face(&mixer, cx), language.strings, identity)?;
@@ -393,6 +397,8 @@ impl Shell {
         self.tray.set_strings(language.strings);
         self.theme.set_animations(settings.animations);
         self.sync_hotkey(settings.shortcut, cx);
+        self.mixer
+            .update(cx, |mixer, cx| mixer.set_boost(settings.boost, cx));
         self.adopt_theme(cx);
     }
 

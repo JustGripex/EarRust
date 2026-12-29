@@ -108,6 +108,8 @@ mod tests {
                 app: app_ref.clone(),
                 route: Route::Default,
             },
+            Command::SetBoost(true),
+            Command::SetBoost(false),
         ] {
             assert_eq!(backend.execute(&command), Ok(()));
         }

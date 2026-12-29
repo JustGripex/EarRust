@@ -4,7 +4,7 @@
 use std::collections::HashMap;
 use std::time::Duration;
 
-use earrust_core::volume::to_percent;
+use earrust_core::volume::{MAX_BOOST, to_percent};
 use earrust_core::{DeviceInfo, DevicePeak, Flow, SessionState, Snapshot};
 use gpui::{Context, Task};
 
@@ -66,6 +66,8 @@ pub struct Mixer {
     outputs: Vec<DeviceInfo>,
     inputs: Vec<DeviceInfo>,
     holds: HashMap<Target, Hold>,
+    /// Whether outputs and the apps on them may be louder than 1.0.
+    boost: bool,
     /// Defaults picked just now, treated like held volumes.
     picks: HashMap<(Flow, Role), String>,
     peaks: Vec<DevicePeak>,
@@ -87,6 +89,7 @@ impl Mixer {
             outputs: Vec::new(),
             inputs: Vec::new(),
             holds: HashMap::new(),
+            boost: false,
             picks: HashMap::new(),
             peaks: Vec::new(),
             peaks_requested: false,
@@ -135,6 +138,45 @@ impl Mixer {
                 .iter()
                 .find(|a| a.key == *app)
                 .map(|a| (a.volume, a.muted)),
+        }
+    }
+
+    /// Allows or forbids volumes above 1.0 for outputs and the apps on them.
+    pub fn set_boost(&mut self, enabled: bool, cx: &mut Context<Self>) {
+        if self.apply_boost(enabled) {
+            cx.notify();
+        }
+    }
+
+    /// Returns `false` when there was nothing to change.
+    fn apply_boost(&mut self, enabled: bool) -> bool {
+        if self.boost == enabled {
+            return false;
+        }
+        self.boost = enabled;
+        // An engine that is not there yet is told once it is.
+        if self.status == Status::Ready {
+            self.bridge.send(Command::SetBoost(enabled));
+        }
+        if !enabled {
+            // The engine takes back what is above 1.0; no need to wait for
+            // that, and nothing held from before may come back either.
+            for hold in self.holds.values_mut() {
+                hold.volume = hold.volume.map(|volume| volume.min(1.0));
+            }
+            self.overlay();
+        }
+        true
+    }
+
+    /// The loudest something can be set. A microphone never goes beyond what
+    /// Windows gives it, and neither does anything while the boost is off.
+    pub fn max_volume(&self, target: &Target) -> f32 {
+        let (Target::Device { device } | Target::App { device, .. }) = target;
+        if self.boost && self.outputs.iter().any(|d| d.id == *device) {
+            MAX_BOOST
+        } else {
+            1.0
         }
     }
 
@@ -296,7 +338,7 @@ impl Mixer {
         if !volume.is_finite() {
             return false;
         }
-        let volume = volume.clamp(0.0, 1.0);
+        let volume = volume.clamp(0.0, self.max_volume(target));
         let Some((current, muted)) = self.lookup(target) else {
             return false;
         };
@@ -389,6 +431,10 @@ impl Mixer {
         if self.status != Status::Ready {
             // A request made while the engine was away got lost.
             self.peaks_requested = false;
+            // An engine starts without the boost, so only "on" is news to it.
+            if self.boost {
+                self.bridge.send(Command::SetBoost(true));
+            }
         }
         self.status = Status::Ready;
         self.outputs = snapshot.devices;
@@ -438,6 +484,16 @@ impl Mixer {
             }
             if let Some(held) = hold.muted {
                 *muted = held;
+            }
+        }
+        if !self.boost {
+            // Whatever is still on its way from before the boost was turned
+            // off, or held from then: nothing is shown louder than it can be.
+            for device in &mut self.outputs {
+                device.volume = device.volume.min(1.0);
+                for app in &mut device.apps {
+                    app.volume = app.volume.min(1.0);
+                }
             }
         }
     }
@@ -604,6 +660,136 @@ mod tests {
         );
     }
 
+    fn app_target(device: &str) -> Target {
+        Target::App {
+            device: device.into(),
+            app: "a".into(),
+        }
+    }
+
+    fn both(devices: Vec<DeviceInfo>, inputs: Vec<DeviceInfo>) -> Update {
+        Update::Snapshot(Snapshot { devices, inputs })
+    }
+
+    #[test]
+    fn without_the_boost_full_is_as_loud_as_it_gets() {
+        let (mut mixer, commands) =
+            mixer(both(vec![device("d", 0.9, true)], vec![input("m", true)]));
+        for target in [device_target("d"), app_target("d"), device_target("m")] {
+            assert_eq!(mixer.max_volume(&target), 1.0, "{target:?}");
+            assert!(mixer.apply_change(&target, Change::To(1.7)));
+            assert_eq!(mixer.lookup(&target).map(|it| it.0), Some(1.0));
+            assert!(!mixer.apply_change(&target, Change::By(0.02)), "{target:?}");
+            assert!(!mixer.apply_change(&target, Change::To(2.0)), "{target:?}");
+        }
+        let louder = |command: &Command| match command {
+            Command::SetDeviceVolume { volume, .. } | Command::SetAppVolume { volume, .. } => {
+                *volume > 1.0
+            }
+            other => matches!(other, Command::SetBoost(_)),
+        };
+        assert!(!commands.try_iter().any(|command| louder(&command)));
+    }
+
+    #[test]
+    fn the_boost_lets_outputs_and_their_apps_go_up_to_twice_as_loud() {
+        let (mut mixer, commands) =
+            mixer(both(vec![device("d", 0.9, true)], vec![input("m", true)]));
+        assert!(mixer.apply_boost(true));
+        assert!(!mixer.apply_boost(true), "it is on already");
+        assert_eq!(
+            commands.try_iter().collect::<Vec<_>>(),
+            [Command::SetBoost(true)]
+        );
+        for target in [device_target("d"), app_target("d")] {
+            assert_eq!(mixer.max_volume(&target), MAX_BOOST, "{target:?}");
+            assert!(mixer.apply_change(&target, Change::To(1.7)));
+            assert_eq!(mixer.lookup(&target).map(|it| it.0), Some(1.7));
+            assert!(mixer.apply_change(&target, Change::By(0.02)));
+            assert_eq!(mixer.lookup(&target).map(|it| it.0), Some(1.72));
+            assert!(mixer.apply_change(&target, Change::To(2.6)));
+            assert_eq!(mixer.lookup(&target).map(|it| it.0), Some(MAX_BOOST));
+            assert!(!mixer.apply_change(&target, Change::By(0.02)), "{target:?}");
+        }
+        assert_eq!(
+            commands.try_iter().last(),
+            Some(Command::SetAppVolume {
+                device: "d".into(),
+                app: "a".into(),
+                volume: MAX_BOOST
+            })
+        );
+        // A microphone stays what it is, and so does what nobody knows.
+        let microphone = device_target("m");
+        assert_eq!(mixer.max_volume(&microphone), 1.0);
+        assert!(mixer.apply_change(&microphone, Change::To(1.7)));
+        assert_eq!(mixer.lookup(&microphone).map(|it| it.0), Some(1.0));
+        assert_eq!(mixer.max_volume(&device_target("missing")), 1.0);
+    }
+
+    #[test]
+    fn turning_the_boost_off_takes_everything_back_to_full() {
+        let boosted = || {
+            let mut device = device("d", 1.8, true);
+            device.apps[0].volume = 1.3;
+            outputs(vec![device, self::device("e", 0.4, false)])
+        };
+        let (mut mixer, commands) = mixer(outputs(vec![device("d", 0.5, true)]));
+        mixer.apply_boost(true);
+        mixer.apply(boosted());
+        assert!(mixer.apply_volume(&device_target("e"), 1.6), "held as well");
+        commands.try_iter().count();
+
+        assert!(mixer.apply_boost(false));
+        assert_eq!(
+            commands.try_iter().collect::<Vec<_>>(),
+            [Command::SetBoost(false)]
+        );
+        let shown = |mixer: &Mixer| {
+            let targets = [device_target("d"), app_target("d"), device_target("e")];
+            targets.map(|target| mixer.lookup(&target).map(|it| it.0))
+        };
+        assert_eq!(shown(&mixer), [Some(1.0); 3]);
+        // Not even with news from before the engine has heard of it.
+        mixer.apply(boosted());
+        assert_eq!(shown(&mixer), [Some(1.0), Some(1.0), Some(1.0)]);
+        // Nor does turning it on again bring anything back.
+        mixer.apply_boost(true);
+        assert_eq!(shown(&mixer)[2], Some(1.0));
+        mixer.release_holds();
+        mixer.apply(outputs(vec![
+            device("d", 1.0, true),
+            device("e", 0.4, false),
+        ]));
+        assert_eq!(shown(&mixer)[2], Some(0.4));
+    }
+
+    #[test]
+    fn an_engine_that_has_just_started_is_told_about_the_boost() {
+        let (bridge, commands) = Bridge::detached();
+        let mut mixer = Mixer::new(bridge);
+        assert!(mixer.apply_boost(true));
+        assert_eq!(commands.try_iter().count(), 0, "nobody is there yet");
+        mixer.apply(outputs(vec![device("d", 0.5, true)]));
+        mixer.apply(outputs(vec![device("d", 0.6, true)]));
+        assert_eq!(
+            commands.try_iter().collect::<Vec<_>>(),
+            [Command::SetBoost(true)]
+        );
+        // The next one starts without it again.
+        mixer.apply(Update::Unavailable);
+        mixer.apply(outputs(vec![device("d", 0.5, true)]));
+        assert_eq!(
+            commands.try_iter().collect::<Vec<_>>(),
+            [Command::SetBoost(true)]
+        );
+        // "Off" is what it starts with.
+        mixer.apply(Update::Unavailable);
+        assert!(mixer.apply_boost(false));
+        mixer.apply(outputs(vec![device("d", 0.5, true)]));
+        assert_eq!(commands.try_iter().count(), 0);
+    }
+
     #[test]
     fn steps_start_from_the_current_value() {
         let (mut mixer, _commands) = mixer(outputs(vec![device("d", 0.643, true)]));
@@ -652,6 +838,38 @@ mod tests {
         assert!(!mixer.shows_another(&missing, |mixer| {
             mixer.apply_change(&missing, Change::To(0.3));
         }));
+    }
+
+    /// The same above 100 %, where the percents go on.
+    #[test]
+    fn a_change_above_full_is_told_apart_as_well() {
+        let adjust = |from: f32, change| {
+            let (mut mixer, _commands) = mixer(outputs(Vec::new()));
+            mixer.apply_boost(true);
+            mixer.apply(outputs(vec![device("d", from, true)]));
+            let target = device_target("d");
+            mixer.shows_another(&target, |mixer| {
+                mixer.apply_change(&target, change);
+            })
+        };
+        for (from, change) in [
+            (2.0, Change::By(0.02)),
+            (2.0, Change::To(2.0)),
+            (2.0, Change::To(3.0)),
+            (1.999_999, Change::By(0.02)),
+            (1.503, Change::To(1.5)),
+        ] {
+            assert!(!adjust(from, change), "{from}: {change:?}");
+        }
+        for (from, change) in [
+            (1.0, Change::By(0.02)),
+            (1.99, Change::By(0.02)),
+            (1.01, Change::By(-0.02)),
+            (1.0, Change::To(2.0)),
+            (2.0, Change::To(1.0)),
+        ] {
+            assert!(adjust(from, change), "{from}: {change:?}");
+        }
     }
 
     #[test]

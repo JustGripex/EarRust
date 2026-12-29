@@ -61,6 +61,9 @@ pub enum Command {
         flow: Flow,
         device: String,
     },
+    /// Allow or forbid volumes above 1.0 for playback devices and the apps on
+    /// them. Forbidding brings those that are above back to 1.0.
+    SetBoost(bool),
     /// Send the sound of an app somewhere else, wherever it plays now.
     RouteApp {
         app: AppRef,
@@ -198,6 +201,7 @@ impl Backend for AudioEngine {
             Command::SetCommunicationsDevice { device, .. } => {
                 self.set_default_communications_device(device)
             }
+            Command::SetBoost(enabled) => self.set_boost(*enabled),
             Command::RouteApp { app, route } => {
                 let snapshot = AudioEngine::snapshot(self)?;
                 let processes = route::processes(&snapshot, app).ok_or(Failure::Rejected)?;
@@ -404,10 +408,30 @@ fn execute_all(
     Ok(outcome)
 }
 
+/// Coalesces what lies between two switches of the boost, and leaves every
+/// switch where it is. A volume means something else on either side of one:
+/// above 1.0 it only counts while the boost is on, and turning the boost off
+/// takes it back to 1.0. Moved across, or without a switch that a later one
+/// seems to undo, something could end up louder than the user left it.
+fn coalesce(batch: Vec<Command>) -> Vec<Command> {
+    let mut kept = Vec::with_capacity(batch.len());
+    let mut part = Vec::new();
+    for command in batch {
+        if matches!(command, Command::SetBoost(_)) {
+            kept.append(&mut coalesce_part(std::mem::take(&mut part)));
+            kept.push(command);
+        } else {
+            part.push(command);
+        }
+    }
+    kept.append(&mut coalesce_part(part));
+    kept
+}
+
 /// Drops every command a later one of the same kind and target supersedes.
 /// Otherwise the order is kept, except that a volume always runs before an
 /// unmute of the same target, so that no older, louder volume is ever heard.
-fn coalesce(batch: Vec<Command>) -> Vec<Command> {
+fn coalesce_part(batch: Vec<Command>) -> Vec<Command> {
     let mut kept: Vec<Command> = Vec::with_capacity(batch.len());
     for command in batch {
         if is_volume(&command) {
@@ -699,6 +723,71 @@ mod tests {
                 .collect();
             let expected = run(&batch, false);
             assert_eq!(run(&coalesce(batch.clone()), true), expected, "{batch:?}");
+        }
+    }
+
+    /// Does what the engine does with volumes and the boost.
+    fn play(commands: &[Command]) -> (f32, bool) {
+        let (mut level, mut boost) = (0.9_f32, false);
+        for command in commands {
+            match command {
+                Command::SetDeviceVolume { volume, .. } => {
+                    level = volume.clamp(0.0, if boost { 2.0 } else { 1.0 });
+                }
+                Command::SetBoost(enabled) => {
+                    boost = *enabled;
+                    if !boost {
+                        level = level.min(1.0);
+                    }
+                }
+                _ => unreachable!(),
+            }
+        }
+        (level, boost)
+    }
+
+    #[test]
+    fn nothing_crosses_a_switch_of_the_boost() {
+        let boost = Command::SetBoost;
+        // Up to 180 %, boost off and on again: it has to end at 100 %.
+        let batch = vec![boost(true), volume(1.8), boost(false), boost(true)];
+        assert_eq!(coalesce(batch.clone()), batch);
+        assert_eq!(play(&coalesce(batch)), (1.0, true));
+        // The volume from after the switch does not run before it.
+        let batch = vec![volume(0.5), boost(true), volume(1.5)];
+        assert_eq!(coalesce(batch.clone()), batch);
+        assert_eq!(
+            coalesce(vec![mute(false), boost(true), volume(1.5)]),
+            vec![mute(false), boost(true), volume(1.5)]
+        );
+        // On each side things are coalesced as ever.
+        assert_eq!(
+            coalesce(vec![
+                volume(0.2),
+                volume(0.3),
+                boost(true),
+                mute(false),
+                volume(1.2),
+                volume(1.4),
+            ]),
+            vec![volume(0.3), boost(true), volume(1.4), mute(false)]
+        );
+    }
+
+    /// Every short sequence ends as it would without coalescing.
+    #[test]
+    fn coalescing_is_exact_around_the_boost() {
+        let choices = [
+            volume(0.4),
+            volume(1.6),
+            Command::SetBoost(true),
+            Command::SetBoost(false),
+        ];
+        for code in 0..4usize.pow(6) {
+            let batch: Vec<Command> = (0..6)
+                .map(|digit| choices[code / 4usize.pow(digit) % 4].clone())
+                .collect();
+            assert_eq!(play(&coalesce(batch.clone())), play(&batch), "{batch:?}");
         }
     }
 
