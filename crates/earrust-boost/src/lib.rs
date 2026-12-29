@@ -2,6 +2,7 @@
 
 #![cfg(windows)]
 
+mod capture;
 mod error;
 mod fifo;
 mod format;
