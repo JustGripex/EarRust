@@ -1343,13 +1343,39 @@ mod tests {
 
     #[test]
     fn a_launcher_and_its_game_at_one_level_are_played_as_one_source() {
-        // A launcher (10) and its game (20), both at 150 %. Whether one of
-        // them is muted is asked nowhere on the way here: a gain has no mute
-        // in it and a candidate has none either, so a mute cannot part a
-        // family. That is how the code is built, and not what this shows.
+        // A launcher (10) and its game (20), both at 150 %.
         let parents = [(20, 10)];
         let planned = plan(&[wanted(10, gain(1.5, 1.0)), wanted(20, gain(1.5, 1.0))], family(&parents));
         assert_eq!(planned, [source(10, 1.5, &[10, 20])]);
+    }
+
+    #[test]
+    fn a_family_that_differs_only_in_who_is_muted_is_played_as_one() {
+        // It is, because nothing that a plan is made of knows of a mute: a
+        // capture is taken behind the mute, so what is muted is silent in
+        // the copy by itself, see `gain`. No value could show that, since
+        // there is no place to put a mute in. So this holds the pieces to
+        // their shape, and does not build any more when one of them gets a
+        // mute: a gain is made of a level and a factor, whether an app is
+        // boosted of those and of what is allowed and possible, and a
+        // candidate of what is named here.
+        let gain: fn(f32, f32) -> f32 = gain;
+        let is_boosted: fn(bool, bool, f32, f32) -> bool = is_boosted;
+        let candidate = |pid: u32, level: f32| {
+            let (gain, wanted) = (gain(level, 1.0), is_boosted(true, true, level, 1.0));
+            let Candidate { pid: _, gain: _, wanted: _, blocked: _ } = Candidate { pid, gain, wanted, blocked: false };
+            Candidate { pid, gain, wanted, blocked: false }
+        };
+        // A launcher (10) that is muted and its game (20) that is not, both
+        // at 150 %: the same level, so the same gain, so one source.
+        let parents = [(20, 10)];
+        let (muted, heard) = (candidate(10, 1.5), candidate(20, 1.5));
+        assert_eq!(muted.gain, heard.gain);
+        assert_eq!(plan(&[muted, heard], family(&parents)), [source(10, 1.5, &[10, 20])]);
+        // With a mute in the gain, as it once was, the launcher would ask
+        // for nothing and the family would have come apart like this one.
+        let apart = plan(&[candidate(10, 0.0), candidate(20, 1.5)], family(&parents));
+        assert_eq!(apart, [source(20, 1.5, &[20])]);
     }
 
     #[test]

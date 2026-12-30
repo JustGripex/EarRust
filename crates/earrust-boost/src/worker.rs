@@ -467,8 +467,11 @@ struct Worker<'a> {
     /// Processes that are never captured, see [`lineage`].
     refused: Vec<u32>,
     /// Where a packet of a capture passes through on its way to the mix:
-    /// room for the largest one a capture can deliver, see
-    /// [`capture::packet_room`], made when the thread starts.
+    /// room for the largest one a capture can deliver. It is made when the
+    /// thread starts, for the buffer that every capture is asked for, see
+    /// [`capture::packet_room`], and made larger when a capture is taken
+    /// over whose buffer Windows made larger than that, see
+    /// [`Self::finish_opening`]. Never when a packet arrives.
     scratch: Vec<f32>,
     on_event: &'a dyn Fn(Event),
 }

@@ -465,8 +465,8 @@ mod tests {
         assert!(intake.arm(HIGH));
         // The app at its own level for 200 ms after arming, four times the
         // wait: whatever Windows still had on its way. A wait that ended on
-        // time alone would have let the fifth of these packets trip the
-        // source, or played it had it been quiet enough.
+        // time alone would have dropped five of these packets and let the
+        // sixth trip the source, or played it had it been quiet enough.
         for at in 0..20 {
             assert_eq!(feed(&mut intake, 0.5).0, Taken::Dropped, "packet {at}");
         }
