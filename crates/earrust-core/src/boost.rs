@@ -954,7 +954,7 @@ impl Sources {
     /// carried sound that nobody here holds at the marker, and the booster
     /// only trips over the loudest of it: what stays below its threshold is
     /// played, a million times too loud. What becomes of the source depends
-    /// on `settled`, which says whether 50 ms of its sound in a row had
+    /// on `settled`, which says whether 100 ms of its sound in a row had
     /// been within its level since it was armed, see
     /// [`earrust_boost::Event::Tripped`]:
     ///
@@ -963,7 +963,7 @@ impl Sources {
     ///   a sample beyond what an app at its level is taken to play. Nothing
     ///   here can tell that from a session that is still there and not
     ///   known, and it is not taken on trust either: an armed source is
-    ///   played only after 50 ms of its sound in a row were within its
+    ///   played only after 100 ms of its sound in a row were within its
     ///   level, so one that still carries such a session where it is loud
     ///   trips again before anything of it is heard. The second trip of
     ///   this kind within [`UNEXPLAINED_WINDOW`] gives the source up as one

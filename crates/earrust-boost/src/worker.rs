@@ -1010,7 +1010,7 @@ mod tests {
     /// Packets that the wait after arming lasts, packets after which a loud
     /// packet trips a source that has not settled, and packets after which a
     /// source has come in and the mix has collected its reserve.
-    const SETTLE: usize = 5;
+    const SETTLE: usize = 10;
     const SETTLE_LIMIT: usize = 50;
     const WARM: usize = 10;
     /// Packets for which the larger level counts after a change of the level.
@@ -1220,9 +1220,9 @@ mod tests {
 
     #[test]
     fn sound_at_the_old_level_is_not_played_however_long_it_goes_on_after_arming() {
-        // 200 ms of the app at its own level arrive after the arming, four
-        // times the wait. Nobody measured how much Windows can have on its
-        // way, so the wait must not end on time alone.
+        // 200 ms of the app at its own level arrive after the arming,
+        // twice the wait. Nothing says how much Windows can have on its way
+        // on another computer, so the wait must not end on time alone.
         let mut stage = Stage::new(1.5);
         stage.arm(LEVEL);
         for at in 0..20 {
@@ -1408,9 +1408,9 @@ mod tests {
         let dip = over.iter().step_by(2).filter(lower).count();
         assert!((1..RATE as usize / 1000).contains(&dip), "{dip} frames");
         assert!(over.iter().all(|sample| *sample > 0.001));
-        let steady = stage.play(4, 0.2 * LEVEL);
+        let steady = stage.play(SETTLE - 4, 0.2 * LEVEL);
         assert!(steady.iter().all(|sample| close(*sample, 0.3)));
-        // And from here on what is as loud as before trips the source.
+        // And after the wait what is as loud as before trips the source.
         let (news, _) = stage.round(0.2);
         assert!(news.tripped && news.settled);
 

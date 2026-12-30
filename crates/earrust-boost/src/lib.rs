@@ -28,7 +28,7 @@
 //!    process and of everything it started, and only then calls
 //!    [`Booster::arm`] with that level. What waits in the capture at that
 //!    moment is thrown away. Sound from before the level was written is
-//!    still on its way then, so the booster waits until 50 ms of sound in
+//!    still on its way then, so the booster waits until 100 ms of sound in
 //!    a row were no louder than an app can be at the level, and throws
 //!    away what arrives meanwhile. If the caller says which level the
 //!    sessions had until then, that sound is played instead, at the gain
@@ -61,23 +61,23 @@
 //! went on arming such a source would go on playing the quiet parts of that
 //! session. What it may do depends on what the event says:
 //!
-//! - The source had settled: 50 ms of its sound in a row were within the
+//! - The source had settled: 100 ms of its sound in a row were within the
 //!   level, and it was played at its level. What was too loud may be gone
 //!   by the time the caller looks: a session that has ended since, or a
 //!   single sample beyond what an app at its level is taken to play. It
-//!   may also be the booster that was wrong, having taken 50 ms in which
+//!   may also be the booster that was wrong, having taken 100 ms in which
 //!   the app was quiet at the level before for the level. Arming the
 //!   source once more is a fair try then, because the wait after arming
 //!   looks at the sound again. A second such trip soon after says that it
 //!   was no accident, and the source is to be given up.
 //! - The source had not settled. Then that look has just been taken, for
-//!   half a second, and the sound never was within the level for 50 ms in a
+//!   half a second, and the sound never was within the level for 100 ms in a
 //!   row. Arming again could only repeat it, with the app silent or heard
 //!   twice meanwhile, so the source is to be given up at once.
 //!
 //! Which of the two it is does not depend on whether the source was told
 //! the level before, see [`Booster::arm`]. That changes what is played
-//! while a source waits for those 50 ms, and neither their length nor what
+//! while a source waits for those 100 ms, and neither their length nor what
 //! trips it.
 //!
 //! ```no_run
@@ -122,10 +122,11 @@
 //!   that. Whether a moment is left in which neither is heard, or one in
 //!   which both are, depends on how the delay of the copy compares to that
 //!   of the level, and was not measured. A source that was told no level
-//!   before throws that sound away and waits for 50 ms at the level. Then
-//!   the app is not heard at all for 120 to 160 ms, as measured on one
-//!   computer, and the same pause follows every time a source is armed
-//!   like that again.
+//!   before throws that sound away and waits for 100 ms at the level. Then
+//!   the app is not heard at all for about a fifth of a second, and the
+//!   same pause follows every time a source is armed like that again. That
+//!   figure is an estimate: with a wait of 50 ms it was measured as 120 to
+//!   160 ms, on one computer.
 //! - **It is about 40 ms late.** The captured sound waits 10 to 20 ms for the
 //!   device to ask for it, so that a packet which arrives a moment late is not
 //!   heard as a gap; 5 ms pass in the limiter; and the stream to the device
@@ -236,7 +237,7 @@ pub enum Event {
     ///
     /// Right after arming such samples are expected and only put off the
     /// moment from which the source is played at the level, which is after
-    /// 50 ms of sound in a row without one, or where a source that was told
+    /// 100 ms of sound in a row without one, or where a source that was told
     /// the level before sees the level arrive. Then this is sent for the
     /// first of them that arrives 500 ms of captured time after the arming
     /// or later. Sound that is no louder than the level allows, and
@@ -250,7 +251,7 @@ pub enum Event {
     Tripped {
         pid: u32,
         /// Whether the source had settled since it was armed, which is to
-        /// say that 50 ms of its sound in a row had been within the level:
+        /// say that 100 ms of its sound in a row had been within the level:
         /// `true` for a source that got there and was found too loud
         /// later, `false` for one that had not got there half a second
         /// after the arming or later. The second kind has been given the
@@ -373,7 +374,7 @@ impl Booster {
     ///
     /// The booster drops what it holds of the source and what waits in its
     /// capture. Of what arrives after that, nothing is played at the gain
-    /// over the level until 50 ms of captured sound in a row held no sample
+    /// over the level until 100 ms of captured sound in a row held no sample
     /// louder than an app can be at the level: what was on its way through
     /// Windows when the level was written arrives after this call. Then it
     /// lets the source come in over 20 ms. A source that has not got there
@@ -381,7 +382,7 @@ impl Booster {
     /// or later, is tripped, see [`Event::Tripped`]. A source that plays
     /// already starts over like that.
     ///
-    /// Sound from before the level that is quiet enough for the whole 50 ms
+    /// Sound from before the level that is quiet enough for the whole 100 ms
     /// cannot be told from sound at the level, and is played like it.
     ///
     /// The level is taken on trust, for a factor of about a million, so call
@@ -408,7 +409,7 @@ impl Booster {
     /// part that arrived in an earlier packet, so less than 2 ms, and
     /// nothing where all of them arrive in one packet.
     ///
-    /// The wait of 50 ms goes on meanwhile, and is no shorter for this. Until
+    /// The wait of 100 ms goes on meanwhile, and is no shorter for this. Until
     /// it is over, sound beyond the bounds of `level` does not trip the
     /// source: it is the app at `from` once more and played as that, and the
     /// booster looks for `level` to arrive again. Nothing beyond those

@@ -53,9 +53,13 @@
 /// was written. The thread empties the capture when it arms a source, but
 /// what Windows had not put into the capture by then arrives afterwards, and
 /// it is the app at the level it had before. On the one computer where it
-/// was measured that went on for 41 to 42 ms after the level was written,
-/// see the measurements in [`crate::capture`]. Nothing says that it is as
-/// long elsewhere, so no time is taken from that number.
+/// was measured that went on for 30 to 52 ms after the level was written,
+/// see the measurements in [`crate::capture`]. The wait is about twice the
+/// longest of them. One that sound at the level before can last through
+/// would say nothing: such sound, quiet for all of it, would be played at
+/// one over the level while it is still at the level before. With 50 ms it
+/// was that short. Nothing says that the level is no later elsewhere, which
+/// is why the wait does not end on time alone.
 ///
 /// How steep the change is inside the captured sound was measured there as
 /// well: with a session written to two millionths, the peaks of the capture
@@ -83,7 +87,7 @@
 ///
 /// With a plain wait of 150 ms in its place, the copy was measured to start
 /// about 190 ms after the level was written.
-pub(crate) const SETTLE_MS: u64 = 50;
+pub(crate) const SETTLE_MS: u64 = 100;
 
 /// How long after arming a packet beyond the bounds of the gate only begins
 /// the wait anew, in captured time.
@@ -888,7 +892,7 @@ mod tests {
     /// What a capture delivers at a time: 10 ms.
     const PACKET: usize = 480;
     /// Packets that [`SETTLE_MS`] lasts, and that [`SETTLE_LIMIT_MS`] does.
-    const SETTLE: usize = 5;
+    const SETTLE: usize = 10;
     const LIMIT: usize = 50;
     /// Packets that [`HOLD_MS`] lasts.
     const HOLD: usize = 15;
@@ -969,7 +973,7 @@ mod tests {
             assert_eq!(taken, Taken::Dropped, "packet {at}");
             assert_eq!(stereo, packet(0.5), "nothing was multiplied");
         }
-        // And neither is what follows it at the level, for 50 ms.
+        // And neither is what follows it at the level, for the whole wait.
         for at in 0..SETTLE {
             assert_eq!(feed(&mut intake, HIGH).0, Taken::Dropped, "packet {at}");
         }
@@ -985,10 +989,10 @@ mod tests {
     fn a_source_is_played_only_after_the_wait_without_a_sample_beyond_the_gate() {
         let mut intake = Intake::new(RATE, 2);
         assert!(intake.arm(HIGH, None));
-        // The app at its own level for 200 ms after arming, four times the
+        // The app at its own level for 200 ms after arming, twice the
         // wait: whatever Windows still had on its way. A wait that ended on
-        // time alone would have dropped five of these packets and let the
-        // sixth trip the source, or played it had it been quiet enough.
+        // time alone would have dropped ten of these packets and let the
+        // eleventh trip the source, or played it had it been quiet enough.
         for at in 0..20 {
             assert_eq!(feed(&mut intake, 0.5).0, Taken::Dropped, "packet {at}");
         }
@@ -1094,7 +1098,7 @@ mod tests {
         }
 
         // Silence is taken as sound within the bounds is, to the frame: after
-        // 490 ms of the app at its own level, 50 ms of either let the source
+        // 490 ms of the app at its own level, 100 ms of either let the source
         // play, and less of either leaves it waiting.
         for quiet in [Some(HIGH), None] {
             let mut intake = Intake::new(RATE, 2);
@@ -1193,8 +1197,8 @@ mod tests {
         let frames = |count: usize| vec![HIGH; count * 2];
         let mut intake = Intake::new(RATE, 2);
         intake.arm(HIGH, None);
-        // 2400 frames are 50 ms, in whatever pieces they come.
-        for size in [1, 479, 900, 1000, 19] {
+        // 4800 frames are 100 ms, in whatever pieces they come.
+        for size in [1, 479, 900, 1000, 2400, 19] {
             assert_eq!(intake.take(&mut frames(size)), Taken::Dropped, "{size}");
         }
         // A packet that begins before the end is dropped whole.
@@ -1204,7 +1208,7 @@ mod tests {
         // Silence is time as well, and is not played before the end either.
         let mut intake = Intake::new(RATE, 2);
         intake.arm(HIGH, None);
-        assert!(!intake.pause(2399));
+        assert!(!intake.pause(4799));
         assert!(!intake.pause(1));
         assert!(intake.pause(PACKET));
         assert_eq!(feed(&mut intake, HIGH).0, Taken::Played);
@@ -1212,7 +1216,7 @@ mod tests {
         // At another rate it is as many milliseconds.
         let mut intake = Intake::new(8_000, 2);
         intake.arm(HIGH, None);
-        assert_eq!(intake.take(&mut frames(399)), Taken::Dropped);
+        assert_eq!(intake.take(&mut frames(799)), Taken::Dropped);
         assert_eq!(intake.take(&mut frames(1)), Taken::Dropped);
         assert_eq!(intake.take(&mut frames(1)), Taken::Played);
     }
@@ -1986,8 +1990,8 @@ mod tests {
         let heard = left(&stereo);
         assert!(heard[0] < 0.6 * 0.05);
         assert!(heard[BLEND - 1..].iter().all(|sample| close(*sample, 0.6)));
-        // The pause and that packet are 20 ms of the wait, and with 30 ms
-        // more it is a source that has settled.
+        // The pause and that packet are 20 ms of the wait, and with the
+        // rest of it the source has settled.
         for _ in 0..SETTLE - 2 {
             assert!(close(scale(&mut intake, arrived), 1.0 / HIGH));
         }
@@ -2143,8 +2147,8 @@ mod tests {
             assert_eq!(taken, Taken::Tripped { settled: true }, "{flagged}");
         }
 
-        // The wait begins anew with every packet beyond the bounds: four
-        // packets within them, twice, are not five in a row.
+        // The wait begins anew with every packet beyond the bounds: eight
+        // packets within them, twice, are not ten in a row.
         let mut intake = bridging(loud);
         for _ in 0..2 {
             assert_eq!(intake.take(&mut stepping(100)), Taken::Played);
@@ -2212,10 +2216,14 @@ mod tests {
         // What was played at one over the level, what of the level before
         // was played right after that, and the trips.
         let (mut at_the_level, mut returns, mut trips) = (0_usize, 0_usize, 0_usize);
+        let mut quiet = 0;
         for round in 0..6000 {
             if round % 30 == 0 {
-                // Before the bound of half a second, every time.
+                // Before the bound of half a second, every time. With much
+                // of the level before in what follows, or with little, so
+                // that some of these sources get through their wait.
                 assert!(intake.arm(HIGH, Some(FROM)));
+                quiet = next(3) * 20;
             }
             if next(7) == 0 {
                 intake.pause(next(200) + 1);
@@ -2223,10 +2231,10 @@ mod tests {
             }
             let mut stereo = Vec::with_capacity(PACKET * 2);
             while stereo.len() < PACKET * 2 {
-                let value = match next(4) {
+                let value = match next(4 + quiet) {
                     0 => 0.3,
-                    1 | 2 => 0.6 * HIGH,
-                    _ => 0.0,
+                    1 => 0.0,
+                    _ => 0.6 * HIGH,
                 };
                 let frames = (next(300) + 1).min(PACKET - stereo.len() / 2);
                 stereo.extend(std::iter::repeat_n(value, frames * 2));
@@ -2335,7 +2343,7 @@ mod tests {
         }
         // Both kinds of trips, and packets that only the one played.
         assert!(settled > 50 && unsettled > 50, "{settled} and {unsettled}");
-        assert!(played > 5000 && ahead > 5000, "{played} and {ahead}");
+        assert!(played > 1000 && ahead > 5000, "{played} and {ahead}");
     }
 
     #[test]
