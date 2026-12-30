@@ -2442,6 +2442,32 @@ mod tests {
     }
 
     #[test]
+    fn the_first_arming_of_a_source_is_not_counted_whatever_was_armed_before_it() {
+        let mut sources = sources(&[wanted(10, 1.5), wanted(20, 1.5)], &[]);
+        let now = Instant::now();
+        // Another source is played already, and was armed again as often
+        // as it may be.
+        play(&mut sources, 20);
+        assert!(arm_at(&mut sources, 20, now), "the first");
+        for _ in 0..6 {
+            assert!(arm_at(&mut sources, 20, now));
+        }
+        assert!(!sources.may_arm(20, now));
+        // The capture of 10 is heard. Asked however often before it is
+        // armed, its first arming costs it nothing.
+        play(&mut sources, 10);
+        for _ in 0..20 {
+            assert!(sources.may_arm(10, now));
+        }
+        assert!(arm_at(&mut sources, 10, now), "the first");
+        // It has all six that follow a first one.
+        for again in 0..6 {
+            assert!(arm_at(&mut sources, 10, now), "armed again: {again}");
+        }
+        assert!(!sources.may_arm(10, now));
+    }
+
+    #[test]
     fn armings_after_the_first_are_counted_for_the_process_whatever_becomes_of_its_source() {
         let mut sources = sources(&[wanted(10, 1.5)], &[]);
         let now = Instant::now();
@@ -2585,6 +2611,28 @@ mod tests {
         sources.regain(&[wanted(10, 2.0), wanted(20, 2.0)]);
         assert_eq!(sources.take_retired(), []);
         assert_eq!(sources.armed(10), Some(k));
+    }
+
+    #[test]
+    fn a_source_that_grew_and_shrinks_back_has_to_be_stopped() {
+        let k = marker(1.0);
+        let parents = [(20, 10)];
+        let mut sources = sources(&[wanted(10, 1.5)], &parents);
+        arm(&mut sources, 10, k, 1);
+        // A process of the family opens a session, and the plan is carried
+        // out: the source plays on, and the sessions of 20 are brought to
+        // its marker. From here on the booster plays them.
+        sources.regroup(&[wanted(10, 1.5), wanted(20, 1.5)], family(&parents));
+        assert_eq!(carry_out(&mut sources), []);
+        assert_eq!(sources.started(), [live(10, &[10, 20], Some(k))]);
+        // 20 leaves the plan again. Its sessions are about to get their
+        // level back, and the capture of 10 carries the process still: the
+        // booster has to stop first. Measured by what the source carried
+        // when it started, nothing would have left it.
+        sources.regroup(&[wanted(10, 1.5)], family(&parents));
+        assert_eq!(sources.planned(), [source(10, 1.5, &[10])]);
+        assert_eq!(sources.take_retired(), [10]);
+        assert_eq!(sources.started(), [live(10, &[10], None)]);
     }
 
     #[test]
