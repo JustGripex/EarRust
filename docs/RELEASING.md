@@ -441,15 +441,17 @@ start. So a new version may add to them, but what is there keeps its meaning.
   down by a boost", and nothing else. Windows remembers that level after EarRust has ended, so every
   later version has to go on recognising it and give such an app its sound back when it is not
   boosting it. A version that wrote 0 or muted instead could not be told from the user having done
-  so, and one that read the range differently would leave apps silent that an older version has
-  turned down.
+  so, and would have nothing left to amplify: the boost captures the sound of an app behind that
+  level and multiplies it back. One that read the range differently would leave apps silent that an
+  older version has turned down.
 - **Where in that range the level lies says what the app was set to**: the boost writes
-  0.000001 + 0.000008 × the level, with the level between 0 and 1. A version that ends without
-  putting the levels back, because it crashed or was ended from outside, leaves nothing else to
-  tell the next one. Read differently, an app that somebody had set to 10 % would come back at
-  another level, possibly a much louder one. The level is that of one audio session of the app,
-  and one above 1 is written as 1. It is read back to the nearest hundredth; what lies below
-  0.000001 reads as 0 and what lies above 0.000009 as 1.
+  0.000001 × (1 + the level), with the level between 0 and 1. A version that ends without putting
+  the levels back, because it crashed or was ended from outside, leaves nothing else to tell the
+  next one. Read differently, an app that somebody had set to 10 % would come back at another
+  level, possibly a much louder one. All audio sessions that one capture carries, those of an app
+  and of what it started, are written the same level: the lowest that any of them was set to, so
+  that none comes back louder than it was. One above 1 is written as 1. It is read back to the
+  nearest hundredth; what lies below 0.000001 reads as 0 and what lies above 0.000002 as 1.
 
 ### Waiting times
 
