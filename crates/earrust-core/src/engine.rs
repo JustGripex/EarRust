@@ -159,9 +159,9 @@ impl AudioEngine {
     /// gain for everything a process and the processes it started play. So
     /// while an app is boosted, also by the level of its device, the balance
     /// between its sessions is not heard. And an app whose process started
-    /// others that play on the device is only boosted while their apps ask
-    /// for the same as it does: the same level, and all muted or none.
-    /// Otherwise those it started are boosted without it.
+    /// others that play on the device is only boosted while their apps are
+    /// set to the same level as it is. Otherwise those it started are
+    /// boosted without it.
     ///
     /// An app that cannot be boosted is played by Windows as before, without
     /// what the level of its device adds above 1.0. Set above 1.0, it comes
@@ -405,9 +405,9 @@ impl Engine {
             }
             Msg::SetAppMute { device_id, app_key, muted, reply } => {
                 let context = self.context;
-                let set = self.device_mut(&device_id).and_then(|d| d.set_app_mute(&app_key, muted, &context));
-                // A capture does not hear the mute, so the booster has to.
-                let _ = reply.send(set.and(self.sync_boost(&device_id)));
+                // Nothing for a booster to follow: a capture is taken behind
+                // the mute, so a muted app is silent in its copy as well.
+                let _ = reply.send(self.device_mut(&device_id).and_then(|d| d.set_app_mute(&app_key, muted, &context)));
             }
             Msg::SetDefaultDevice { device_id, default_use, reply } => {
                 let result =
@@ -1013,11 +1013,9 @@ impl Device {
                 continue;
             }
             let level = self.app_level(&session.key);
-            // As `AppInfo::muted`: only when every session of the app is.
-            let muted = self.sessions.iter().filter(|s| s.key == session.key).all(|s| s.muted);
             candidates.push(Candidate {
                 pid: session.pid,
-                gain: boost::gain(level, factor, muted),
+                gain: boost::gain(level, factor),
                 // A process that was refused is still part of the capture of
                 // the one that started it, and has to be silenced with that.
                 wanted: boost::is_boosted(allowed, self.can_capture(session), level, factor),
@@ -1081,8 +1079,8 @@ impl Device {
 
     /// Makes the booster play what the levels ask for, and silences exactly
     /// the sessions that it plays. To be called after everything that changes
-    /// a level, a mute or the sessions of this device, or where the processes
-    /// on it play.
+    /// a level or the sessions of this device, or where the processes on it
+    /// play.
     ///
     /// Returns whether an app lost a level above 1.0 because it cannot be
     /// boosted. Fails only when a booster was needed and could not be

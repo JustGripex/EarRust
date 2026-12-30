@@ -163,11 +163,14 @@ pub(crate) fn is_boosted(allowed: bool, capturable: bool, level: f32, factor: f3
 // The loudest app on the loudest device still fits into what a booster plays.
 const _: () = assert!(MAX_BOOST * MAX_BOOST <= MAX_GAIN);
 
-/// How much louder or quieter than captured the booster plays an app. The
-/// capture hears an app before its level and its mute are applied, so both
-/// are in here: a muted app is still captured, and played at nothing.
-pub(crate) fn gain(level: f32, factor: f32, muted: bool) -> f32 {
-    if muted { 0.0 } else { (level * factor).clamp(0.0, MAX_GAIN) }
+/// How loud the booster plays an app, as a multiple of what the app plays at
+/// full level.
+///
+/// The mute of an app is not in here. A capture is taken behind the mute of
+/// a session, as it was measured: what is muted arrives as silence, and so
+/// Windows mutes the copy as well.
+pub(crate) fn gain(level: f32, factor: f32) -> f32 {
+    (level * factor).clamp(0.0, MAX_GAIN)
 }
 
 /// The level for a session that was found at `marker` without a booster
@@ -385,9 +388,10 @@ impl Family {
     ///
     /// A capture has one gain for everything it carries. Played with the
     /// largest gain among its members, a game that was turned down would be
-    /// as loud as its launcher; with the smallest, a muted launcher would
-    /// silence its game. So a family is only played when all of it asks for
-    /// the same gain.
+    /// as loud as its launcher; with the smallest, a launcher that was
+    /// turned down would turn its game down. So a family is only played when
+    /// all of it asks for the same gain. Whether one of them is muted does
+    /// not count: its sessions are silent in the capture by themselves.
     fn source(&self, candidates: &[Candidate]) -> Option<Planned> {
         let gains = || candidates.iter().filter(|c| self.members.contains(&c.pid)).map(|c| c.gain);
         let (least, most) = (gains().reduce(f32::min)?, gains().reduce(f32::max)?);
@@ -762,19 +766,28 @@ mod tests {
 
     #[test]
     fn the_gain_is_the_level_of_the_app_times_the_factor_of_the_device() {
-        assert_eq!(gain(1.5, 1.0, false), 1.5);
-        assert_eq!(gain(0.5, 1.5, false), 0.75);
-        assert_eq!(gain(2.0, 2.0, false), 4.0);
-        assert_eq!(gain(0.0, 2.0, false), 0.0);
-        // The capture does not hear the mute of the app.
-        assert_eq!(gain(2.0, 2.0, true), 0.0);
-        assert_eq!(gain(9.0, 9.0, false), MAX_GAIN);
-        assert_eq!(gain(-1.0, 1.0, false), 0.0);
+        assert_eq!(gain(1.5, 1.0), 1.5);
+        assert_eq!(gain(0.5, 1.5), 0.75);
+        assert_eq!(gain(2.0, 2.0), 4.0);
+        assert_eq!(gain(0.0, 2.0), 0.0);
+        assert_eq!(gain(9.0, 9.0), MAX_GAIN);
+        assert_eq!(gain(-1.0, 1.0), 0.0);
+    }
+
+    #[test]
+    fn a_family_that_differs_only_in_who_is_muted_is_played_as_one() {
+        // A launcher (10) that was muted and its game (20), both at 150 %.
+        // The capture is taken behind the mute: the launcher is silent in it
+        // without anybody turning the copy down, and the game is not.
+        let parents = [(20, 10)];
+        let (muted, heard) = (gain(1.5, 1.0), gain(1.5, 1.0));
+        let planned = plan(&[wanted(10, muted), wanted(20, heard)], family(&parents));
+        assert_eq!(planned, [source(10, 1.5, &[10, 20])]);
     }
 
     #[test]
     fn the_loudest_boost_is_not_cut_by_the_booster() {
-        assert_eq!(gain(MAX_BOOST, MAX_BOOST, false), MAX_BOOST * MAX_BOOST);
+        assert_eq!(gain(MAX_BOOST, MAX_BOOST), MAX_BOOST * MAX_BOOST);
     }
 
     #[test]
@@ -996,7 +1009,7 @@ mod tests {
         let planned = plan(&[wanted(10, 1.2), wanted(20, 0.24), wanted(30, 1.2)], family(&parents));
         assert_eq!(planned, [source(20, 0.24, &[20]), source(30, 1.2, &[30])]);
         assert_eq!(plan(&[wanted(20, 1.2), wanted(10, 0.24)], family(&parents)), [source(20, 1.2, &[20])]);
-        // One of them is muted.
+        // One of them is turned down to nothing.
         assert_eq!(plan(&[wanted(10, 0.0), wanted(20, 1.5)], family(&parents)), [source(20, 1.5, &[20])]);
         assert_eq!(plan(&[wanted(10, 1.5), wanted(20, 0.0)], family(&parents)), [source(20, 0.0, &[20])]);
         // Both are: nothing is heard, as it was asked.
@@ -1036,8 +1049,8 @@ mod tests {
     #[test]
     fn only_the_parent_is_left_out_when_its_children_ask_for_other_gains() {
         // The device at 150 %. The parent (10) at 100 %; its children at
-        // 50 % (20), muted (30) and at 100 % (40), which has a child (50)
-        // at 100 % as well.
+        // 50 % (20), at nothing (30) and at 100 % (40), which has a child
+        // (50) at 100 % as well.
         let parents = [(20, 10), (30, 10), (40, 10), (50, 40)];
         let candidates = [wanted(10, 1.5), wanted(20, 0.75), wanted(30, 0.0), wanted(40, 1.5), wanted(50, 1.5)];
         let planned = plan(&candidates, family(&parents));
@@ -1103,7 +1116,7 @@ mod tests {
         // as well, at the gain of the launcher.
         let parents = [(20, 10)];
         assert_eq!(plan(&[wanted(10, 1.5), bystander(20, 0.6)], family(&parents)), []);
-        assert_eq!(plan(&[wanted(10, 0.0), bystander(20, 0.6)], family(&parents)), [], "a muted launcher");
+        assert_eq!(plan(&[wanted(10, 0.0), bystander(20, 0.6)], family(&parents)), [], "a launcher at nothing");
         // A game that asks for the same is covered, and silenced with it.
         let planned = plan(&[wanted(10, 0.0), bystander(20, 0.0)], family(&parents));
         assert_eq!(planned, [source(10, 0.0, &[10, 20])]);
@@ -1413,7 +1426,7 @@ mod tests {
         assert_eq!(sources.planned(), [source(10, 1.1, &[10, 20]), source(30, 2.0, &[30])]);
         assert!(sources.silences(20));
         sources.regain(&[wanted(10, 0.0), wanted(20, 0.0), wanted(30, 0.0)]);
-        assert_eq!(sources.planned(), [source(10, 0.0, &[10, 20]), source(30, 0.0, &[30])], "all muted");
+        assert_eq!(sources.planned(), [source(10, 0.0, &[10, 20]), source(30, 0.0, &[30])], "all at nothing");
         assert!(sources.silences(10) && sources.silences(20), "played on all the time");
     }
 
@@ -1439,7 +1452,7 @@ mod tests {
         play(&mut sources, 20);
         assert!(sources.silences(20) && !sources.silences(10));
 
-        // The launcher is muted: for the game nothing changes.
+        // The launcher is turned down to nothing: for the game nothing changes.
         sources.regain(&[wanted(10, 0.0), wanted(20, 1.2), wanted(30, 1.5)]);
         assert_eq!(sources.planned(), [source(20, 1.2, &[20]), source(30, 1.5, &[30])]);
         assert!(sources.silences(20), "it played on");
