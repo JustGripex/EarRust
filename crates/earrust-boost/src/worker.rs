@@ -1791,6 +1791,40 @@ mod tests {
     }
 
     #[test]
+    fn a_trip_is_reported_with_whether_the_source_had_settled() {
+        // A source that plays, and a session of its app that somebody set
+        // to an audible level: the packet that shows it is one of several
+        // that the thread takes in one go, and not the last.
+        let (mut stage, mut tap) = (Stage::playing(1.5, 0.2), Backlog::default());
+        tap.arrive(2, 0.2 * LEVEL);
+        tap.arrive(1, 0.2);
+        tap.arrive(2, 0.2 * LEVEL);
+        let (news, _) = stage.turn(&mut tap, false);
+        assert!(news.tripped && news.settled, "{news:?}");
+        assert!(tap.waiting.is_empty());
+        // Nothing more is said about it, whatever follows.
+        tap.arrive(3, 0.2);
+        assert_eq!(stage.turn(&mut tap, false).0, News::default());
+
+        // A source whose sessions never came down to their level: half a
+        // second after the arming the same packet says that it never
+        // settled, in one go with what came before it.
+        let (mut stage, mut tap) = (Stage::new(1.5), Backlog::default());
+        stage.arm(LEVEL);
+        tap.arrive(SETTLE_LIMIT - 1, 0.2);
+        let (news, _) = stage.turn(&mut tap, false);
+        assert!(news.started && !news.tripped && !news.settled, "{news:?}");
+        tap.arrive(3, 0.2);
+        let (news, _) = stage.turn(&mut tap, false);
+        assert!(news.tripped && !news.settled, "{news:?}");
+
+        // And a go in which nothing trips says neither.
+        let (mut stage, mut tap) = (Stage::playing(1.5, 0.2), Backlog::default());
+        tap.arrive(5, 0.2 * LEVEL);
+        assert_eq!(stage.turn(&mut tap, false).0, News::default());
+    }
+
+    #[test]
     fn what_waits_in_a_capture_when_its_source_is_armed_is_not_bridged() {
         // As above, for a source that is told the level its sessions had:
         // what waits was captured at that level, but nobody knows how long

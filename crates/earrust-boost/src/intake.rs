@@ -1699,6 +1699,39 @@ mod tests {
     }
 
     #[test]
+    fn the_time_of_a_change_of_the_level_passes_while_a_source_waits() {
+        // Armed at 100 %, and told at once that its sessions go to 0 %. For
+        // 150 ms the larger level counts. Meanwhile it waits, because what
+        // arrives is the app as loud as it was, and plays nothing.
+        let mut intake = Intake::new(RATE, 2);
+        assert!(intake.arm(HIGH, None));
+        assert!(intake.rekey(LOW));
+        for at in 0..HOLD {
+            assert_eq!(feed(&mut intake, 0.5).0, Taken::Dropped, "packet {at}");
+        }
+        // Those 150 ms have passed with the packets that were thrown away:
+        // the gate is at the lower level now. Sound between the two bounds
+        // is beyond it, begins the wait anew every time, and is never
+        // played. With the gate still at the larger level it would be
+        // within the bounds, and played after the wait at a level that
+        // its sessions do not have.
+        let between = LOW * HEADROOM * 1.5;
+        assert!(between < HIGH * HEADROOM);
+        for at in 0..2 * SETTLE {
+            assert_eq!(feed(&mut intake, between).0, Taken::Dropped, "packet {at}");
+        }
+        // What is within the lower bound is played after the wait, at one
+        // over the lower level.
+        for _ in 0..SETTLE {
+            assert_eq!(feed(&mut intake, LOW).0, Taken::Dropped);
+        }
+        for _ in 0..FADE / PACKET {
+            assert_eq!(feed(&mut intake, LOW).0, Taken::Played);
+        }
+        assert!(close(scale(&mut intake, LOW * 0.5), 1.0 / LOW));
+    }
+
+    #[test]
     fn the_gate_stays_at_the_larger_level_while_a_change_settles() {
         let mut intake = playing(HIGH);
         intake.rekey(LOW);
