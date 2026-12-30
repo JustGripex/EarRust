@@ -14,8 +14,10 @@
 //!   that the sessions are at this level now. What was captured before that
 //!   does not get here afterwards either: the thread empties the capture
 //!   when it arms a source.
-//! - Windows may not apply a level at once. What arrives in the first
-//!   [`SETTLE_MS`] after arming is thrown away.
+//! - What is captured while Windows moves a session to its level is louder
+//!   than that level. Windows was measured to take less than a millisecond
+//!   for it; what arrives in the first [`SETTLE_MS`] after arming is thrown
+//!   away.
 //! - Every packet of an armed source is checked before it is amplified. One
 //!   that holds a sample louder than an app can be at that level trips the
 //!   source: the packet is dropped whole and the source stays silent until
@@ -34,12 +36,24 @@
 
 /// How long after arming a source is not played yet, in captured time.
 ///
-/// Windows may take a moment to move a session to a new level, and what is
-/// captured on the way is louder than the level the booster was told. Whether
-/// it does, and for how long, has not been measured: this is a guess, meant
-/// to be generous, until somebody measures it. The gate below catches what
-/// it misses.
-pub(crate) const SETTLE_MS: u64 = 150;
+/// What is captured while Windows moves a session to a new level is louder
+/// than the level the booster was told. How long that takes was measured: a
+/// session was written to two millionths, and the peaks of the capture fell
+/// to that share from one millisecond to the next, with no ramp to be seen at
+/// that resolution. That was one computer, with Windows 11 build 26300 and an
+/// output device that mixes in 8 channels at 96 000 Hz. Nothing says that
+/// every other one is as fast, so thirty times as long is waited.
+///
+/// The wait has only that to cover, and the sound that was on its way
+/// through Windows when the level was written. How late the thread heard of
+/// the arming is not part of it: what waits in a capture at that moment is
+/// thrown away before the wait begins. The gate below catches what the wait
+/// misses.
+///
+/// With 150 ms in its place, the copy was measured to start about 190 ms
+/// after the level was written. A change of the level, see
+/// [`Intake::rekey`], holds the larger level for the same time.
+pub(crate) const SETTLE_MS: u64 = 30;
 
 /// How much louder than full scale at its level a sample of an armed source
 /// may be before the source is tripped.
@@ -76,10 +90,11 @@ struct Armed {
     /// The level its sessions are held at, as it was told last.
     level: f32,
     /// The largest level that was told lately, never below `level`. A change
-    /// of the level is told before the sessions are written, and Windows
-    /// takes a moment to apply it. Until then nobody knows which of the two
-    /// a sample was captured at, so it counts as captured at the larger one:
-    /// that divides by more, and can only be too quiet.
+    /// of the level is told before the sessions are written: the owner needs
+    /// a moment to write them, and Windows one to apply what was written.
+    /// Until then nobody knows which of the two a sample was captured at, so
+    /// it counts as captured at the larger one: that divides by more, and
+    /// can only be too quiet.
     held: f32,
     /// Captured frames until `held` is given up for `level`.
     hold: usize,
@@ -255,7 +270,7 @@ mod tests {
     /// What a capture delivers at a time: 10 ms.
     const PACKET: usize = 480;
     /// Packets that [`SETTLE_MS`] lasts.
-    const SETTLE: usize = 15;
+    const SETTLE: usize = 3;
     /// Frames of the fade.
     const FADE: usize = 960;
     /// The level of a session at full level and of one at nothing, as the
@@ -331,8 +346,9 @@ mod tests {
         for at in 0..SETTLE {
             assert_eq!(feed(&mut intake, 0.5).0, Taken::Dropped, "packet {at}");
         }
-        // 150 ms of captured time have passed.
+        // 30 ms of captured time have passed.
         assert_eq!(feed(&mut intake, HIGH).0, Taken::Played);
+        assert_eq!(SETTLE * PACKET, RATE as usize * SETTLE_MS as usize / 1000);
     }
 
     #[test]
@@ -340,8 +356,8 @@ mod tests {
         let frames = |count: usize| vec![HIGH; count * 2];
         let mut intake = Intake::new(RATE, 2);
         intake.arm(HIGH);
-        // 7200 frames are 150 ms, in whatever pieces they come.
-        for size in [1, 479, 2000, 4000, 719] {
+        // 1440 frames are 30 ms, in whatever pieces they come.
+        for size in [1, 479, 400, 500, 59] {
             assert_eq!(intake.take(&mut frames(size)), Taken::Dropped, "{size}");
         }
         // A packet that begins before the end is dropped whole.
@@ -351,7 +367,7 @@ mod tests {
         // Silence is time as well, and is not played before the end either.
         let mut intake = Intake::new(RATE, 2);
         intake.arm(HIGH);
-        assert!(!intake.pause(7199));
+        assert!(!intake.pause(1439));
         assert!(!intake.pause(1));
         assert!(intake.pause(PACKET));
         assert_eq!(feed(&mut intake, HIGH).0, Taken::Played);
@@ -359,7 +375,7 @@ mod tests {
         // At another rate it is as many milliseconds.
         let mut intake = Intake::new(8_000, 2);
         intake.arm(HIGH);
-        assert_eq!(intake.take(&mut frames(1199)), Taken::Dropped);
+        assert_eq!(intake.take(&mut frames(239)), Taken::Dropped);
         assert_eq!(intake.take(&mut frames(1)), Taken::Dropped);
         assert_eq!(intake.take(&mut frames(1)), Taken::Played);
     }
@@ -699,7 +715,7 @@ mod tests {
         let mut intake = playing(HIGH);
         // The sessions go from 100 % to 0 %.
         assert!(intake.rekey(LOW));
-        // For 150 ms of captured time the higher level still counts, for the
+        // For 30 ms of captured time the higher level still counts, for the
         // factor and for the gate.
         for at in 0..SETTLE {
             assert!(
@@ -747,8 +763,9 @@ mod tests {
         intake.rekey(1.8e-6);
         assert!(close(scale(&mut intake, LOW), 1.0 / 1.8e-6));
         intake.rekey(1.1e-6);
-        // The wait begins anew with every change: 14 packets after the last
-        // one the largest still counts, though the first is long past.
+        // The wait begins anew with every change: up to the last packet of
+        // the wait after the last one the largest still counts, though the
+        // first is past.
         for at in 0..SETTLE - 1 {
             assert!(close(scale(&mut intake, LOW), 1.0 / 1.8e-6), "packet {at}");
         }
@@ -770,14 +787,18 @@ mod tests {
         // One packet before the end of the wait the level goes down.
         intake.rekey(LOW);
         assert_eq!(feed(&mut intake, HIGH).0, Taken::Dropped);
-        // The source plays, but for 150 ms after the change at the larger
-        // level: 14 packets are left of them.
-        for _ in 0..FADE / PACKET {
-            assert_eq!(feed(&mut intake, HIGH).0, Taken::Played);
+        // The source plays, but for 30 ms after the change at the larger
+        // level. All but one packet are left of them: it comes in towards
+        // one over the larger level, and not a sample beyond it.
+        let mut last = 0.0;
+        for _ in 0..SETTLE - 1 {
+            let (taken, stereo) = feed(&mut intake, LOW);
+            assert_eq!(taken, Taken::Played);
+            assert!(stereo.iter().all(|sample| *sample <= LOW / HIGH * 1.00001));
+            last = stereo[stereo.len() - 1];
         }
-        for _ in FADE / PACKET..SETTLE - 1 {
-            assert!(close(scale(&mut intake, LOW), 1.0 / HIGH));
-        }
+        assert!(close(last, LOW / HIGH), "arrived at the larger level");
+        // Only then it goes on to one over the level it was told last.
         for _ in 0..FADE / PACKET + 1 {
             feed(&mut intake, LOW);
         }

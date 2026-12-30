@@ -752,8 +752,8 @@ impl Sources {
     /// [`ARMING_WINDOW`] already. Then the source is to be given up as one
     /// whose capture failed.
     ///
-    /// Every arming is a gap of a fifth of a second in the sound of the
-    /// app, and a moment in which the booster takes a level on trust. A
+    /// Every arming is a gap of nearly a tenth of a second in the sound of
+    /// the app, and a moment in which the booster takes a level on trust. A
     /// source is armed again for a session that came or went, for a level
     /// from outside, for a trip. Each has its reason, and none of them says
     /// how often it may come: a session that somebody else keeps setting,

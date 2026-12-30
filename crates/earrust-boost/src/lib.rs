@@ -27,7 +27,7 @@
 //!    one level to every session that the capture carries, those of the
 //!    process and of everything it started, and only then calls
 //!    [`Booster::arm`] with that level. What waits in the capture at that
-//!    moment is thrown away, and so is what arrives in the 150 ms after it,
+//!    moment is thrown away, and so is what arrives in the 30 ms after it,
 //!    which Windows is given to apply the level.
 //! 3. Before the caller writes another level to one of those sessions, it
 //!    calls [`Booster::disarm`] and waits for the answer. Only when the new
@@ -79,10 +79,11 @@
 //! # What a boosted app sounds like
 //!
 //! - **It sets in after a pause.** From the moment its sessions are turned
-//!   down until the copy has come in, the app is not heard at all, for
-//!   about 0.2 s: the booster waits 150 ms for Windows to apply the level,
-//!   takes 20 ms to come in, and what it plays is late as said below. The
-//!   same pause follows every time a source is armed again.
+//!   down until the copy sets in, the app is not heard at all, for less
+//!   than a tenth of a second: the booster waits 30 ms for Windows to apply
+//!   the level, and what it plays is late as said below. Then the copy
+//!   comes in over 20 ms. The same pause follows every time a source is
+//!   armed again.
 //! - **It is about 40 ms late.** The captured sound waits 10 to 20 ms for the
 //!   device to ask for it, so that a packet which arrives a moment late is not
 //!   heard as a gap; 5 ms pass in the limiter; and the stream to the device
@@ -285,8 +286,8 @@ impl Booster {
     /// booster play the source at its gain over that level. Returns at once.
     ///
     /// The booster drops what it holds of the source and what waits in its
-    /// capture, throws away what arrives in the next 150 ms of captured
-    /// time, in which Windows is still on its way to the level, and then
+    /// capture, throws away what arrives in the next 30 ms of captured
+    /// time, in which Windows may still be on its way to the level, and then
     /// lets the source come in over 20 ms. A source that plays already
     /// starts over like that.
     ///
@@ -303,12 +304,15 @@ impl Booster {
     /// `level`, and must be called before the first of them is written.
     /// Returns at once.
     ///
-    /// From the call on, and for 150 ms of captured time after the last such
+    /// From the call on, and for 30 ms of captured time after the last such
     /// call, the booster takes what arrives as captured at the larger of the
-    /// levels it was told: Windows needs a moment to apply a level, and
-    /// divided by too much the source is only too quiet. So this is for a
-    /// level close to the old one, where too quiet is little. For anything
-    /// else, [disarm](Self::disarm) the source and [arm](Self::arm) it again.
+    /// levels it was told: the caller needs a moment to write a level and
+    /// Windows one to apply it, and divided by too much the source is only
+    /// too quiet. So write the level right after the call, and use this for
+    /// a level close to the old one: there too quiet is little, and a level
+    /// that is applied later than that makes the source at most twice too
+    /// loud. For anything else, [disarm](Self::disarm) the source and
+    /// [arm](Self::arm) it again.
     ///
     /// A source that is not armed stays as it is.
     pub fn rekey(&self, pid: u32, level: f32) {

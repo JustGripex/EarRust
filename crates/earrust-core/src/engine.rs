@@ -232,7 +232,8 @@ impl AudioEngine {
     /// for it: Windows hands out the sound of an app behind the level of its
     /// sessions. Whenever a booster takes an app over, also again after a
     /// session of the app went, came with another level or was set by
-    /// another program, the app is silent for about a fifth of a second.
+    /// another program, the app is silent for a moment, less than a tenth
+    /// of a second.
     ///
     /// An app that this happens to more than six times in half a minute is
     /// not boosted any more, and neither is one that its booster finds

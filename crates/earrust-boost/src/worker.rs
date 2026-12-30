@@ -929,7 +929,7 @@ mod tests {
     const PERIOD: usize = 480;
     /// Packets that the wait after arming lasts, and packets after which a
     /// source has come in and the mix has collected its reserve.
-    const SETTLE: usize = 15;
+    const SETTLE: usize = 3;
     const WARM: usize = 10;
     /// The level of the sessions of a source at full level.
     const LEVEL: f32 = 2.0e-6;
@@ -1101,14 +1101,15 @@ mod tests {
         // The app at its own level, right up to the moment it is turned down.
         assert!(silent(&stage.play(20, 0.7)));
         stage.arm(LEVEL);
-        // What is still on its way through the capture is as loud as before,
-        // and what follows is on its way down.
-        for value in [0.7, 0.7, 0.3, 0.01, 1.0e-4] {
+        // What is still on its way through Windows is as loud as before, and
+        // what follows is on its way down: for as long as the wait lasts.
+        let on_the_way = [0.7, 0.3, 1.0e-4];
+        assert_eq!(on_the_way.len(), SETTLE);
+        for value in on_the_way {
             let (news, heard) = stage.round(value);
             assert!(!news.tripped, "{value}: the gate is not asked yet");
             assert!(silent(&heard), "{value}");
         }
-        assert!(silent(&stage.play(SETTLE - 5, 0.5 * LEVEL)));
         // Only what was captured at the level that was vouched for.
         let heard = stage.play(WARM + 4, 0.5 * LEVEL);
         assert!(heard.iter().all(|sample| (0.0..=0.5001).contains(sample)));
@@ -1245,10 +1246,9 @@ mod tests {
 
     #[test]
     fn what_waits_in_a_capture_when_its_source_is_armed_is_thrown_away() {
-        // The thread was held up for 300 ms, twice the wait after arming.
-        // All that time the app played at its own level into the capture,
-        // then its sessions were turned down, and now the thread hears of
-        // the arming.
+        // The thread was held up for twice the wait after arming. All that
+        // time the app played at its own level into the capture, then its
+        // sessions were turned down, and now the thread hears of the arming.
         let (mut stage, mut tap) = (Stage::new(1.5), Backlog::default());
         tap.arrive(2 * SETTLE, 0.5);
         arm_open(&mut stage.feed, &mut tap, LEVEL, &mut stage.mixer, &mut []).unwrap();
@@ -1398,8 +1398,8 @@ mod tests {
         // An app at 50 % on a device at 150 %: its sessions hold 1.5
         // millionths. It is set to 100 %, and then back. Windows is taken to
         // apply each level within the time the booster holds the larger one
-        // for, which is a guess: what a level that comes later does is not
-        // shown here.
+        // for. It was measured to take a thirtieth of that on one computer;
+        // what a level that comes later does is not shown here.
         let mut stage = Stage::new(1.0);
         stage.arm(1.5e-6);
         stage.play(SETTLE + WARM, 0.2 * 1.5e-6);
