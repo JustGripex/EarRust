@@ -55,6 +55,12 @@ impl Gain {
         self.left = self.ramp;
     }
 
+    /// Whether the gain has arrived at nothing: whatever it is applied to
+    /// from now on is silence, until it is set again.
+    pub(crate) fn is_zero(&self) -> bool {
+        self.left == 0 && self.current == 0.0
+    }
+
     /// Multiplies interleaved stereo frames with the gain, moving it on by one
     /// step per frame.
     pub(crate) fn apply(&mut self, stereo: &mut [f32]) {
@@ -149,6 +155,23 @@ mod tests {
         let mut gain = Gain::new(0.0, 1);
         gain.set(1.0);
         assert_eq!(gains(&mut gain, 2), [1.0, 1.0]);
+    }
+
+    #[test]
+    fn says_when_it_has_arrived_at_nothing() {
+        assert!(Gain::new(0.0, RATE).is_zero());
+        assert!(Gain::new(f32::NAN, RATE).is_zero());
+        let mut gain = Gain::new(1.0, RATE);
+        assert!(!gain.is_zero());
+        gain.set(0.0);
+        // On its way down it still lets sound through.
+        assert!(!gain.is_zero());
+        gains(&mut gain, RAMP - 1);
+        assert!(!gain.is_zero());
+        gains(&mut gain, 1);
+        assert!(gain.is_zero());
+        gain.set(0.5);
+        assert!(!gain.is_zero(), "on its way up again");
     }
 
     #[test]

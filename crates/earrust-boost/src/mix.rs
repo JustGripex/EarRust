@@ -22,6 +22,16 @@ struct Voice {
     pid: u32,
     fifo: Fifo,
     gain: Gain,
+    /// Whether the source was released: nothing more is taken for it, and
+    /// what it holds is played while its gain goes down to nothing.
+    leaving: bool,
+}
+
+impl Voice {
+    /// Whether a released source has nothing left that could be heard.
+    fn has_left(&self) -> bool {
+        self.leaving && (self.gain.is_zero() || self.fifo.is_empty())
+    }
 }
 
 /// Turns the stereo sound of the sources into what the device plays.
@@ -62,18 +72,39 @@ impl Mixer {
         }
     }
 
-    /// Adds a source that plays at `gain` from its first frame on.
+    /// Adds a source that plays at `gain` from its first frame on. What an
+    /// earlier source of this process still fades out with, see
+    /// [`Self::release`], is not touched.
     pub(crate) fn add(&mut self, pid: u32, gain: f32) {
-        self.remove(pid);
+        self.voices
+            .retain(|voice| voice.leaving || voice.pid != pid);
         let (fifo, gain) = (
             Fifo::new(self.priming, self.limit),
             Gain::new(gain, self.sample_rate),
         );
-        self.voices.push(Voice { pid, fifo, gain });
+        self.voices.push(Voice {
+            pid,
+            fifo,
+            gain,
+            leaving: false,
+        });
     }
 
+    /// Takes a source out at once, with everything it holds and everything
+    /// that still fades out for its process.
     pub(crate) fn remove(&mut self, pid: u32) {
         self.voices.retain(|voice| voice.pid != pid);
+    }
+
+    /// Ends a source without a click: it takes nothing more, and the few
+    /// milliseconds it holds are played while its gain goes down to nothing.
+    /// After that it is gone. Cut off instead, a sound would end in a step,
+    /// which is heard.
+    pub(crate) fn release(&mut self, pid: u32) {
+        if let Some(voice) = self.voice(pid) {
+            voice.leaving = true;
+            voice.gain.set(0.0);
+        }
     }
 
     /// Moves the gain of a source to `gain`, without a step.
@@ -113,6 +144,7 @@ impl Mixer {
                     *sum += *sample;
                 }
             }
+            self.voices.retain(|voice| !voice.has_left());
             self.limiter.process(mix);
             spread(mix, block, self.channels);
             silent &= block.iter().all(|sample| *sample == 0.0);
@@ -120,8 +152,11 @@ impl Mixer {
         silent
     }
 
+    /// The source of a process, which is not one that was released.
     fn voice(&mut self, pid: u32) -> Option<&mut Voice> {
-        self.voices.iter_mut().find(|voice| voice.pid == pid)
+        self.voices
+            .iter_mut()
+            .find(|voice| voice.pid == pid && !voice.leaving)
     }
 
     #[cfg(test)]
@@ -394,6 +429,61 @@ mod tests {
         mixer.push(1, &constant(PERIOD, 0.1, 0.1));
         let heard = run(&mut mixer, 2, 1, 0.2, 0.2);
         assert!(heard.iter().all(|sample| *sample == 0.2));
+    }
+
+    #[test]
+    fn a_released_source_fades_out_and_takes_nothing_more() {
+        let mut mixer = mixer(2);
+        mixer.add(7, 2.0);
+        let before = run(&mut mixer, 7, 6, 0.1, 0.1);
+        assert_eq!(before[before.len() - 1], 0.2);
+
+        mixer.release(7);
+        // What arrives for it now is not played, and neither is a new gain.
+        mixer.push(7, &constant(PERIOD * 4, 0.5, 0.5));
+        mixer.push_silence(7, PERIOD);
+        mixer.set_gain(7, MAX_GAIN);
+        let after = play(&mut mixer, PERIOD * 4);
+        let mut last = 0.2;
+        for sample in after.iter().step_by(2) {
+            // Down in small steps, never up again and never a jump.
+            assert!(
+                *sample <= last && last - sample <= 0.2 / 480.0 + 1e-6,
+                "{last} then {sample}"
+            );
+            last = *sample;
+        }
+        assert_eq!(last, 0.0);
+        // It was at nothing within the ramp of a gain and what the limiter
+        // holds back.
+        let ramp = 480 + mixer.delay();
+        assert!(after[ramp * 2..].iter().all(|sample| *sample == 0.0));
+        assert!(mixer.voices.is_empty(), "nothing of it is kept");
+        mixer.release(7);
+        mixer.release(8);
+    }
+
+    #[test]
+    fn a_source_can_come_back_while_its_old_sound_fades_out() {
+        let mut mixer = mixer(2);
+        mixer.add(7, 1.0);
+        run(&mut mixer, 7, 6, 0.1, 0.1);
+        mixer.release(7);
+        mixer.add(7, 1.0);
+        // The new one collects its reserve; meanwhile the old one is heard.
+        mixer.push(7, &constant(PERIOD, 0.4, 0.4));
+        let fading = play(&mut mixer, PERIOD);
+        assert!(fading.iter().any(|sample| *sample != 0.0));
+        assert!(fading.iter().all(|sample| *sample <= 0.1));
+        let heard = run(&mut mixer, 7, 6, 0.4, 0.4);
+        assert_eq!(heard[heard.len() - 1], 0.4);
+        assert_eq!(mixer.voices.len(), 1);
+
+        // Removed, both are cut at once.
+        mixer.release(7);
+        mixer.add(7, 1.0);
+        mixer.remove(7);
+        assert!(mixer.voices.is_empty());
     }
 
     #[test]

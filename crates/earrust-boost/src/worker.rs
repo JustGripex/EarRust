@@ -168,7 +168,9 @@ impl<'a> Worker<'a> {
         let wanted = |pid: u32| sources.iter().any(|source| source.pid == pid);
         self.playing.retain(|source| {
             if !wanted(source.pid) {
-                self.mixer.remove(source.pid);
+                // Its capture is closed here. What the mix still holds of it
+                // was captured before, and fades out.
+                self.mixer.release(source.pid);
             }
             wanted(source.pid)
         });

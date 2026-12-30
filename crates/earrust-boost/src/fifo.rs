@@ -114,6 +114,11 @@ impl Fifo {
         )
     }
 
+    /// Whether no frame waits to be played.
+    pub(crate) fn is_empty(&self) -> bool {
+        self.len == 0
+    }
+
     #[cfg(test)]
     pub(crate) fn len(&self) -> usize {
         self.len
@@ -148,6 +153,7 @@ mod tests {
         assert_eq!(pop(&mut fifo, 2), silence(2));
         // Nothing was taken while it waited.
         assert_eq!(fifo.len(), 3);
+        assert!(!fifo.is_empty());
 
         fifo.push(&frames(4, 5));
         assert_eq!(pop(&mut fifo, 2), frames(1, 3));
@@ -161,6 +167,7 @@ mod tests {
         fifo.push(&frames(1, 6));
         assert_eq!(pop(&mut fifo, 3), frames(1, 4));
         assert_eq!(pop(&mut fifo, 4), [frames(4, 6), silence(2)].concat());
+        assert!(fifo.is_empty());
 
         // It collects its reserve again before the next frame is heard.
         fifo.push(&frames(6, 9));
