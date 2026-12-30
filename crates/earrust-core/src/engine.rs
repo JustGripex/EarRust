@@ -855,9 +855,6 @@ struct DeviceBoost {
     /// What the booster adds to the level of the endpoint; 1.0 is nothing.
     factor: f32,
     levels: AppLevels,
-    /// Processes whose capture failed. They are not named to a booster again
-    /// before all their sessions on this device are gone.
-    refused: Vec<u32>,
     /// Processes with sound that belongs to another device, as the engine
     /// found them last, see [`Whereabouts`]. They are not captured here.
     elsewhere: Vec<u32>,
@@ -960,7 +957,6 @@ impl Device {
                     tx: tx.clone(),
                     factor: 1.0,
                     levels,
-                    refused: Vec::new(),
                     elsewhere: Vec::new(),
                     sources: Sources::default(),
                     running: None,
@@ -1048,7 +1044,7 @@ impl Device {
             }
         }
         let Self { sessions, boost, .. } = self;
-        boost.refused.retain(|pid| sessions.iter().any(|s| s.pid == *pid));
+        boost.sources.keep_refused(|pid| sessions.iter().any(|s| s.pid == pid));
     }
 
     /// Whether a marker on this device is ours to recognize, to set and to
@@ -1070,7 +1066,7 @@ impl Device {
 
     /// Whether a booster can be asked for the process of a session.
     fn can_capture(&self, session: &Session) -> bool {
-        boost::can_capture(session.pid, session.is_system_sounds, &self.boost.refused)
+        boost::can_capture(session.pid, session.is_system_sounds, self.boost.sources.refused())
             && !self.boost.elsewhere.contains(&session.pid)
     }
 
@@ -1516,8 +1512,8 @@ impl Device {
             return false;
         }
         // Without a session there is nothing that would take it off the list.
-        if self.sessions.iter().any(|s| s.pid == pid) && !self.boost.refused.contains(&pid) {
-            self.boost.refused.push(pid);
+        if self.sessions.iter().any(|s| s.pid == pid) {
+            self.boost.sources.refuse(pid);
         }
         true
     }

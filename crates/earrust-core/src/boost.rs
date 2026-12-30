@@ -613,6 +613,10 @@ pub(crate) struct Sources {
     /// than they did. Each has to be stopped, and waited for, before a
     /// session that it carried gets its own level back.
     retired: Vec<u32>,
+    /// The processes whose capture failed or whose source was given up,
+    /// see [`Sources::refuse`]. They are not named to a booster again
+    /// before all their sessions on the device are gone.
+    refused: Vec<u32>,
     /// The processes whose source tripped lately with nothing to explain
     /// it, and when, see [`Sources::gives_up_tripped`].
     unexplained: Vec<(u32, Instant)>,
@@ -893,6 +897,28 @@ impl Sources {
         self.planned.iter().any(|source| source.pid == pid)
     }
 
+    /// The capture of `pid` failed or its source was given up, and the
+    /// process still has a session on the device: it is not named to a
+    /// booster any more, see [`can_capture`]. Without that it would be
+    /// planned again by the sync that follows, and fail again.
+    pub(crate) fn refuse(&mut self, pid: u32) {
+        if !self.refused.contains(&pid) {
+            self.refused.push(pid);
+        }
+    }
+
+    /// The processes that are not named to a booster, see [`Self::refuse`].
+    pub(crate) fn refused(&self) -> &[u32] {
+        &self.refused
+    }
+
+    /// Lets every process be named again that `has_session` does not know
+    /// any more: its last session on the device is gone, and with the next
+    /// one the app starts anew.
+    pub(crate) fn keep_refused(&mut self, has_session: impl Fn(u32) -> bool) {
+        self.refused.retain(|pid| has_session(*pid));
+    }
+
     /// The sources that have to be stopped before any session gets its own
     /// level back, see [`Self::regain`]. Each is handed out once.
     pub(crate) fn take_retired(&mut self) -> Vec<u32> {
@@ -908,7 +934,7 @@ impl Sources {
 
     /// The booster is gone: nothing is planned, nothing has started and
     /// nothing is left to stop. What is held against a process stays, see
-    /// [`Self::gives_up_tripped`] and [`Self::may_arm`].
+    /// [`Self::refuse`], [`Self::gives_up_tripped`] and [`Self::may_arm`].
     pub(crate) fn clear(&mut self) {
         self.grouped.clear();
         self.looked_up = false;
@@ -2101,6 +2127,28 @@ mod tests {
         assert_eq!(sources.started(), []);
         assert_eq!(sources.armed(20), None);
         assert!(!sources.marks(20) && !sources.covers(20));
+    }
+
+    #[test]
+    fn a_process_that_was_refused_stays_refused_until_its_last_session_is_gone() {
+        let mut sources = sources(&[wanted(10, 1.5), wanted(20, 1.5)], &[]);
+        assert_eq!(sources.refused(), []);
+        sources.refuse(10);
+        sources.refuse(10);
+        sources.refuse(20);
+        assert_eq!(sources.refused(), [10, 20], "each once");
+        assert!(!can_capture(10, false, sources.refused()));
+        // Whatever becomes of the plan, or of the booster.
+        sources.regain(&[bystander(10, 0.8), bystander(20, 0.8)]);
+        sources.clear();
+        assert_eq!(sources.refused(), [10, 20]);
+        // One session of 10 ends, and it has another: nothing changes. Then
+        // the last one of 20 ends.
+        sources.keep_refused(|pid| pid == 10);
+        assert_eq!(sources.refused(), [10]);
+        assert!(can_capture(20, false, sources.refused()));
+        sources.keep_refused(|_| false);
+        assert_eq!(sources.refused(), []);
     }
 
     #[test]
