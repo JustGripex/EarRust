@@ -264,11 +264,22 @@ struct Armed {
 ///   run of it that is above zero and within the band is taken for the
 ///   level, and what follows is multiplied with one over the level, a
 ///   million times too loud, until the level really arrives. The band
-///   bounds that to [`ARRIVAL_ABOVE`] times, 18 dB, the loudness of what
-///   was played in the 50 ms before, the gate to [`HEADROOM`] times full
-///   scale, and the limiter behind the mix to what the device plays. If the
-///   app gets loud again before the level arrives, that trips the source as
-///   one that had settled, and its owner arms it again without a bridge.
+///   bounds that to [`ARRIVAL_ABOVE`] times, 18 dB, the loudest sample
+///   that was played in the 50 ms before, the gate to [`HEADROOM`] times
+///   full scale, and the limiter behind the mix to what the device plays.
+///   After a sample of half of full scale at the level before, or more,
+///   the band reaches beyond the gate and holds back nothing above it:
+///   then any two milliseconds that are not silence and not 60 dB below
+///   count, and a floor that nobody would hear leaves as loud as the gate
+///   lets it. If the app gets loud again before the level arrives, that
+///   trips the source as one that had settled, and its owner arms it again
+///   without a bridge, with that trip held against it.
+/// - **A level that takes several frames to arrive.** The frames on its
+///   way down that are within the bounds count for the run. Where they are
+///   louder than the band allows, which they can be after sound that was
+///   quiet, the run is none, and the source waits the whole of
+///   [`SETTLE_MS`]. What was measured is that the level changes within a
+///   millisecond, not in which shape.
 /// - **A session that was not at the level the owner said.** What it plays
 ///   is multiplied with one over that level all the same, so it is wrong by
 ///   the ratio of the two: too quiet for a session that was lower, too loud

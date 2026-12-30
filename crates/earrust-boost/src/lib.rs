@@ -414,9 +414,10 @@ impl Booster {
     /// - Sound at `from` that stops hard into a noise floor above zero is
     ///   taken for `level` arriving, and that floor is played at the gain
     ///   over `level` until the level really arrives: at most 18 dB louder
-    ///   than what was played in the 50 ms before, and the limiter above
-    ///   that. If the app gets loud again before then, the source trips as
-    ///   one that had settled.
+    ///   than the loudest sample of the 50 ms before, which after loud
+    ///   sound is as loud as the booster lets anything be, and the limiter
+    ///   above that. If the app gets loud again before then, the source
+    ///   trips as one that had settled.
     /// - A session that never arrives at `level` is played next to itself
     ///   until the source trips, half a second of captured time after this
     ///   call. Without `from` it was heard on its own for that long.
