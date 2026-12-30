@@ -2296,54 +2296,106 @@ mod tests {
             (seed >> 33) as usize % below
         };
         let bound = HIGH * HEADROOM;
+        // The level before is 0.3 of full scale at a half wherever it is
+        // there, so this is the loudest that anything may be played as
+        // between an arrival and the end of the wait. Sound that is within
+        // the bounds and four times as loud as the level makes the app is
+        // there to run into it.
+        let most = ARRIVAL_ABOVE * 0.3 / FROM;
+        let louder = 2.4 * HIGH;
         let mut intake = Intake::new(RATE, 2);
         // What was played at one over the level, what of the level before
         // was played right after that, and the trips.
         let (mut at_the_level, mut returns, mut trips) = (0_usize, 0_usize, 0_usize);
+        // What was held back, the bridges that what is no number ended,
+        // and the packets with half a frame at their end.
+        let (mut held_back, mut unbridged, mut halves) = (0_usize, 0_usize, 0_usize);
         let mut quiet = 0;
+        // Frames within the bounds in a row, since the arming or since the
+        // last packet beyond them: the wait as the intake counts it.
+        let mut within = 0;
         for round in 0..6000 {
             if round % 30 == 0 {
                 // Before the bound of half a second, every time. With much
                 // of the level before in what follows, or with little, so
                 // that some of these sources get through their wait.
                 assert!(intake.arm(HIGH, Some(FROM)));
-                quiet = next(3) * 20;
+                (quiet, within) = (next(3) * 20, 0);
             }
             if next(7) == 0 {
-                intake.pause(next(200) + 1);
+                let frames = next(200) + 1;
+                intake.pause(frames);
+                within += frames;
                 continue;
             }
-            let mut stereo = Vec::with_capacity(PACKET * 2);
+            let mut stereo = Vec::with_capacity(PACKET * 2 + 1);
             while stereo.len() < PACKET * 2 {
                 let value = match next(4 + quiet) {
                     0 => 0.3,
                     1 => 0.0,
+                    _ if next(6) == 0 => louder,
                     _ => 0.6 * HIGH,
                 };
                 let frames = (next(300) + 1).min(PACKET - stereo.len() / 2);
                 stereo.extend(std::iter::repeat_n(value, frames * 2));
             }
+            if next(5) == 0 {
+                // Half a frame at the end, of any of the kinds.
+                stereo.push([0.3, 0.0, louder, 0.6 * HIGH][next(4)]);
+                halves += 1;
+            }
+            if next(40) == 0 {
+                let at = next(stereo.len());
+                stereo[at] = [f32::NAN, f32::INFINITY, f32::NEG_INFINITY][next(3)];
+            }
             let captured = stereo.clone();
+            let frames = captured.len() / 2;
+            let wrong = captured.iter().any(|sample| !sample.is_finite());
+            let loud = captured.iter().any(|sample| sample.abs() > bound);
             let was_at_the_level = intake.is_armed() && !intake.bridges();
+            let waiting = within < SETTLE * PACKET;
             match intake.take(&mut stereo) {
                 Taken::Played => {}
                 Taken::Tripped { settled } => {
-                    assert!(settled, "round {round}");
+                    assert!(settled && !waiting, "round {round}");
+                    assert!(wrong || loud, "round {round}");
                     assert!(intake.arm(HIGH, Some(FROM)));
-                    trips += 1;
+                    (trips, within) = (trips + 1, 0);
+                    continue;
+                }
+                Taken::Unbridged => {
+                    // Nothing else ends a bridge here: 0.3 is sound that an
+                    // app can make at the level before. And nothing of
+                    // such a packet was multiplied.
+                    assert!(wrong && waiting, "round {round}");
+                    let same = |(out, was): (&f32, &f32)| out.to_bits() == was.to_bits();
+                    assert!(stereo.iter().zip(&captured).all(same), "round {round}");
+                    assert!(intake.arm(HIGH, Some(FROM)));
+                    (unbridged, within) = (unbridged + 1, 0);
                     continue;
                 }
                 other => panic!("round {round}: {other:?}"),
             }
-            let loud = captured.iter().any(|sample| sample.abs() > bound);
+            assert!(!wrong, "round {round}: what is no number was played");
+            assert!(waiting || !loud, "round {round}");
+            within = if loud { 0 } else { within + frames };
             returns += usize::from(was_at_the_level && loud);
-            for (out, was) in stereo.iter().zip(&captured) {
-                if was.abs() > bound {
+            for (index, (out, was)) in stereo.iter().zip(&captured).enumerate() {
+                if index == frames * 2 {
+                    // Half a frame is no frame, and is not multiplied.
+                    assert_eq!(out, was, "round {round}");
+                } else if was.abs() > bound {
                     // The level before, and never more than one over it.
                     assert!(out.abs() <= was.abs() / FROM * 1.000_01, "round {round}");
                 } else if *was != 0.0 {
                     assert!(out.abs() <= was.abs() / HIGH * 1.000_01, "round {round}");
                     at_the_level += usize::from(out.abs() > was.abs() / HIGH * 0.5);
+                    if waiting {
+                        // Until the wait is over, also the packet that
+                        // ends it, and whatever the packet holds.
+                        assert!(out.abs() <= most * 1.000_01, "round {round}: {out}");
+                        held_back += usize::from(*was == louder && close(*out, most));
+                    }
                 }
             }
         }
@@ -2353,6 +2405,186 @@ mod tests {
             returns > 300 && trips > 3,
             "{returns} returns, {trips} trips"
         );
+        assert!(
+            held_back > 1000 && unbridged > 10 && halves > 300,
+            "{held_back} held back, {unbridged} bridges ended, {halves} half frames"
+        );
+    }
+
+    #[test]
+    fn what_is_remembered_of_the_level_before_is_forgotten_after_the_level_arrived_too() {
+        // Loud sound at the level before, and the level arrives. For 50 ms
+        // the source plays at it, sound or silence. Then the app is heard
+        // at the level before once more, 74 dB quieter than it was, and
+        // then a run within the bounds.
+        let (loud, soft) = (0.5, 1.0e-4);
+        for silence in [false, true] {
+            // A run where the quiet sound predicts the level is the level,
+            // though the loud sound would put it 74 dB higher. And one
+            // where the loud sound predicts it is not: it is 3000 times
+            // what was played last.
+            for (run, fits) in [(soft, true), (0.3, false)] {
+                let mut intake = Intake::new(RATE, 2);
+                assert!(intake.arm(HIGH, Some(1.0)));
+                for _ in 0..3 {
+                    feed(&mut intake, loud);
+                }
+                assert_eq!(feed(&mut intake, loud * HIGH).0, Taken::Played);
+                assert!(!intake.bridges());
+                for _ in 0..5 {
+                    if silence {
+                        assert!(intake.pause(PACKET));
+                    } else {
+                        assert_eq!(feed(&mut intake, loud * HIGH).0, Taken::Played);
+                    }
+                }
+                assert!(close(scale(&mut intake, soft), 1.0));
+                assert!(intake.bridges());
+                assert_eq!(feed(&mut intake, run * HIGH).0, Taken::Played);
+                assert_eq!(intake.bridges(), !fits, "{silence}, {run}");
+            }
+        }
+    }
+
+    #[test]
+    fn a_pause_lets_the_time_pass_for_what_is_remembered_of_the_level_before() {
+        // Loud sound at the level before, a pause of `pause` frames, one
+        // frame of sound that is 74 dB quieter, and a run that is where
+        // the loud sound predicts the level. Whether that run is taken for
+        // the level says whether the loud sound is still remembered.
+        let remembered = |pauses: &[usize]| {
+            let mut intake = Intake::new(RATE, 2);
+            assert!(intake.arm(HIGH, Some(1.0)));
+            for _ in 0..3 {
+                feed(&mut intake, 0.5);
+            }
+            for pause in pauses {
+                assert!(intake.pause(*pause));
+            }
+            let mut stereo = packet(0.25 * HIGH);
+            stereo[..2].fill(1.0e-4);
+            assert_eq!(intake.take(&mut stereo), Taken::Played);
+            !intake.bridges()
+        };
+        // The last loud frame is the last of its part of 5 ms, and is
+        // remembered for nine parts more: 45 ms, to the frame. The frames
+        // of a run pass for it as well, in the pause as in the packet.
+        let part = RATE as usize * LATELY_MS as usize / 1000 / LATELY_PARTS;
+        let kept = part * (LATELY_PARTS - 1) - ARRIVAL;
+        assert_eq!(kept, 2064);
+        assert!(remembered(&[]) && remembered(&[kept - 1]));
+        assert!(!remembered(&[kept]) && !remembered(&[kept + 1000]));
+        // In however many pieces the pause comes.
+        assert!(remembered(&[1000, kept - 1001]) && !remembered(&[1000, kept - 1000]));
+        assert!(remembered(&[1; 90]) && !remembered(&[40, 40, 40, kept - 120]));
+    }
+
+    #[test]
+    fn a_bridge_counts_frames_on_eight_channels_at_96_khz_as_well() {
+        const WIDE: usize = 8;
+        // 10 ms, and what 2 ms, 1 ms and 5 ms are at this rate.
+        let (rate, frames) = (96_000, 960);
+        let (arrival, blend, fade) = (192, 96, 480);
+        // Sound in the last channel only, which is none of the front ones.
+        let wide = |pieces: &[(f32, usize)]| -> Vec<f32> {
+            let mut samples = Vec::new();
+            for (value, count) in pieces {
+                for _ in 0..*count {
+                    samples.extend([0.0; WIDE - 1]);
+                    samples.push(*value);
+                }
+            }
+            samples
+        };
+        let last = |samples: &[f32]| -> Vec<f32> {
+            let rear = samples.iter().skip(WIDE - 1).step_by(WIDE);
+            rear.copied().collect()
+        };
+        let armed = || {
+            let mut intake = Intake::new(rate, WIDE);
+            assert!(intake.arm(HIGH, Some(FROM)));
+            intake
+        };
+
+        // The level before comes in over 5 ms.
+        let mut intake = armed();
+        let mut samples = wide(&[(0.3, frames)]);
+        assert_eq!(intake.take(&mut samples), Taken::Played);
+        let heard = last(&samples);
+        assert!(heard[..fade].is_sorted() && close(heard[fade / 2 - 1], 0.3));
+        assert!(heard[fade - 2] < 0.5999 && close(heard[fade - 1], 0.6));
+        assert!(close(heard[frames - 1], 0.6));
+
+        // The level has arrived with 2 ms within the bounds, and not with
+        // a frame less. It is played from the first of them, over 1 ms.
+        for (run, arrives) in [(arrival - 1, false), (arrival, true)] {
+            let mut intake = armed();
+            intake.take(&mut wide(&[(0.3, frames)]));
+            let mut samples = wide(&[(0.3, frames - run), (0.6 * HIGH, run)]);
+            assert_eq!(intake.take(&mut samples), Taken::Played);
+            assert_eq!(intake.bridges(), !arrives, "{run} frames");
+            let heard = last(&samples);
+            let (old, new) = heard.split_at(frames - run);
+            assert!(old.iter().all(|sample| close(*sample, 0.6)));
+            if arrives {
+                assert!(new.is_sorted() && new[0] > 0.001);
+                assert!(new[blend - 2] < 0.5999 && close(new[blend - 1], 0.6));
+                assert!(close(new[run - 1], 0.6));
+            } else {
+                let before = 0.6 * HIGH / FROM;
+                assert!(new.iter().all(|sample| close(*sample, before)));
+            }
+        }
+
+        // 50 ms are remembered: 30 ms after loud sound it still says where
+        // the level is, and 60 ms after it the quiet sound since does.
+        for (packets, fits) in [(3, false), (6, true)] {
+            let mut intake = armed();
+            for _ in 0..3 {
+                intake.take(&mut wide(&[(0.4, frames)]));
+            }
+            for _ in 0..packets {
+                let taken = intake.take(&mut wide(&[(1.0e-4, frames)]));
+                assert_eq!(taken, Taken::Played);
+            }
+            intake.take(&mut wide(&[(1.0e-4 * HIGH / FROM, frames)]));
+            assert_eq!(intake.bridges(), !fits, "{packets} packets");
+        }
+
+        // The wait is 100 ms: until then what is loud is the level before
+        // again, and after it the source has settled.
+        for (packets, settled) in [(SETTLE - 1, false), (SETTLE, true)] {
+            let mut intake = armed();
+            intake.take(&mut wide(&[(0.3, frames)]));
+            for _ in 0..packets {
+                let taken = intake.take(&mut wide(&[(0.6 * HIGH, frames)]));
+                assert_eq!(taken, Taken::Played);
+            }
+            let mut samples = wide(&[(0.3, frames)]);
+            let taken = intake.take(&mut samples);
+            if settled {
+                assert_eq!(taken, Taken::Tripped { settled: true });
+            } else {
+                assert_eq!(taken, Taken::Played);
+                assert!(last(&samples).iter().all(|sample| close(*sample, 0.6)));
+            }
+        }
+
+        // What follows the arrival is held to twice what was played
+        // before it, whichever channel is the loud one, and every channel
+        // of the packet by the same factor.
+        let mut intake = armed();
+        intake.take(&mut wide(&[(0.3, frames)]));
+        intake.take(&mut wide(&[(0.6 * HIGH, frames)]));
+        let mut samples = wide(&[(0.6 * HIGH, frames)]);
+        samples
+            .iter_mut()
+            .step_by(WIDE)
+            .for_each(|sample| *sample = 3.0 * HIGH);
+        assert_eq!(intake.take(&mut samples), Taken::Played);
+        let front = samples.iter().step_by(WIDE);
+        assert!(front.into_iter().all(|sample| close(*sample, 1.2)));
+        assert!(last(&samples).iter().all(|sample| close(*sample, 0.24)));
     }
 
     #[test]
