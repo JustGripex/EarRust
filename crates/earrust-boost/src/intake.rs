@@ -377,7 +377,13 @@ struct Armed {
 /// - **A session that does not arrive at the level of the source.** Without
 ///   a bridge it was heard on its own until the source tripped at
 ///   [`SETTLE_LIMIT_MS`]. With one the copy is played next to it for that
-///   long, so the app is heard twice, the copy a moment behind.
+///   long, so the app is heard twice, the copy a moment behind. That is
+///   also what becomes of a session that is not at the level and sets in
+///   after the level was seen to arrive, while the wait runs: its sound is
+///   taken for the level before come back, and the packets it is in are
+///   played at one over that level, which leaves it as loud as it is and
+///   next to nothing of the sessions that are at the level. It ends with
+///   that session, or with the trip at the limit.
 /// - **The copy is behind the app.** What is bridged is played later than
 ///   the app played it, by the way through the mix and the device. Where
 ///   that is shorter than the time the level takes to arrive, both are
@@ -651,9 +657,10 @@ impl Intake {
     ///
     /// `from` is the level the sessions had until the owner wrote them, if
     /// it was one level for all of them and they were written just now. What
-    /// arrives until the source has settled is then played as the app at
-    /// that level, see [`Bridge`]. Without it, and with one that no sound
-    /// can be bridged from, it is thrown away.
+    /// arrives until the source has settled is then played: as the app at
+    /// that level, and from where the level of the source is seen to arrive,
+    /// as the app at this one, see [`Bridge`]. Without it, and with one that
+    /// no sound can be bridged from, it is thrown away.
     pub(crate) fn arm(&mut self, level: f32, from: Option<f32>) -> bool {
         self.state = if is_level(level) {
             State::Armed(Armed {
