@@ -934,6 +934,8 @@ mod tests {
     const SETTLE: usize = 5;
     const SETTLE_LIMIT: usize = 50;
     const WARM: usize = 10;
+    /// Packets for which the larger level counts after a change of the level.
+    const HOLD: usize = 15;
     /// The level of the sessions of a source at full level.
     const LEVEL: f32 = 2.0e-6;
     const PID: u32 = 7;
@@ -1487,9 +1489,12 @@ mod tests {
 
         // Down again: for as long as Windows may take, the old level counts.
         stage.feed.rekey(1.5e-6, &mut stage.mixer);
-        let between = stage.play(SETTLE - 1, 0.2 * 2.0e-6);
+        let between = stage.play(HOLD - 1, 0.2 * 2.0e-6);
         assert!(between.iter().all(|sample| *sample <= 0.2001));
-        let after = stage.play(SETTLE + WARM, 0.2 * 1.5e-6);
+        assert!(close(between[between.len() - 1], 0.2));
+        // Windows has followed, late but within the hold: the source is too
+        // quiet until the hold ends, and never too loud.
+        let after = stage.play(HOLD + WARM, 0.2 * 1.5e-6);
         assert!(after.iter().all(|sample| *sample <= 0.2001));
         assert!(close(after[after.len() - 1], 0.2));
     }

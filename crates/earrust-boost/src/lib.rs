@@ -329,14 +329,15 @@ impl Booster {
     /// `level`, and must be called before the first of them is written.
     /// Returns at once.
     ///
-    /// From the call on, and for 30 ms of captured time after the last such
+    /// From the call on, and for 150 ms of captured time after the last such
     /// call, the booster takes what arrives as captured at the larger of the
     /// levels it was told: the caller needs a moment to write a level and
-    /// Windows one to apply it, and divided by too much the source is only
-    /// too quiet. So write the level right after the call, and use this for
-    /// a level close to the old one: there too quiet is little, and a level
-    /// that is applied later than that makes the source at most twice too
-    /// loud. For anything else, [disarm](Self::disarm) the source and
+    /// Windows one to apply it, sound from before the call still waits in
+    /// the capture, and divided by too much the source is only too quiet.
+    /// So write the level right after the call, and use this for a level
+    /// close to the old one: there too quiet is little, and a level that
+    /// arrives later than that makes the source at most twice too loud. For
+    /// anything else, [disarm](Self::disarm) the source and
     /// [arm](Self::arm) it again.
     ///
     /// A source that is not armed stays as it is.

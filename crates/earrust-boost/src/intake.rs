@@ -76,6 +76,29 @@ pub(crate) const SETTLE_MS: u64 = 50;
 /// trip, instead of an app that stays silent with nobody knowing why.
 pub(crate) const SETTLE_LIMIT_MS: u64 = 500;
 
+/// How long the larger level counts after a change of the level was told,
+/// see [`Intake::rekey`], in captured time.
+///
+/// A change is told before the sessions are written, and until Windows has
+/// applied the last of them a sample may have been captured at either level.
+/// Three things stand between the telling and the sound at the new level:
+/// what waits in the capture, which is not thrown away for a change as it is
+/// for an arming, because the source plays on; the owner, whose thread may
+/// be held up between telling and writing; and what is on its way through
+/// Windows. None of them was measured, so the hold is generous. That costs
+/// little: at the worst a source that is up to twice too quiet for this
+/// long, after a level went down, since the levels differ by no more.
+///
+/// What it does not cover is a level that arrives later than this. One that
+/// went down is then divided by the smaller level while it is still
+/// captured at the larger one, and is played up to twice too loud until it
+/// arrives. The gate does not see that: it is four times the level wide.
+///
+/// It is not the wait after arming, [`SETTLE_MS`]: that one throws sound
+/// away, so every millisecond of it is a gap, and it has a capture that was
+/// emptied to start from.
+pub(crate) const HOLD_MS: u64 = 150;
+
 /// How much louder than full scale at its level a sample of an armed source
 /// may be before the source is tripped.
 ///
@@ -170,6 +193,8 @@ pub(crate) struct Intake {
     settle: usize,
     /// Frames of [`SETTLE_LIMIT_MS`].
     patience: usize,
+    /// Frames of [`HOLD_MS`].
+    hold: usize,
     /// Frames of [`FADE_MS`].
     fade: usize,
 }
@@ -190,6 +215,7 @@ impl Intake {
             channels: channels.max(1),
             settle: frames(SETTLE_MS),
             patience: frames(SETTLE_LIMIT_MS),
+            hold: frames(HOLD_MS),
             fade: frames(FADE_MS).max(1),
         }
     }
@@ -229,7 +255,7 @@ impl Intake {
             return false;
         }
         armed.held = armed.counted().max(level);
-        armed.hold = self.settle;
+        armed.hold = self.hold;
         armed.level = level;
         true
     }
@@ -325,6 +351,8 @@ mod tests {
     /// Packets that [`SETTLE_MS`] lasts, and that [`SETTLE_LIMIT_MS`] does.
     const SETTLE: usize = 5;
     const LIMIT: usize = 50;
+    /// Packets that [`HOLD_MS`] lasts.
+    const HOLD: usize = 15;
     /// Frames of the fade.
     const FADE: usize = 960;
     /// The level of a session at full level and of one at nothing, as the
@@ -893,9 +921,10 @@ mod tests {
         let mut intake = playing(HIGH);
         // The sessions go from 100 % to 0 %.
         assert!(intake.rekey(LOW));
-        // For 50 ms of captured time the higher level still counts, for the
+        // For 150 ms of captured time the higher level still counts, for the
         // factor and for the gate.
-        for at in 0..SETTLE {
+        assert_eq!(HOLD * PACKET, RATE as usize * HOLD_MS as usize / 1000);
+        for at in 0..HOLD {
             assert!(
                 close(scale(&mut intake, LOW * 0.5), 1.0 / HIGH),
                 "packet {at}"
@@ -922,7 +951,7 @@ mod tests {
     fn the_gate_stays_at_the_larger_level_while_a_change_settles() {
         let mut intake = playing(HIGH);
         intake.rekey(LOW);
-        for _ in 0..SETTLE - 1 {
+        for _ in 0..HOLD - 1 {
             // Still captured at the old level, and as loud as that allows.
             assert_eq!(feed(&mut intake, HIGH * HEADROOM).0, Taken::Played);
         }
@@ -941,10 +970,9 @@ mod tests {
         intake.rekey(1.8e-6);
         assert!(close(scale(&mut intake, LOW), 1.0 / 1.8e-6));
         intake.rekey(1.1e-6);
-        // The wait begins anew with every change: up to the last packet of
-        // the wait after the last one the largest still counts, though the
-        // first is past.
-        for at in 0..SETTLE - 1 {
+        // The hold begins anew with every change: 14 packets after the last
+        // one the largest still counts, though the first is long past.
+        for at in 0..HOLD - 1 {
             assert!(close(scale(&mut intake, LOW), 1.0 / 1.8e-6), "packet {at}");
         }
         feed(&mut intake, LOW);
@@ -965,17 +993,18 @@ mod tests {
         // One packet before the end of the wait the level goes down.
         intake.rekey(LOW);
         assert_eq!(feed(&mut intake, HIGH).0, Taken::Dropped);
-        // The source plays, but for 50 ms after the change at the larger
-        // level. All but one packet are left of them: it comes in towards
-        // one over the larger level, and not a sample beyond it.
-        let mut last = 0.0;
-        for _ in 0..SETTLE - 1 {
+        // The source plays, but for 150 ms after the change at the larger
+        // level: 14 packets are left of them. It comes in towards one over
+        // the larger level, and not a sample beyond it.
+        for _ in 0..FADE / PACKET {
             let (taken, stereo) = feed(&mut intake, LOW);
             assert_eq!(taken, Taken::Played);
             assert!(stereo.iter().all(|sample| *sample <= LOW / HIGH * 1.00001));
-            last = stereo[stereo.len() - 1];
         }
-        assert!(close(last, LOW / HIGH), "arrived at the larger level");
+        // And stays exactly there for the whole of the hold.
+        for at in FADE / PACKET..HOLD - 1 {
+            assert!(close(scale(&mut intake, LOW), 1.0 / HIGH), "packet {at}");
+        }
         // Only then it goes on to one over the level it was told last.
         for _ in 0..FADE / PACKET + 1 {
             feed(&mut intake, LOW);
@@ -988,7 +1017,7 @@ mod tests {
         let mut intake = playing(HIGH);
         intake.rekey(LOW);
         // The app pauses: silence arrives, and is played as silence.
-        assert!(intake.pause(PACKET * (SETTLE - 1)));
+        assert!(intake.pause(PACKET * (HOLD - 1)));
         assert!(close(scale(&mut intake, LOW), 1.0 / HIGH));
         for _ in 0..FADE / PACKET {
             feed(&mut intake, LOW);
