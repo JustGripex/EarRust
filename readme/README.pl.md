@@ -229,7 +229,7 @@ urządzenia wyjściowego; strumień mikrofonu nigdy nie jest otwierany.
 | --- | --- | --- |
 | Silnik dźwięku (WASAPI) | `crates/earrust-core` | Działa |
 | Widmo (loopback + FFT) | `crates/earrust-spectrum` | Działa |
-| Wzmocnienie głośności (przechwycenie, wzmocnienie, ponowne odtworzenie) | `crates/earrust-boost` | Napisane, jeszcze nie sprawdzono na prawdziwym dźwięku |
+| Wzmocnienie głośności (przechwycenie, wzmocnienie, ponowne odtworzenie) | `crates/earrust-boost` | Działa; sprawdzone na prawdziwym dźwięku tylko na jednym komputerze |
 | Wykrywanie motywu Windows | `crates/earrust-theme` | Działa |
 | Ikony i nazwy aplikacji | `crates/earrust-icons` | Działa |
 | Aktualizacje (GitHub Releases) | `crates/earrust-update` | Działa, jeszcze nie sprawdzono na prawdziwej aktualizacji |

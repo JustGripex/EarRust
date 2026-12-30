@@ -224,7 +224,7 @@ cargo run -p earrust-cli -- watch 30
 | --- | --- | --- |
 | オーディオエンジン（WASAPI） | `crates/earrust-core` | 動作 |
 | スペクトラム（ループバック + FFT） | `crates/earrust-spectrum` | 動作 |
-| 音量ブースト（取り込み、増幅、再度再生） | `crates/earrust-boost` | 実装済み、実際の音では未テスト |
+| 音量ブースト（取り込み、増幅、再度再生） | `crates/earrust-boost` | 動作。実際の音での確認は 1 台のコンピューターのみ |
 | Windows のテーマの検出 | `crates/earrust-theme` | 動作 |
 | アプリのアイコンと名前 | `crates/earrust-icons` | 動作 |
 | 更新（GitHub Releases） | `crates/earrust-update` | 動作、実際の更新では未テスト |

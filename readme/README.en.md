@@ -224,7 +224,7 @@ output device; a microphone stream is never opened.
 | --- | --- | --- |
 | Audio engine (WASAPI) | `crates/earrust-core` | Works |
 | Spectrum (loopback + FFT) | `crates/earrust-spectrum` | Works |
-| Volume boost (capture, amplify, play again) | `crates/earrust-boost` | Written, not yet tested with real sound |
+| Volume boost (capture, amplify, play again) | `crates/earrust-boost` | Works; tried with real sound on one computer only |
 | Windows theme detection | `crates/earrust-theme` | Works |
 | App icons and names | `crates/earrust-icons` | Works |
 | Updates (GitHub Releases) | `crates/earrust-update` | Works, not yet tested with a real update |

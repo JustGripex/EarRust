@@ -220,7 +220,7 @@ cargo run -p earrust-cli -- watch 30
 | --- | --- | --- |
 | 오디오 엔진(WASAPI) | `crates/earrust-core` | 작동함 |
 | 스펙트럼(루프백 + FFT) | `crates/earrust-spectrum` | 작동함 |
-| 볼륨 부스트(캡처, 증폭, 다시 재생) | `crates/earrust-boost` | 작성됨, 실제 소리로는 아직 테스트하지 않음 |
+| 볼륨 부스트(캡처, 증폭, 다시 재생) | `crates/earrust-boost` | 작동함. 실제 소리로는 컴퓨터 한 대에서만 확인함 |
 | Windows 테마 감지 | `crates/earrust-theme` | 작동함 |
 | 앱 아이콘 및 이름 | `crates/earrust-icons` | 작동함 |
 | 업데이트(GitHub Releases) | `crates/earrust-update` | 작동함, 실제 업데이트로는 아직 테스트하지 않음 |

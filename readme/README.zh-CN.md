@@ -208,7 +208,7 @@ cargo run -p earrust-cli -- watch 30
 | --- | --- | --- |
 | 音频引擎 (WASAPI) | `crates/earrust-core` | 可用 |
 | 频谱 (loopback + FFT) | `crates/earrust-spectrum` | 可用 |
-| 音量增强 (捕获、放大、重新播放) | `crates/earrust-boost` | 已写好，尚未经过真实声音的测试 |
+| 音量增强 (捕获、放大、重新播放) | `crates/earrust-boost` | 可用；仅在一台电脑上用真实声音试过 |
 | Windows 主题检测 | `crates/earrust-theme` | 可用 |
 | 应用图标和名称 | `crates/earrust-icons` | 可用 |
 | 更新 (GitHub Releases) | `crates/earrust-update` | 可用，尚未经过真实更新的测试 |

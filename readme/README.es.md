@@ -230,7 +230,7 @@ flujo de loopback del dispositivo de salida; nunca se abre un flujo de micrófon
 | --- | --- | --- |
 | Motor de audio (WASAPI) | `crates/earrust-core` | Funciona |
 | Espectro (loopback + FFT) | `crates/earrust-spectrum` | Funciona |
-| Amplificar el volumen (capturar, amplificar, volver a reproducir) | `crates/earrust-boost` | Escrito, aún no se ha probado con sonido real |
+| Amplificar el volumen (capturar, amplificar, volver a reproducir) | `crates/earrust-boost` | Funciona; probado con sonido real en un solo equipo |
 | Detección del tema de Windows | `crates/earrust-theme` | Funciona |
 | Iconos y nombres de las aplicaciones | `crates/earrust-icons` | Funciona |
 | Actualizaciones (GitHub Releases) | `crates/earrust-update` | Funciona, aún no se ha probado con una actualización real |
