@@ -598,6 +598,13 @@ impl Namings {
 /// armed with it, see [`step`]; from there on the booster plays the source.
 /// Before that last step the app plays by itself, so that a capture which
 /// never starts, or never delivers a sound, costs it nothing.
+///
+/// Planning and carrying a plan out are two things. A sync may plan several
+/// times before it has the plan that it hands to the booster, and the
+/// booster hears of that one only: what a source has started, what it plays
+/// and what it carries are noted for the capture that the booster has, and
+/// change when a plan is carried out, see [`Sources::take_retired`] and
+/// [`Sources::told`], not when one is made.
 #[derive(Debug, Default)]
 pub(crate) struct Sources {
     /// The candidates the lines were looked up for, sorted.
@@ -608,10 +615,10 @@ pub(crate) struct Sources {
     lines: Vec<(u32, Vec<u32>)>,
     planned: Vec<Planned>,
     started: Vec<Started>,
-    /// Sources that the booster may still be playing though the plan has
-    /// changed under them: they are not planned any more, or carry less
-    /// than they did. Each has to be stopped, and waited for, before a
-    /// session that it carried gets its own level back.
+    /// Sources that the booster may still be playing though they are not
+    /// to be played any more as they are, see [`Sources::take_retired`].
+    /// Each has to be stopped, and waited for, before a session that it
+    /// carried gets its own level back.
     retired: Vec<u32>,
     /// The processes whose capture failed or whose source was given up,
     /// see [`Sources::refuse`]. They are not named to a booster again
@@ -639,6 +646,10 @@ struct Started {
     /// became of that arming: the next one is not its first, see
     /// [`Sources::may_arm`].
     was_armed: bool,
+    /// The candidates that the source covered when a plan was last handed
+    /// to the booster, see [`Sources::told`], or when it started: the
+    /// processes whose sessions may hold its marker.
+    carried: Vec<u32>,
     /// When its sessions refused their marker lately, see
     /// [`Sources::strike`].
     strikes: Vec<Instant>,
@@ -677,29 +688,20 @@ impl Sources {
     /// as they were looked up last. Gains that have come apart or have met
     /// change which processes are named.
     ///
-    /// A source that is not planned any more has not started either: named
-    /// again later, it starts again. One that stays has started still.
-    ///
-    /// A source that the booster plays and that is planned no more, or does
-    /// not carry all it carried, is retired, see [`Self::take_retired`]:
-    /// sessions that it carried are about to get their own level back. One
-    /// that carries more than before stays armed here; [`step`] finds the
-    /// sessions that are new to it.
+    /// That is all it does. The booster knows nothing of a plan before it
+    /// is carried out, so a source that this plan leaves out still has its
+    /// capture, has started still and is played still. A sync plans again
+    /// when a level came down because its app cannot be boosted, and the
+    /// plan it ends with may name that source again, or be the very plan
+    /// that the booster has. Then nothing happened to the source at all.
+    /// Were it taken for dropped where it is only left out of a plan that
+    /// nobody carries out, it would wait for its capture to report that it
+    /// hears the process, which that capture did long ago and does once:
+    /// its apps would stay unboosted under a device that says otherwise.
     pub(crate) fn regain(&mut self, candidates: &[Candidate]) {
-        let Self { lines, planned, started, retired, .. } = self;
+        let lines = &self.lines;
         let line = |pid: u32| lines.iter().find(|(process, _)| *process == pid).map(|(_, line)| line.clone());
-        let before = std::mem::replace(planned, plan(candidates, |pid| line(pid).unwrap_or_default()));
-        let covers = |plan: &[Planned], pid: u32| plan.iter().find(|source| source.pid == pid).map(|s| s.covers.clone());
-        for start in started.iter_mut().filter(|start| start.armed.is_some()) {
-            let (was, is) = (covers(&before, start.pid).unwrap_or_default(), covers(planned, start.pid));
-            if !is.is_some_and(|is| was.iter().all(|pid| is.contains(pid))) {
-                start.armed = None;
-                if !retired.contains(&start.pid) {
-                    retired.push(start.pid);
-                }
-            }
-        }
-        started.retain(|start| planned.iter().any(|source| source.pid == start.pid));
+        self.planned = plan(candidates, |pid| line(pid).unwrap_or_default());
     }
 
     pub(crate) fn planned(&self) -> &[Planned] {
@@ -716,11 +718,12 @@ impl Sources {
     /// has started already. From here on its sessions are to be marked and
     /// the booster armed, see [`step`].
     pub(crate) fn start(&mut self, pid: u32) -> bool {
-        let planned = self.planned.iter().any(|source| source.pid == pid);
-        if !planned || self.started.iter().any(|start| start.pid == pid) {
+        let Some(source) = self.planned.iter().find(|source| source.pid == pid) else { return false };
+        if self.started.iter().any(|start| start.pid == pid) {
             return false;
         }
-        self.started.push(Started { pid, armed: None, arming: 0, was_armed: false, strikes: Vec::new() });
+        let carried = source.covers.clone();
+        self.started.push(Started { pid, armed: None, arming: 0, was_armed: false, carried, strikes: Vec::new() });
         true
     }
 
@@ -919,10 +922,56 @@ impl Sources {
         self.refused.retain(|pid| has_session(*pid));
     }
 
-    /// The sources that have to be stopped before any session gets its own
-    /// level back, see [`Self::regain`]. Each is handed out once.
+    /// The plan is about to be carried out. Returns the sources that have
+    /// to be stopped first, and waited for, before any session gets its own
+    /// level back. Each is handed out once.
+    ///
+    /// Those are the sources that the booster plays and that the plan drops
+    /// or leaves with less than they carried when the booster last heard of
+    /// a plan: sessions that they carried are about to get their own level
+    /// back. From here on they are not played as far as anybody here knows,
+    /// and one that is planned still is armed again by the next [`step`]. A
+    /// source that carries more than before stays armed; `step` finds the
+    /// sessions that are new to it. With them come the sources that were
+    /// given up while they played, see [`Self::fail`].
+    ///
+    /// It is asked here and not where the plan is made, see
+    /// [`Self::regain`]: what counts is what the booster was told and what
+    /// it is about to be told, and no plan that was made in between. No
+    /// session gets its level back in between either, so a source whose
+    /// plan is the same at both ends plays on, with every session it
+    /// carries at the marker it was armed with.
     pub(crate) fn take_retired(&mut self) -> Vec<u32> {
-        std::mem::take(&mut self.retired)
+        let Self { planned, started, retired, .. } = self;
+        for start in started.iter_mut().filter(|start| start.armed.is_some()) {
+            let covers = planned.iter().find(|source| source.pid == start.pid).map(|source| &source.covers);
+            if !covers.is_some_and(|covers| start.carried.iter().all(|pid| covers.contains(pid))) {
+                start.armed = None;
+                if !retired.contains(&start.pid) {
+                    retired.push(start.pid);
+                }
+            }
+        }
+        std::mem::take(retired)
+    }
+
+    /// The plan was handed to the booster, or the booster is gone because
+    /// nothing is planned: what is planned now is what it knows.
+    ///
+    /// A source that the plan does not name has lost its capture with
+    /// that, and has not started any more: named again later, it gets a new
+    /// capture and starts again when that one hears it. A source that the
+    /// plan names has kept its capture, whatever was planned in between,
+    /// and is noted with what it carries now.
+    pub(crate) fn told(&mut self) {
+        let Self { planned, started, .. } = self;
+        started.retain_mut(|start| {
+            let source = planned.iter().find(|source| source.pid == start.pid);
+            if let Some(source) = source {
+                start.carried.clone_from(&source.covers);
+            }
+            source.is_some()
+        });
     }
 
     /// Whether the sessions of `pid` are to be at a marker: exactly while a
@@ -1698,6 +1747,15 @@ mod tests {
         Live { pid, covers: covers.to_vec(), armed }
     }
 
+    /// Carries the plan out the way the engine does at the end of a sync:
+    /// returns the sources that had to be stopped first, and lets the
+    /// booster know the plan.
+    fn carry_out(sources: &mut Sources) -> Vec<u32> {
+        let retired = sources.take_retired();
+        sources.told();
+        retired
+    }
+
     #[test]
     fn a_session_is_marked_only_when_the_capture_of_its_source_is_heard() {
         let mut sources = sources(&[wanted(10, 1.5), wanted(20, 1.5)], &[]);
@@ -1907,6 +1965,7 @@ mod tests {
         assert!(!sources.gives_up_tripped(20, false, true, now));
         // The app of 10 leaves the boost and comes back with a new capture.
         sources.regain(&[bystander(10, 0.8), wanted(20, 1.5)]);
+        carry_out(&mut sources);
         sources.regain(&[wanted(10, 1.5), wanted(20, 1.5)]);
         play(&mut sources, 10);
         assert!(sources.gives_up_tripped(10, false, true, now + Duration::from_secs(60)));
@@ -1968,6 +2027,7 @@ mod tests {
             assert!(arm_at(&mut sources, 10, now));
             assert!(arm_at(&mut sources, 10, now));
             sources.regain(&[]);
+            assert_eq!(carry_out(&mut sources), [10]);
             sources.regain(&[wanted(10, 1.5)]);
         }
         // Or the whole boost of the device.
@@ -1997,7 +2057,7 @@ mod tests {
             play(&mut sources, 10);
             assert!(arm_at(&mut sources, 10, now), "crossing {crossing}");
             sources.regain(&[bystander(10, 0.9)]);
-            assert_eq!(sources.take_retired(), [10]);
+            assert_eq!(carry_out(&mut sources), [10]);
             sources.regain(&[wanted(10, 1.5)]);
         }
         // Nothing of that is held against the app. Above 100 % once more, it
@@ -2041,6 +2101,7 @@ mod tests {
         assert!(!sources.strike(10, now));
         // Its app leaves the boost and comes back with a new capture.
         sources.regain(&[bystander(10, 0.8)]);
+        carry_out(&mut sources);
         sources.regain(&[wanted(10, 1.5)]);
         play(&mut sources, 10);
         assert!(!sources.strike(10, now), "the first of the new one");
@@ -2285,10 +2346,13 @@ mod tests {
         arm(&mut sources, 10, k, 1);
         arm(&mut sources, 20, k, 2);
 
-        // The app of 10 leaves the boost and comes back.
+        // The app of 10 leaves the boost, which the booster hears of, and
+        // comes back.
         sources.regroup(&[bystander(10, 0.8), wanted(20, 1.5)], family(&[]));
         assert!(!sources.marks(10));
+        assert_eq!(carry_out(&mut sources), [10]);
         sources.regroup(&[wanted(10, 1.5), wanted(20, 1.5)], family(&[]));
+        assert_eq!(carry_out(&mut sources), []);
         assert!(sources.marks(20), "20 played on all the time");
         assert_eq!(sources.armed(20), Some(k));
 
@@ -2305,6 +2369,125 @@ mod tests {
         play(&mut sources, 10);
         assert!(sources.marks(10));
         assert_eq!(sources.armed(10), None, "heard, not played yet");
+    }
+
+    #[test]
+    fn a_source_that_one_sync_leaves_out_and_names_again_keeps_its_capture_and_plays_on() {
+        let k = marker(1.0);
+        let parents = [(20, 10)];
+        // A launcher (10) and its game (20), both at 100 % on a device at
+        // 150 %: one source that carries both, heard and played.
+        let both = [wanted(10, 1.5), wanted(20, 1.5)];
+        let mut sources = sources(&both, &parents);
+        assert_eq!(carry_out(&mut sources), []);
+        arm(&mut sources, 10, k, 1);
+
+        // The launcher is set to 200 %. A family is played at one gain, so
+        // the first plan of the sync leaves the launcher out. Its level
+        // comes down to 100 % for that, and the second plan is the one that
+        // the booster has.
+        sources.regain(&[wanted(10, 3.0), wanted(20, 1.5)]);
+        assert_eq!(sources.planned(), [source(20, 1.5, &[20])]);
+        sources.regain(&both);
+        assert_eq!(sources.planned(), [source(10, 1.5, &[10, 20])]);
+
+        // That one is carried out, which tells the booster nothing: it has
+        // this very list. Its capture of 10 reported long ago and will not
+        // report again, so the source must have started still. And nothing
+        // is stopped, because no session lost its marker in between.
+        assert_eq!(carry_out(&mut sources), []);
+        assert_eq!(sources.started(), [live(10, &[10, 20], Some(k))]);
+        assert!(sources.marks(10) && sources.marks(20));
+        assert_eq!(sources.armed_over(20), Some(10));
+        assert!(!sources.start(10), "it has started, and that is no news");
+        // It is the capture it was: a trip is about it, and arming it again
+        // is not the first arming of anything.
+        let now = Instant::now();
+        assert!(sources.trip(10, 1));
+        for _ in 0..6 {
+            assert!(arm_at(&mut sources, 10, now));
+        }
+        assert!(!sources.may_arm(10, now));
+    }
+
+    #[test]
+    fn a_source_that_was_left_out_of_a_plan_which_is_not_carried_out_loses_nothing() {
+        let k = marker(1.0);
+        let parents = [(20, 10), (30, 10)];
+        let all = [wanted(10, 1.5), wanted(20, 1.5), wanted(30, 1.5)];
+        let mut sources = sources(&all, &parents);
+        assert_eq!(carry_out(&mut sources), []);
+        arm(&mut sources, 10, k, 1);
+        // Whatever is planned on the way: without the source, with less
+        // than it carried, with another one in its place.
+        sources.regain(&[]);
+        sources.regain(&[wanted(10, 1.5), wanted(20, 1.5), wanted(30, 0.4)]);
+        sources.regain(&[bystander(10, 0.8), wanted(20, 1.5), wanted(30, 1.5)]);
+        sources.regain(&all);
+        assert_eq!(carry_out(&mut sources), []);
+        assert_eq!(sources.started(), [live(10, &[10, 20, 30], Some(k))]);
+
+        // What decides is the plan that is carried out. With less than the
+        // booster knows the source to carry, the source is stopped before
+        // the session that left gets its level back, and armed again.
+        sources.regain(&[]);
+        sources.regroup(&[wanted(10, 1.5), wanted(20, 1.5)], family(&parents));
+        assert_eq!(carry_out(&mut sources), [10]);
+        assert_eq!(sources.started(), [live(10, &[10, 20], None)]);
+        sources.arm(10, k, 2);
+        // And from there on that is what it carries: with 30 back it
+        // carries more, which stops nothing.
+        sources.regroup(&all, family(&parents));
+        assert_eq!(carry_out(&mut sources), []);
+        assert_eq!(sources.started(), [live(10, &[10, 20, 30], Some(k))]);
+    }
+
+    #[test]
+    fn a_source_that_the_booster_was_told_to_drop_starts_again_when_it_is_named_again() {
+        let k = marker(1.0);
+        let parents = [(20, 10)];
+        let both = [wanted(10, 1.5), wanted(20, 1.5)];
+        let mut sources = sources(&both, &parents);
+        assert_eq!(carry_out(&mut sources), []);
+        arm(&mut sources, 10, k, 1);
+
+        // The launcher stays at 200 % this time, as if it could: the plan
+        // without it is the one that is carried out.
+        sources.regain(&[wanted(10, 3.0), wanted(20, 1.5)]);
+        assert_eq!(sources.take_retired(), [10], "stopped before a session gets its level back");
+        assert_eq!(sources.armed(10), None);
+        sources.told();
+        assert_eq!(sources.started(), []);
+        assert!(!sources.marks(10) && !sources.marks(20));
+
+        // The booster closed the capture of 10 for that list. Named again
+        // by a later sync, 10 gets a new one, which has heard nothing yet:
+        // nothing is marked for it and nothing armed.
+        sources.regain(&both);
+        assert_eq!(carry_out(&mut sources), []);
+        assert_eq!(sources.started(), []);
+        assert!(!sources.marks(10) && !sources.marks(20));
+        assert!(!sources.trip(10, 1), "what the old capture still had to say");
+        sources.arm(10, k, 2);
+        assert_eq!(sources.armed(10), None, "not before the new capture is heard");
+        assert!(sources.start(10));
+        assert_eq!(sources.started(), [live(10, &[10, 20], None)]);
+        // And its first arming is a first one again.
+        let now = Instant::now();
+        assert!(arm_at(&mut sources, 10, now));
+        for _ in 0..6 {
+            assert!(arm_at(&mut sources, 10, now));
+        }
+        assert!(!sources.may_arm(10, now));
+
+        // A booster that goes because nothing is planned takes every start
+        // with it.
+        sources.regain(&[]);
+        assert_eq!(sources.take_retired(), [10]);
+        sources.told();
+        sources.regain(&both);
+        assert_eq!(sources.started(), []);
+        assert!(sources.start(10));
     }
 
     #[test]
@@ -2365,6 +2548,7 @@ mod tests {
         assert!(!sources.marks(10) && !sources.marks(20), "both play by themselves");
         assert!(!sources.covers(10) && !sources.covers(20));
         assert!(sources.marks(30), "another family");
+        assert_eq!(carry_out(&mut sources), [], "nothing was played yet");
         // It goes again.
         sources.regroup(&[wanted(10, 1.5), wanted(30, 1.5)], family(&parents));
         assert!(sources.covers(10));
@@ -2513,7 +2697,7 @@ mod tests {
         assert!(!sources.needs_lineage(&apart), "the families are as they were");
         sources.regain(&apart);
         assert_eq!(sources.planned(), [source(20, 1.2, &[20]), source(30, 1.5, &[30])]);
-        assert_eq!(sources.take_retired(), [10]);
+        assert_eq!(carry_out(&mut sources), [10]);
         assert!(!sources.marks(10) && !sources.marks(20));
         assert!(sources.marks(30), "another family plays on");
         assert_eq!(sources.armed(30), Some(k));
@@ -2533,7 +2717,7 @@ mod tests {
         sources.arm(20, k, 3);
         sources.regain(&[wanted(10, 1.2), wanted(20, 1.2), wanted(30, 1.5)]);
         assert_eq!(sources.planned(), [source(10, 1.2, &[10, 20]), source(30, 1.5, &[30])]);
-        assert_eq!(sources.take_retired(), [20]);
+        assert_eq!(carry_out(&mut sources), [20]);
         assert_eq!(sources.armed(10), None, "the arming of the capture that was given up");
         assert!(!sources.marks(10) && !sources.marks(20));
         assert!(!sources.start(20), "what the booster still says of it is ignored");

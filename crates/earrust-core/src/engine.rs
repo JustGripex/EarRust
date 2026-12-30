@@ -1249,6 +1249,11 @@ impl Device {
             }
             self.tell_booster()?;
         }
+        // The booster knows the plan now, or is gone with it. Only here a
+        // source that is not planned loses its start, and not where a plan
+        // is made: `plan` may have left it out and named it again, and its
+        // capture never ended for that.
+        self.boost.sources.told();
         let mut gave_up = false;
         for source in self.boost.sources.started() {
             gave_up |= self.mark(&source)?;
