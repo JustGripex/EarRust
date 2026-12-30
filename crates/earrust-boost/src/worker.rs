@@ -20,8 +20,8 @@ use crate::{Event, Result, Source, lineage};
 /// plays; this is for a device that has stopped doing so, so that its end is
 /// noticed and the captures do not run full.
 const IDLE_CHECK_MS: u32 = 100;
-/// Samples of a capture that are handed to the mix at a time.
-const SCRATCH_SAMPLES: usize = 2048;
+/// Frames of a capture that are handed to the mix at a time.
+const SCRATCH_FRAMES: usize = 1024;
 
 /// One thing the owner of a booster tells its thread.
 #[derive(Debug)]
@@ -245,13 +245,14 @@ pub(crate) struct Feed {
 }
 
 impl Feed {
-    /// A source that is captured at `sample_rate` and plays nothing yet.
-    pub(crate) fn new(pid: u32, gain: f32, sample_rate: u32) -> Self {
+    /// A source that is captured at `sample_rate` in frames of `channels`
+    /// samples and plays nothing yet.
+    pub(crate) fn new(pid: u32, gain: f32, sample_rate: u32, channels: usize) -> Self {
         Self {
             pid,
             gain,
             heard: false,
-            intake: Intake::new(sample_rate),
+            intake: Intake::new(sample_rate, channels),
         }
     }
 
@@ -285,16 +286,17 @@ impl Feed {
         mixer.release(self.pid);
     }
 
-    /// Takes a packet of interleaved stereo frames from the capture.
-    pub(crate) fn sound(&mut self, stereo: &mut [f32], mixer: &mut Mixer) -> News {
+    /// Takes a packet of interleaved frames from the capture, which are in
+    /// the layout of the device and go into the mix channel for channel.
+    pub(crate) fn sound(&mut self, samples: &mut [f32], mixer: &mut Mixer) -> News {
         // Looked for only as long as none was found: afterwards a pause is a
         // pause of something that is known to arrive.
-        let started = !self.heard && has_sound(stereo);
+        let started = !self.heard && has_sound(samples);
         self.heard |= started;
-        let tripped = match self.intake.take(stereo) {
+        let tripped = match self.intake.take(samples) {
             Taken::Dropped => false,
             Taken::Played => {
-                mixer.push(self.pid, stereo);
+                mixer.push(self.pid, samples);
                 false
             }
             Taken::Tripped => {
@@ -376,8 +378,8 @@ fn drain_into(
             return;
         }
         match packet {
-            Packet::Sound(stereo) => {
-                let brought = feed.sound(stereo, mixer);
+            Packet::Sound(samples) => {
+                let brought = feed.sound(samples, mixer);
                 news.started |= brought.started;
                 news.tripped |= brought.tripped;
             }
@@ -434,7 +436,8 @@ struct Worker<'a> {
     waiting: Vec<Waiting>,
     /// Processes that are never captured, see [`lineage`].
     refused: Vec<u32>,
-    /// Where the samples of a capture pass through on their way to the mix.
+    /// Where the samples of a capture pass through on their way to the mix:
+    /// room for whole frames of the device, made once.
     scratch: Vec<f32>,
     on_event: &'a dyn Fn(Event),
 }
@@ -448,7 +451,7 @@ impl<'a> Worker<'a> {
             playing: Vec::new(),
             waiting: Vec::new(),
             refused: lineage::own(),
-            scratch: vec![0.0; SCRATCH_SAMPLES],
+            scratch: vec![0.0; SCRATCH_FRAMES * format.channels],
             on_event,
         }
     }
@@ -561,7 +564,7 @@ impl<'a> Worker<'a> {
             wanted(source.feed.pid)
         });
 
-        let (now, sample_rate) = (Instant::now(), self.output.format().sample_rate);
+        let (now, format) = (Instant::now(), self.output.format());
         for source in distinct(sources) {
             let pid = source.pid;
             if let Some(feed) = feed_of(&mut self.playing, &mut self.waiting, pid) {
@@ -571,7 +574,7 @@ impl<'a> Worker<'a> {
             } else {
                 match Opening::begin(pid, now) {
                     Ok(opening) => self.waiting.push(Waiting {
-                        feed: Feed::new(pid, source.gain, sample_rate),
+                        feed: Feed::new(pid, source.gain, format.sample_rate, format.channels),
                         opening,
                     }),
                     Err(_) => (self.on_event)(Event::Failed { pid }),
@@ -583,10 +586,11 @@ impl<'a> Worker<'a> {
     /// Takes over one capture that Windows has delivered meanwhile. Returns
     /// whether there was one, after which more may wait.
     fn finish_opening(&mut self) -> bool {
-        let (now, sample_rate) = (Instant::now(), self.output.format().sample_rate);
-        let answered = take_answered(&mut self.waiting, |source| {
-            source.opening.poll(sample_rate, now)
-        });
+        // Asked for in the format the device plays, and in no other: what a
+        // capture delivers in another layout is not what the device gets,
+        // see `capture`. One that Windows does not open like that has failed.
+        let (now, layout) = (Instant::now(), self.output.format());
+        let answered = take_answered(&mut self.waiting, |source| source.opening.poll(layout, now));
         let Some((Waiting { mut feed, .. }, opened)) = answered else {
             return false;
         };
@@ -935,25 +939,37 @@ mod tests {
     struct Stage {
         feed: Feed,
         mixer: Mixer,
+        /// Channels of the device, and so of the capture.
+        channels: usize,
     }
 
     impl Stage {
         fn new(gain: f32) -> Self {
+            Self::wide(gain, 2)
+        }
+
+        /// A stage on a device with `channels` channels.
+        fn wide(gain: f32, channels: usize) -> Self {
             Self {
-                feed: Feed::new(PID, gain, RATE),
-                mixer: Mixer::new(RATE, 2, PERIOD),
+                feed: Feed::new(PID, gain, RATE, channels),
+                mixer: Mixer::new(RATE, channels, PERIOD),
+                channels,
             }
         }
 
-        /// Hands over a packet in which every sample is `value`, lets the
-        /// device take its share and returns the news of the packet and what
-        /// the device played.
-        fn round(&mut self, value: f32) -> (News, Vec<f32>) {
-            let mut packet = vec![value; PERIOD * 2];
-            let news = self.feed.sound(&mut packet, &mut self.mixer);
-            let mut out = vec![9.0; PERIOD * 2];
+        /// Hands over a packet, lets the device take its share and returns
+        /// the news of the packet and what the device played.
+        fn hand(&mut self, packet: &mut [f32]) -> (News, Vec<f32>) {
+            let news = self.feed.sound(packet, &mut self.mixer);
+            let mut out = vec![9.0; PERIOD * self.channels];
             self.mixer.render(&mut out);
             (news, out)
+        }
+
+        /// Hands over a packet in which every sample is `value`, see
+        /// [`Self::hand`].
+        fn round(&mut self, value: f32) -> (News, Vec<f32>) {
+            self.hand(&mut vec![value; PERIOD * self.channels])
         }
 
         /// Everything the device plays in `rounds` rounds of such packets.
@@ -1039,6 +1055,44 @@ mod tests {
         stage.play(SETTLE + WARM, 0.2 * 1.0e-6);
         let steady = stage.play(4, 0.2 * 1.0e-6);
         assert!(steady.iter().all(|sample| close(*sample, 0.8)));
+    }
+
+    #[test]
+    fn a_sound_in_one_channel_of_the_device_is_played_in_that_channel_at_gain_over_level() {
+        for (channels, only) in [(8, 5), (6, 5), (6, 2), (2, 1), (1, 0)] {
+            // The app plays 0.2 of full scale for one speaker and nothing for
+            // the others. Its sessions are at two millionths, the source at
+            // 150 %.
+            let packet = |value: f32| {
+                let mut packet = vec![0.0; PERIOD * channels];
+                for frame in packet.chunks_exact_mut(channels) {
+                    frame[only] = value;
+                }
+                packet
+            };
+            let mut stage = Stage::wide(1.5, channels);
+            stage.arm(LEVEL);
+            let mut heard = Vec::new();
+            for _ in 0..SETTLE + WARM + 4 {
+                let (news, out) = stage.hand(&mut packet(0.2 * LEVEL));
+                assert!(!news.tripped);
+                heard = out;
+            }
+            // 0.2 at 150 % in the channel it was made for, and not a trace
+            // of it in another one.
+            for frame in heard.chunks_exact(channels) {
+                for (at, sample) in frame.iter().enumerate() {
+                    if at == only {
+                        assert!(close(*sample, 0.3), "{only} of {channels}: {sample}");
+                    } else {
+                        assert_eq!(*sample, 0.0, "{at} of {channels}, sound in {only}");
+                    }
+                }
+            }
+            // And a session that is not at its level trips the source from
+            // that channel alone.
+            assert!(stage.hand(&mut packet(0.2)).0.tripped);
+        }
     }
 
     #[test]
@@ -1170,7 +1224,7 @@ mod tests {
         fn turn(&mut self, tap: &mut Backlog, stopped: bool) -> (News, Vec<f32>) {
             let (feed, mixer) = (&mut self.feed, &mut self.mixer);
             let news = drain_into(feed, tap, mixer, &mut [], || stopped).unwrap();
-            let mut out = vec![9.0; PERIOD * 2];
+            let mut out = vec![9.0; PERIOD * self.channels];
             self.mixer.render(&mut out);
             (news, out)
         }

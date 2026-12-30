@@ -116,6 +116,9 @@ enum State {
 /// The gate between the capture of one source and the mix.
 pub(crate) struct Intake {
     state: State,
+    /// Samples in a captured frame. Time is counted in frames, so the waits
+    /// are as long on a device with eight channels as on one with two.
+    channels: usize,
     /// Frames of [`SETTLE_MS`].
     settle: usize,
     /// Frames of [`FADE_MS`].
@@ -129,12 +132,13 @@ fn is_level(level: f32) -> bool {
 }
 
 impl Intake {
-    /// The gate of a source that is captured at `sample_rate`. It lets
-    /// nothing through.
-    pub(crate) fn new(sample_rate: u32) -> Self {
+    /// The gate of a source that is captured at `sample_rate` in frames of
+    /// `channels` samples. It lets nothing through.
+    pub(crate) fn new(sample_rate: u32, channels: usize) -> Self {
         let frames = |ms: u64| (u64::from(sample_rate) * ms / 1000) as usize;
         Self {
             state: State::Unarmed,
+            channels: channels.max(1),
             settle: frames(SETTLE_MS),
             fade: frames(FADE_MS).max(1),
         }
@@ -188,14 +192,15 @@ impl Intake {
         matches!(self.state, State::Armed(_))
     }
 
-    /// Takes a packet of interleaved stereo frames as it was captured. Only
-    /// what comes back as [`Taken::Played`] may be played, and it has been
-    /// multiplied to the loudness the app made it with.
-    pub(crate) fn take(&mut self, stereo: &mut [f32]) -> Taken {
+    /// Takes a packet of interleaved frames as it was captured. Only what
+    /// comes back as [`Taken::Played`] may be played, and it has been
+    /// multiplied to the loudness the app made it with, every channel by the
+    /// same factor.
+    pub(crate) fn take(&mut self, samples: &mut [f32]) -> Taken {
         let State::Armed(armed) = &mut self.state else {
             return Taken::Dropped;
         };
-        let frames = stereo.len() / 2;
+        let frames = samples.len() / self.channels;
         if armed.settling > 0 {
             // Whole packets only: one that begins before the end of the wait
             // is not cut in two, which makes the wait a little longer.
@@ -204,9 +209,11 @@ impl Intake {
         }
         let counted = armed.counted();
         let loudest = counted * HEADROOM;
-        // Looked at before anything is multiplied. What is not a number
-        // trips as well: nothing says how loud it was.
-        if stereo
+        // Looked at before anything is multiplied, and every sample of every
+        // channel: a session that is not at its level is as loud in the back
+        // as in the front. What is not a number trips as well: nothing says
+        // how loud it was.
+        if samples
             .iter()
             .any(|sample| !sample.is_finite() || sample.abs() > loudest)
         {
@@ -218,10 +225,11 @@ impl Intake {
         // length of the fade, the whole way from nothing.
         armed.scale = armed.scale.min(target);
         let step = target / self.fade as f32;
-        for frame in stereo.as_chunks_mut::<2>().0 {
+        for frame in samples.chunks_exact_mut(self.channels) {
             armed.scale = (armed.scale + step).min(target);
-            frame[0] *= armed.scale;
-            frame[1] *= armed.scale;
+            for sample in frame {
+                *sample *= armed.scale;
+            }
         }
         armed.pass(frames);
         Taken::Played
@@ -269,7 +277,7 @@ mod tests {
 
     /// An intake that was armed at `level` and has settled and faded in.
     fn playing(level: f32) -> Intake {
-        let mut intake = Intake::new(RATE);
+        let mut intake = Intake::new(RATE, 2);
         assert!(intake.arm(level));
         for _ in 0..SETTLE {
             assert_eq!(feed(&mut intake, level).0, Taken::Dropped);
@@ -293,7 +301,7 @@ mod tests {
 
     #[test]
     fn a_source_that_is_not_armed_plays_nothing() {
-        let mut intake = Intake::new(RATE);
+        let mut intake = Intake::new(RATE, 2);
         assert!(!intake.is_armed());
         // However long it goes on, and whatever arrives.
         for value in [0.5, 1.0e-6, 0.0, 1.0, f32::NAN, 1.0e-9] {
@@ -316,7 +324,7 @@ mod tests {
 
     #[test]
     fn what_arrives_while_the_level_settles_is_thrown_away() {
-        let mut intake = Intake::new(RATE);
+        let mut intake = Intake::new(RATE, 2);
         assert!(intake.arm(HIGH));
         // The session is on its way down: this is far above the gate, and
         // must neither be played nor trip anything.
@@ -330,7 +338,7 @@ mod tests {
     #[test]
     fn the_wait_counts_captured_time_not_packets() {
         let frames = |count: usize| vec![HIGH; count * 2];
-        let mut intake = Intake::new(RATE);
+        let mut intake = Intake::new(RATE, 2);
         intake.arm(HIGH);
         // 7200 frames are 150 ms, in whatever pieces they come.
         for size in [1, 479, 2000, 4000, 719] {
@@ -341,7 +349,7 @@ mod tests {
         assert_eq!(intake.take(&mut frames(10)), Taken::Played);
 
         // Silence is time as well, and is not played before the end either.
-        let mut intake = Intake::new(RATE);
+        let mut intake = Intake::new(RATE, 2);
         intake.arm(HIGH);
         assert!(!intake.pause(7199));
         assert!(!intake.pause(1));
@@ -349,16 +357,110 @@ mod tests {
         assert_eq!(feed(&mut intake, HIGH).0, Taken::Played);
 
         // At another rate it is as many milliseconds.
-        let mut intake = Intake::new(8_000);
+        let mut intake = Intake::new(8_000, 2);
         intake.arm(HIGH);
         assert_eq!(intake.take(&mut frames(1199)), Taken::Dropped);
         assert_eq!(intake.take(&mut frames(1)), Taken::Dropped);
         assert_eq!(intake.take(&mut frames(1)), Taken::Played);
     }
 
+    /// An intake for frames of `channels` samples that was armed at `level`
+    /// and has settled and faded in.
+    fn playing_wide(channels: usize, level: f32) -> Intake {
+        let mut intake = Intake::new(RATE, channels);
+        assert!(intake.arm(level));
+        for at in 0..SETTLE + FADE / PACKET {
+            let taken = intake.take(&mut vec![level; PACKET * channels]);
+            assert_eq!(taken == Taken::Played, at >= SETTLE, "{channels} channels");
+        }
+        intake
+    }
+
+    #[test]
+    fn the_wait_and_the_fade_count_frames_whatever_the_number_of_channels() {
+        let settle = RATE as usize * SETTLE_MS as usize / 1000;
+        for channels in [1, 2, 6, 8] {
+            let mut intake = Intake::new(RATE, channels);
+            intake.arm(HIGH);
+            // As many frames as with two channels, not as many samples.
+            let mut waited = vec![HIGH; (settle - 1) * channels];
+            assert_eq!(intake.take(&mut waited), Taken::Dropped);
+            assert_eq!(intake.take(&mut vec![HIGH; channels]), Taken::Dropped);
+
+            let mut samples = vec![HIGH; (FADE + 10) * channels];
+            assert_eq!(intake.take(&mut samples), Taken::Played);
+            for (number, frame) in samples.chunks_exact(channels).enumerate() {
+                // One step of the fade for each frame, the same in all of
+                // its channels.
+                let expected = (number + 1).min(FADE) as f32 / FADE as f32;
+                for sample in frame {
+                    assert!(
+                        (sample - expected).abs() < 1e-4,
+                        "{channels} channels, frame {number}: {sample}"
+                    );
+                    assert_eq!(*sample, frame[0]);
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn every_channel_is_multiplied_alike_and_stays_where_it_is() {
+        for channels in [1, 2, 6, 8] {
+            let mut intake = playing_wide(channels, HIGH);
+            // Sound in one channel only, in each of them in turn: it comes
+            // out in that channel at one over the level, and the others stay
+            // silent. Nothing is moved, folded or shared out.
+            for only in 0..channels {
+                let mut samples = vec![0.0; PACKET * channels];
+                for frame in samples.chunks_exact_mut(channels) {
+                    frame[only] = HIGH * 0.25;
+                }
+                assert_eq!(intake.take(&mut samples), Taken::Played);
+                for frame in samples.chunks_exact(channels) {
+                    for (at, sample) in frame.iter().enumerate() {
+                        if at == only {
+                            assert!(close(*sample, 0.25), "{only} of {channels}: {sample}");
+                        } else {
+                            assert_eq!(*sample, 0.0, "{at} of {channels}, sound in {only}");
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn a_sample_in_any_channel_trips_the_source() {
+        for channels in [1, 2, 6, 8] {
+            for at in 0..channels {
+                for frame in [0, PACKET / 2, PACKET - 1] {
+                    let mut intake = playing_wide(channels, HIGH);
+                    let mut samples = vec![HIGH * 0.5; PACKET * channels];
+                    samples[frame * channels + at] = -HIGH * 4.5;
+                    let captured = samples.clone();
+                    assert_eq!(
+                        intake.take(&mut samples),
+                        Taken::Tripped,
+                        "channel {at} of {channels}, frame {frame}"
+                    );
+                    // Nothing of the packet was multiplied, in any channel.
+                    assert_eq!(samples, captured);
+                    assert!(!intake.is_armed());
+                }
+            }
+            // Just below the gate it passes, also in the last channel.
+            let mut intake = playing_wide(channels, HIGH);
+            let mut samples = vec![0.0; PACKET * channels];
+            samples[PACKET * channels - 1] = HIGH * 3.9;
+            assert_eq!(intake.take(&mut samples), Taken::Played);
+            assert!(close(samples[PACKET * channels - 1], 3.9));
+        }
+    }
+
     #[test]
     fn a_source_comes_in_over_the_fade_and_then_plays_at_one_over_its_level() {
-        let mut intake = Intake::new(RATE);
+        let mut intake = Intake::new(RATE, 2);
         intake.arm(HIGH);
         for _ in 0..SETTLE {
             feed(&mut intake, HIGH);
@@ -526,7 +628,7 @@ mod tests {
             f32::MAX,
         ];
         for level in wrong {
-            let mut intake = Intake::new(RATE);
+            let mut intake = Intake::new(RATE, 2);
             assert!(!intake.arm(level), "{level}");
             assert_eq!(feed(&mut intake, 1.0e-6).0, Taken::Dropped);
 
@@ -554,7 +656,7 @@ mod tests {
             1.0e6,
             1.0e30,
         ] {
-            let mut intake = Intake::new(RATE);
+            let mut intake = Intake::new(RATE, 2);
             assert!(intake.arm(level), "{level}");
             for _ in 0..SETTLE {
                 feed(&mut intake, 0.0);
@@ -660,7 +762,7 @@ mod tests {
 
     #[test]
     fn a_level_that_changes_while_the_source_settles_is_held_as_well() {
-        let mut intake = Intake::new(RATE);
+        let mut intake = Intake::new(RATE, 2);
         intake.arm(HIGH);
         for _ in 0..SETTLE - 1 {
             feed(&mut intake, HIGH);

@@ -61,18 +61,21 @@ impl Gain {
         self.left == 0 && self.current == 0.0
     }
 
-    /// Multiplies interleaved stereo frames with the gain, moving it on by one
-    /// step per frame.
-    pub(crate) fn apply(&mut self, stereo: &mut [f32]) {
-        for frame in stereo.as_chunks_mut::<2>().0 {
+    /// Multiplies interleaved frames of `channels` samples with the gain,
+    /// moving it on by one step per frame: every channel of a frame gets the
+    /// same gain, whatever their number, so a ramp takes as long on a device
+    /// with eight channels as on one with two.
+    pub(crate) fn apply(&mut self, samples: &mut [f32], channels: usize) {
+        for frame in samples.chunks_exact_mut(channels.max(1)) {
             if self.left > 0 {
                 self.left -= 1;
                 // Counted back from the target, not added up step by step: the
                 // rounding of many additions would miss the target.
                 self.current = self.target - self.step * self.left as f32;
             }
-            frame[0] *= self.current;
-            frame[1] *= self.current;
+            for sample in frame {
+                *sample *= self.current;
+            }
         }
     }
 }
@@ -87,7 +90,7 @@ mod tests {
     /// The gain of each of the next `frames` frames.
     fn gains(gain: &mut Gain, frames: usize) -> Vec<f32> {
         let mut stereo = vec![1.0; frames * 2];
-        gain.apply(&mut stereo);
+        gain.apply(&mut stereo, 2);
         for frame in stereo.as_chunks::<2>().0 {
             assert_eq!(frame[0], frame[1]);
         }
@@ -116,8 +119,37 @@ mod tests {
     #[test]
     fn multiplies_both_channels() {
         let mut stereo = [0.5, -0.25, 0.1, 0.0];
-        Gain::new(2.0, RATE).apply(&mut stereo);
+        Gain::new(2.0, RATE).apply(&mut stereo, 2);
         assert_eq!(stereo, [1.0, -0.5, 0.2, 0.0]);
+    }
+
+    #[test]
+    fn a_ramp_counts_frames_whatever_the_number_of_channels() {
+        for channels in [1, 2, 6, 8] {
+            let mut gain = Gain::new(0.0, RATE);
+            gain.set(2.0);
+            // A sample that differs from channel to channel, in every frame.
+            let frame: Vec<f32> = (0..channels).map(|at| 0.125 * (at + 1) as f32).collect();
+            let mut samples = frame.repeat(RAMP + 20);
+            gain.apply(&mut samples, channels);
+            for (number, played) in samples.chunks_exact(channels).enumerate() {
+                // The gain of the frame, read from its first channel, is the
+                // gain of all its channels.
+                let factor = played[0] / frame[0];
+                for (played, sample) in played.iter().zip(&frame) {
+                    assert_eq!(*played, sample * factor, "{channels} channels");
+                }
+                // And it arrives after as many frames as with two channels.
+                let expected = 2.0 * (number + 1).min(RAMP) as f32 / RAMP as f32;
+                assert!((factor - expected).abs() < 1e-5, "{number}: {factor}");
+            }
+            assert_eq!(samples[samples.len() - 1], frame[channels - 1] * 2.0);
+        }
+        // Part of a frame at the end is left as it is, and moves nothing on.
+        let mut gain = Gain::new(2.0, RATE);
+        let mut samples = [0.5; 8];
+        gain.apply(&mut samples, 6);
+        assert_eq!(samples, [1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 0.5, 0.5]);
     }
 
     #[test]

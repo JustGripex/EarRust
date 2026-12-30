@@ -3,10 +3,40 @@
 //! Such a capture hears the process and everything it started before their
 //! sound reaches the device, but behind the volume and the mute that Windows
 //! keeps for each of their sessions: a session at a millionth of full level
-//! arrives a million times quieter, and a muted one as zeros. That was
-//! measured, on Windows 11 build 26300; the samples are floats, so what is
-//! turned down that far is still all there. It listens to programs only: no
-//! microphone is involved.
+//! arrives a million times quieter, and a muted one as zeros. The samples are
+//! floats, so what is turned down that far is still all there. It listens to
+//! programs only: no microphone is involved.
+//!
+//! # What was measured
+//!
+//! All of it on one computer: Windows 11 build 26300, an output device that
+//! mixes in 8 channels at 96 000 Hz with the channel mask 0x63f, and a music
+//! player as the process. Nothing says that another build of Windows or
+//! another driver does the same.
+//!
+//! - **The level of a session is in the capture.** A session was written to
+//!   2.000e-6 and read back as that. The peaks of each millisecond of the
+//!   capture were about 2.7e-2 before and about 5.6e-8 after, a ratio of
+//!   2.07e-6: the level, as exactly as music allows, which is not as loud in
+//!   one millisecond as in the next.
+//! - **A level applies within a millisecond.** The peaks changed from one
+//!   millisecond to the next, and no ramp was seen at that resolution.
+//! - **A capture in another layout than that of the device is scaled.** Over
+//!   30 s of music the meter of the device read 0.3051 on its front left and
+//!   0.3050 on its front right channel. A capture that was asked for in
+//!   stereo read 0.0646 on both, 0.212 times as much, and the same share at
+//!   every level: Windows scales when it folds the layout of the device into
+//!   two channels. A capture that was asked for with the eight channels and
+//!   the mask of the mix format was accepted, and read 0.3051 and 0.3050
+//!   there and 0.0000 on the other six, as the meter of the device did
+//!   channel for channel.
+//!
+//! The last is why a capture is opened in the layout of the device and in no
+//! other, see [`capture_format`]: only then is what it delivers, multiplied
+//! with one over the level of the sessions, the sound the app made. A stereo
+//! capture multiplied back was about a fifth of it on that device. A capture
+//! that Windows refuses in the layout of the device fails, and no other
+//! layout is tried in its place: nobody knows the factor it would come with.
 
 use std::ffi::c_void;
 use std::os::windows::io::{AsRawHandle, OwnedHandle};
@@ -31,11 +61,12 @@ use windows::Win32::System::LibraryLoader::{
 };
 use windows::core::{GUID, HRESULT, IUnknown, Interface, PCWSTR, Ref, implement, s, w};
 
-use crate::format::{CAPTURE_CHANNELS, capture_format};
+use crate::format::{OutputFormat, capture_format};
 use crate::output::create_event;
 
 /// A loopback capture cannot say which format it would like, so it is told
-/// one, and Windows converts what the process plays into it.
+/// one, that of the device, and Windows converts what the process plays into
+/// it.
 ///
 /// The event is asked for although nobody waits for it: the captures are
 /// looked at whenever the device takes sound, which is often enough. But it is
@@ -255,15 +286,15 @@ impl Opening {
     }
 
     /// Looks whether Windows has answered. `None` means not yet; otherwise the
-    /// capture, already running and delivering at `sample_rate`, or the reason
-    /// why there is none.
+    /// capture, already running and delivering in `layout`, which is the
+    /// format of the device, or the reason why there is none.
     pub(crate) fn poll(
         &self,
-        sample_rate: u32,
+        layout: OutputFormat,
         now: Instant,
     ) -> Option<windows::core::Result<Capture>> {
         match self.answered.try_recv() {
-            Ok(()) => Some(self.finish(sample_rate)),
+            Ok(()) => Some(self.finish(layout)),
             Err(mpsc::TryRecvError::Empty) if now < self.deadline => None,
             Err(mpsc::TryRecvError::Empty) => Some(Err(ERROR_TIMEOUT.into())),
             // The handler is gone without having been called.
@@ -271,8 +302,13 @@ impl Opening {
         }
     }
 
-    fn finish(&self, sample_rate: u32) -> windows::core::Result<Capture> {
-        let format = capture_format(sample_rate);
+    /// Opens the capture in `layout`, or fails. A format that Windows does
+    /// not take is an error like any other here, and whoever asked hears
+    /// that the source failed: asking again for a layout that it does take
+    /// would deliver samples at a scale that nobody knows, see the top of
+    /// this file.
+    fn finish(&self, layout: OutputFormat) -> windows::core::Result<Capture> {
+        let format = capture_format(layout);
         let packet_ready = create_event()?;
         // SAFETY: plain COM calls on live objects; the results are written
         // into locals, the format outlives the call that reads it, and the
@@ -288,7 +324,9 @@ impl Opening {
                 STREAM_FLAGS,
                 BUFFER_100NS,
                 0,
-                &format,
+                // The format begins with its plain part, which says that
+                // more follows.
+                (&raw const format).cast(),
                 None,
             )?;
             client.SetEventHandle(HANDLE(packet_ready.as_raw_handle()))?;
@@ -297,6 +335,7 @@ impl Opening {
             Ok(Capture {
                 capture,
                 client,
+                channels: layout.channels.max(1),
                 _packet_ready: packet_ready,
             })
         }
@@ -305,7 +344,8 @@ impl Opening {
 
 /// What a capture delivered.
 pub(crate) enum Packet<'a> {
-    /// Interleaved stereo frames, which the taker may change in place.
+    /// Interleaved frames in the layout of the device, whole ones only,
+    /// which the taker may change in place.
     Sound(&'a mut [f32]),
     /// This many frames in which the process played nothing.
     Silence(usize),
@@ -316,6 +356,8 @@ pub(crate) enum Packet<'a> {
 pub(crate) struct Capture {
     capture: IAudioCaptureClient,
     client: IAudioClient,
+    /// Samples in a frame of the format it was opened with.
+    channels: usize,
     /// Signaled by Windows with every packet, and waited for by nobody.
     _packet_ready: OwnedHandle,
 }
@@ -328,8 +370,9 @@ impl Capture {
         scratch: &mut [f32],
         mut take: impl FnMut(Packet),
     ) -> windows::core::Result<()> {
-        // Whole frames only, or left and right would swap from piece to piece.
-        let room = scratch.len() / CAPTURE_CHANNELS * CAPTURE_CHANNELS;
+        // Whole frames only, or the channels would change places from piece
+        // to piece.
+        let room = scratch.len() / self.channels * self.channels;
         for _ in 0..MAX_PACKETS {
             // SAFETY: the buffer is only read between GetBuffer and
             // ReleaseBuffer, it holds `frames` frames of the format the capture
@@ -342,7 +385,7 @@ impl Capture {
                 let (mut data, mut frames, mut flags) = (std::ptr::null_mut::<u8>(), 0, 0);
                 self.capture
                     .GetBuffer(&mut data, &mut frames, &mut flags, None, None)?;
-                let samples = frames as usize * CAPTURE_CHANNELS;
+                let samples = frames as usize * self.channels;
                 // With the silent flag set the buffer content is undefined.
                 if flags & AUDCLNT_BUFFERFLAGS_SILENT.0 as u32 != 0 || data.is_null() || room == 0 {
                     take(Packet::Silence(frames as usize));

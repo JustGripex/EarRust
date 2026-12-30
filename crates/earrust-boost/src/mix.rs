@@ -1,5 +1,10 @@
 //! The mix of all sources, in the layout the device plays.
 //!
+//! The sources arrive in that layout already: every capture is asked for the
+//! channels of the device, see [`crate::format::capture_format`]. So a
+//! channel of a source is added to the same channel of the mix, whatever
+//! their number, and nothing is converted from one layout into another.
+//!
 //! Everything here is plain arithmetic on samples: what a capture delivered
 //! goes in, what the device is to play comes out. The threads, the devices and
 //! Windows are elsewhere, so all of it can be tested without a sound.
@@ -34,10 +39,10 @@ impl Voice {
     }
 }
 
-/// Turns the stereo sound of the sources into what the device plays.
+/// Adds the sound of the sources up to what the device plays.
 pub(crate) struct Mixer {
     sample_rate: u32,
-    /// Channels of the device.
+    /// Channels of the device, which are those of every source.
     channels: usize,
     /// Frames a source collects before it is heard.
     priming: usize,
@@ -45,16 +50,16 @@ pub(crate) struct Mixer {
     limit: usize,
     voices: Vec<Voice>,
     limiter: Limiter,
-    /// Buffers for the stereo mix and for one source, so that mixing never
-    /// asks for memory.
-    mix: [f32; BLOCK * 2],
-    one: [f32; BLOCK * 2],
+    /// Where one block of one source passes through, as large as a block of
+    /// the device from the start, so that mixing never asks for memory.
+    one: Box<[f32]>,
 }
 
 impl Mixer {
     /// A mixer for a device with this format that asks for about `period`
     /// frames at a time.
     pub(crate) fn new(sample_rate: u32, channels: usize, period: usize) -> Self {
+        let channels = channels.max(1);
         let frames = |ms: u64| (u64::from(sample_rate) * ms / 1000) as usize;
         // A source starts when one share for the device and the reserve are
         // there. Starting with the share alone would leave nothing behind,
@@ -62,13 +67,12 @@ impl Mixer {
         let priming = period + frames(RESERVE_MS);
         Self {
             sample_rate,
-            channels: channels.max(1),
+            channels,
             priming,
             limit: priming + frames(SLACK_MS),
             voices: Vec::new(),
-            limiter: Limiter::new(sample_rate),
-            mix: [0.0; BLOCK * 2],
-            one: [0.0; BLOCK * 2],
+            limiter: Limiter::new(sample_rate, channels),
+            one: vec![0.0; BLOCK * channels].into(),
         }
     }
 
@@ -79,7 +83,7 @@ impl Mixer {
         self.voices
             .retain(|voice| voice.leaving || voice.pid != pid);
         let (fifo, gain) = (
-            Fifo::new(self.priming, self.limit),
+            Fifo::new(self.channels, self.priming, self.limit),
             Gain::new(gain, self.sample_rate),
         );
         self.voices.push(Voice {
@@ -114,10 +118,11 @@ impl Mixer {
         }
     }
 
-    /// Takes interleaved stereo frames that a source delivered.
-    pub(crate) fn push(&mut self, pid: u32, stereo: &[f32]) {
+    /// Takes interleaved frames that a source delivered, in the layout of
+    /// the device.
+    pub(crate) fn push(&mut self, pid: u32, samples: &[f32]) {
         if let Some(voice) = self.voice(pid) {
-            voice.fifo.push(stereo);
+            voice.fifo.push(samples);
         }
     }
 
@@ -131,22 +136,23 @@ impl Mixer {
     /// Fills `out`, interleaved frames in the layout of the device, with the
     /// next part of the limited mix. Returns `true` when all of it is silence.
     pub(crate) fn render(&mut self, out: &mut [f32]) -> bool {
-        let mut silent = true;
-        for block in out.chunks_mut(BLOCK * self.channels) {
-            let frames = block.len() / self.channels;
-            let mix = &mut self.mix[..frames * 2];
-            mix.fill(0.0);
+        let (mut silent, channels) = (true, self.channels);
+        for block in out.chunks_mut(BLOCK * channels) {
+            // Mixed where it is played. Part of a frame at the end is not a
+            // frame of the device, and stays silent.
+            let whole = block.len() / channels * channels;
+            block.fill(0.0);
+            let mix = &mut block[..whole];
             for voice in &mut self.voices {
-                let one = &mut self.one[..frames * 2];
+                let one = &mut self.one[..whole];
                 voice.fifo.pop(one);
-                voice.gain.apply(one);
+                voice.gain.apply(one, channels);
                 for (sum, sample) in mix.iter_mut().zip(one.iter()) {
                     *sum += *sample;
                 }
             }
             self.voices.retain(|voice| !voice.has_left());
             self.limiter.process(mix);
-            spread(mix, block, self.channels);
             silent &= block.iter().all(|sample| *sample == 0.0);
         }
         silent
@@ -163,35 +169,6 @@ impl Mixer {
     fn delay(&self) -> usize {
         self.limiter.delay()
     }
-}
-
-/// Writes stereo frames into frames of `channels` channels.
-///
-/// A device with one channel gets the average of both. On one with more than
-/// two, the first two are the front left and right speaker, which is where
-/// stereo belongs; the others stay silent. Sound that an app made for the
-/// other speakers was folded into stereo by Windows when it was captured.
-fn spread(stereo: &[f32], out: &mut [f32], channels: usize) {
-    match channels {
-        1 => {
-            for (sample, frame) in out.iter_mut().zip(stereo.as_chunks::<2>().0) {
-                *sample = (frame[0] + frame[1]) * 0.5;
-            }
-        }
-        2 => out[..stereo.len()].copy_from_slice(stereo),
-        _ => {
-            for (frame, pair) in out
-                .chunks_exact_mut(channels)
-                .zip(stereo.as_chunks::<2>().0)
-            {
-                frame[..2].copy_from_slice(pair);
-                frame[2..].fill(0.0);
-            }
-        }
-    }
-    // Half a frame at the end is not a frame of the device.
-    let whole = stereo.len() / 2 * channels;
-    out[whole..].fill(0.0);
 }
 
 #[cfg(test)]
@@ -226,6 +203,19 @@ mod tests {
 
     fn constant(frames: usize, left: f32, right: f32) -> Vec<f32> {
         [left, right].repeat(frames)
+    }
+
+    /// Frames `from..to` of `channels` samples that each carry the number of
+    /// their frame and, as their sign and a second digit, of their channel.
+    fn wide(channels: usize, from: usize, to: usize) -> Vec<f32> {
+        (from..to)
+            .flat_map(|frame| {
+                (0..channels).map(move |at| {
+                    let sign = if at.is_multiple_of(2) { 1.0 } else { -1.0 };
+                    sign * ((frame + 1) as f32 * 1e-5 + (at + 1) as f32 * 1e-2)
+                })
+            })
+            .collect()
     }
 
     /// Plays `rounds` periods of a source that delivers a constant signal on
@@ -388,25 +378,76 @@ mod tests {
     }
 
     #[test]
-    fn folds_stereo_into_the_channels_of_the_device() {
-        let last_frame = |channels: usize| {
+    fn plays_every_channel_of_a_source_in_the_channel_it_came_in() {
+        for channels in [1, 2, 6, 8] {
             let mut mixer = mixer(channels);
             mixer.add(7, 1.0);
-            let heard = run(&mut mixer, 7, 6, 0.2, 0.4);
-            // Every frame has the same layout, also across the blocks.
-            assert!(
-                heard[heard.len() - PERIOD * channels..]
-                    .chunks_exact(channels)
-                    .all(|frame| frame == &heard[heard.len() - channels..])
+            // Every sample says which frame and which channel it belongs to.
+            mixer.push(7, &wide(channels, 0, 1920));
+            let heard = play(&mut mixer, 1920);
+            let delay = mixer.delay() * channels;
+            assert_eq!(heard[..delay], vec![0.0; delay], "{channels} channels");
+            // Late by what the limiter holds back, and otherwise as it came:
+            // nothing is moved to another channel, folded or left out, also
+            // not across the blocks it is mixed in.
+            assert_eq!(
+                heard[delay..],
+                wide(channels, 0, 1920)[..heard.len() - delay]
             );
-            heard[heard.len() - channels..].to_vec()
-        };
-        assert_eq!(last_frame(2), [0.2, 0.4]);
-        // Both halves in the one speaker there is.
-        assert!((last_frame(1)[0] - 0.3).abs() < 1e-6);
-        // Front left and right; centre, bass and the rear ones stay silent.
-        assert_eq!(last_frame(6), [0.2, 0.4, 0.0, 0.0, 0.0, 0.0]);
-        assert_eq!(last_frame(8), [0.2, 0.4, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0]);
+        }
+    }
+
+    #[test]
+    fn a_sound_in_one_channel_stays_in_that_channel_at_the_gain() {
+        for (channels, only) in [(1, 0), (2, 1), (6, 3), (6, 5), (8, 5), (8, 7)] {
+            let mut mixer = mixer(channels);
+            mixer.add(7, 1.5);
+            // Sound for the speaker `only` and for no other, as a film has
+            // it for the one in the back. Before captures were asked for the
+            // layout of the device, Windows folded it into two channels.
+            let mut packet = vec![0.0; PERIOD * channels];
+            for frame in packet.chunks_exact_mut(channels) {
+                frame[only] = 0.2;
+            }
+            let mut heard = Vec::new();
+            for _ in 0..6 {
+                mixer.push(7, &packet);
+                heard = play(&mut mixer, PERIOD);
+            }
+            for frame in heard.chunks_exact(channels) {
+                for (at, sample) in frame.iter().enumerate() {
+                    let expected = if at == only { 0.3 } else { 0.0 };
+                    assert!(
+                        (sample - expected).abs() < 1e-6,
+                        "channel {at} of {channels}, sound in {only}: {sample}"
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn a_peak_in_one_channel_turns_all_of_them_down_alike() {
+        let mut mixer = mixer(8);
+        mixer.add(7, MAX_GAIN);
+        // The side left speaker at full scale, the others at a tenth of it.
+        let mut packet = vec![0.1; PERIOD * 8];
+        for frame in packet.as_chunks_mut::<8>().0 {
+            frame[6] = 1.0;
+        }
+        let mut heard = Vec::new();
+        for _ in 0..8 {
+            mixer.push(7, &packet);
+            heard = play(&mut mixer, PERIOD);
+        }
+        for frame in heard.as_chunks::<8>().0 {
+            assert!((frame[6] - CEILING).abs() < 1e-5);
+            for at in [0, 1, 2, 3, 4, 5, 7] {
+                // A tenth of the loud one as before: the picture between the
+                // speakers is the one the app made.
+                assert!((frame[at] - CEILING * 0.1).abs() < 1e-5, "{at}: {frame:?}");
+            }
+        }
     }
 
     #[test]
@@ -523,12 +564,12 @@ mod tests {
 
     #[test]
     fn does_not_depend_on_the_size_of_the_buffers() {
-        for channels in [1, 2, 6] {
+        for channels in [1, 2, 6, 8] {
             let feed = |mixer: &mut Mixer| {
                 mixer.add(1, 3.0);
                 mixer.add(2, 0.5);
-                mixer.push(1, &numbered(0, 1500));
-                mixer.push(2, &constant(1200, 0.9, -0.9));
+                mixer.push(1, &wide(channels, 0, 1500));
+                mixer.push(2, &[0.9, -0.9].repeat(600 * channels));
                 mixer.set_gain(2, MAX_GAIN);
             };
             let (mut whole, mut pieces) = (mixer(channels), mixer(channels));
@@ -541,6 +582,8 @@ mod tests {
                 heard.extend(play(&mut pieces, frames));
             }
             assert_eq!(heard, expected);
+            // Something was played, and the limiter had to work for it.
+            assert!(expected.iter().any(|sample| sample.abs() > 0.9));
         }
     }
 
@@ -550,5 +593,15 @@ mod tests {
         let mut out = [9.0; 6 * 3 + 4];
         mixer.render(&mut out);
         assert_eq!(out, [0.0; 22]);
+
+        // Also with something to play: whole frames get it, the rest of the
+        // buffer is silence.
+        mixer.add(7, 1.0);
+        mixer.push(7, &[0.25; 6 * 1900]);
+        play(&mut mixer, 1000);
+        let mut out = [9.0; 6 * 300 + 4];
+        assert!(!mixer.render(&mut out));
+        assert_eq!(out[..6 * 300], [0.25; 6 * 300]);
+        assert_eq!(out[6 * 300..], [0.0; 4]);
     }
 }

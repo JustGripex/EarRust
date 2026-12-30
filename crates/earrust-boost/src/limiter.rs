@@ -8,7 +8,7 @@
 //!
 //! For the frame `x` that leaves the delay, three steps decide the gain:
 //!
-//! 1. Every frame asks for the gain that brings its louder channel to the
+//! 1. Every frame asks for the gain that brings its loudest channel to the
 //!    ceiling, or for 1 when it is below it already.
 //! 2. The lowest of these over `x` and everything that entered after it holds
 //!    the gain down from the moment a peak is seen until it has left.
@@ -37,9 +37,12 @@ const RELEASE_END: f32 = 1e-3;
 /// averages to exactly 1.
 const ONE: u32 = 1 << 24;
 
-/// A look-ahead peak limiter for interleaved stereo with one gain for both
-/// channels, so that the sound does not move sideways while it is turned down.
+/// A look-ahead peak limiter for interleaved frames with one gain for all
+/// their channels, however many there are, so that the sound does not move
+/// between the speakers while it is turned down.
 pub(crate) struct Limiter {
+    /// Samples in a frame.
+    channels: usize,
     /// The frames that are held back, the oldest at `delayed_at`.
     delayed: Box<[f32]>,
     delayed_at: usize,
@@ -64,13 +67,16 @@ pub(crate) struct Limiter {
 }
 
 impl Limiter {
-    pub(crate) fn new(sample_rate: u32) -> Self {
+    /// A limiter for frames of `channels` samples.
+    pub(crate) fn new(sample_rate: u32, channels: usize) -> Self {
+        let channels = channels.max(1);
         let rate = u64::from(sample_rate.max(1));
         let lookahead = ((rate * LOOKAHEAD_MS + 500) / 1000).max(1) as usize;
         let window = lookahead + 1;
         let release = (1.0 - (-1000.0 / (RELEASE_MS * rate as f64)).exp()) as f32;
         Self {
-            delayed: vec![0.0; lookahead * 2].into(),
+            channels,
+            delayed: vec![0.0; lookahead * channels].into(),
             delayed_at: 0,
             lows: vec![(ONE, 0); window].into(),
             lows_head: 0,
@@ -89,16 +95,21 @@ impl Limiter {
     /// By how many frames the output is behind the input.
     #[cfg(test)]
     pub(crate) fn delay(&self) -> usize {
-        self.delayed.len() / 2
+        self.delayed.len() / self.channels
     }
 
-    /// Replaces interleaved stereo frames with the limited frames of a moment
-    /// ago.
-    pub(crate) fn process(&mut self, stereo: &mut [f32]) {
-        let window = self.held.len();
-        for frame in stereo.as_chunks_mut::<2>().0 {
-            let (left, right) = (clean(frame[0]), clean(frame[1]));
-            let lowest = self.lowest(asked(left.abs().max(right.abs())));
+    /// Replaces interleaved frames with the limited frames of a moment ago.
+    /// Part of a frame at the end is left as it is.
+    pub(crate) fn process(&mut self, samples: &mut [f32]) {
+        let (window, channels) = (self.held.len(), self.channels);
+        for frame in samples.chunks_exact_mut(channels) {
+            // The loudest channel of the frame decides for all of them.
+            let mut peak = 0.0_f32;
+            for sample in frame.iter_mut() {
+                *sample = clean(*sample);
+                peak = peak.max(sample.abs());
+            }
+            let lowest = self.lowest(asked(peak));
 
             self.held_sum = self.held_sum + u64::from(lowest) - u64::from(self.held[self.held_at]);
             self.held[self.held_at] = lowest;
@@ -108,14 +119,15 @@ impl Limiter {
             let risen = self.gain + ((1.0 - self.gain) * self.release).max(self.release_floor);
             self.gain = smooth.min(risen).min(1.0);
 
-            let at = self.delayed_at * 2;
-            self.delayed_at = (self.delayed_at + 1) % (self.delayed.len() / 2);
-            // The gain is right except for the rounding of the last digit,
-            // which could still land a hair above the ceiling.
-            frame[0] = (std::mem::replace(&mut self.delayed[at], left) * self.gain)
-                .clamp(-CEILING, CEILING);
-            frame[1] = (std::mem::replace(&mut self.delayed[at + 1], right) * self.gain)
-                .clamp(-CEILING, CEILING);
+            let at = self.delayed_at * channels;
+            self.delayed_at = (self.delayed_at + 1) % (self.delayed.len() / channels);
+            let held_back = &mut self.delayed[at..at + channels];
+            for (sample, delayed) in frame.iter_mut().zip(held_back) {
+                // The gain is right except for the rounding of the last
+                // digit, which could still land a hair above the ceiling.
+                *sample =
+                    (std::mem::replace(delayed, *sample) * self.gain).clamp(-CEILING, CEILING);
+            }
         }
     }
 
@@ -184,7 +196,7 @@ mod tests {
     /// Runs `input` through a new limiter, in pieces of changing size as a
     /// device asks for them.
     fn limit(input: &[f32]) -> Vec<f32> {
-        let mut limiter = Limiter::new(RATE);
+        let mut limiter = Limiter::new(RATE, 2);
         let mut output = input.to_vec();
         let (mut rest, mut size) = (output.as_mut_slice(), 2);
         while !rest.is_empty() {
@@ -217,7 +229,7 @@ mod tests {
             (1, 1),
             (0, 1),
         ] {
-            assert_eq!(Limiter::new(rate).delay(), frames);
+            assert_eq!(Limiter::new(rate, 2).delay(), frames);
         }
     }
 
@@ -412,6 +424,81 @@ mod tests {
     }
 
     #[test]
+    fn turns_all_channels_down_by_the_same_factor_however_many_there_are() {
+        const FRAMES: usize = 4000;
+        for channels in [1, 2, 6, 8] {
+            // Every channel at a level of its own. The peak is in one channel
+            // only, in each of them in turn: whichever it is, it turns all of
+            // them down, or the sound would move between the speakers.
+            let level =
+                |at: usize| 0.1 * (at + 1) as f32 * if at.is_multiple_of(2) { 1.0 } else { -1.0 };
+            for loud in 0..channels {
+                let mut input: Vec<f32> = (0..FRAMES * channels)
+                    .map(|sample| level(sample % channels))
+                    .collect();
+                for frame in 1500..2500 {
+                    input[frame * channels + loud] = MAX_GAIN * 2.0;
+                }
+                let mut limiter = Limiter::new(RATE, channels);
+                // As late in frames as with two channels.
+                assert_eq!(limiter.delay(), DELAY);
+                let mut output = input.clone();
+                for piece in output.chunks_mut(channels * 37) {
+                    limiter.process(piece);
+                }
+
+                for frame in DELAY..FRAMES {
+                    let played = &output[frame * channels..][..channels];
+                    let made = &input[(frame - DELAY) * channels..][..channels];
+                    let factor = played[loud] / made[loud];
+                    assert!(factor <= 1.0);
+                    for (played, made) in played.iter().zip(made) {
+                        assert!(played.abs() <= CEILING);
+                        assert!(
+                            (played - made * factor).abs() <= 1e-6,
+                            "{channels} channels, peak in {loud}, frame {frame}"
+                        );
+                    }
+                }
+                // Long before the peak nothing is touched, and while it
+                // leaves it is at the ceiling, with the others as far below
+                // their level as it is below its own.
+                let quiet = 1000 * channels;
+                assert_eq!(output[quiet..quiet + channels], input[..channels]);
+                let peak = &output[(2000 + DELAY) * channels..][..channels];
+                assert!((peak[loud] - CEILING).abs() < 1e-6);
+                for at in (0..channels).filter(|at| *at != loud) {
+                    let expected = level(at) * CEILING / (MAX_GAIN * 2.0);
+                    assert!((peak[at] - expected).abs() < 1e-6);
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn channels_that_are_silent_change_nothing_for_the_others() {
+        // Two channels of noise far above the ceiling, alone and as the
+        // front pair of eight: what leaves in them is the same, bit for bit.
+        let input = Noise(6).samples(20_000, MAX_GAIN);
+        let mut wide = vec![0.0; input.len() * 4];
+        let pairs = input.as_chunks::<2>().0;
+        for (frame, pair) in wide.as_chunks_mut::<8>().0.iter_mut().zip(pairs) {
+            frame[..2].copy_from_slice(pair);
+        }
+        Limiter::new(RATE, 8).process(&mut wide);
+        let stereo = limit(&input);
+        let pairs = stereo.as_chunks::<2>().0;
+        for (frame, pair) in wide.as_chunks::<8>().0.iter().zip(pairs) {
+            assert_eq!(frame[..2], *pair);
+            assert_eq!(frame[2..], [0.0; 6]);
+        }
+        // A limiter without channels is one with a single channel.
+        let mut mono = [3.0; 2000];
+        Limiter::new(RATE, 0).process(&mut mono);
+        assert!(mono.iter().all(|sample| (0.0..=CEILING).contains(sample)));
+    }
+
+    #[test]
     fn plays_what_is_not_a_number_as_silence() {
         let mut input = Noise(4).samples(6000, 0.5);
         let wrong = [
@@ -441,11 +528,11 @@ mod tests {
     fn does_not_depend_on_how_the_sound_is_cut_into_pieces() {
         let input = Noise(5).samples(30_000, MAX_GAIN);
         let mut whole = input.clone();
-        Limiter::new(RATE).process(&mut whole);
+        Limiter::new(RATE, 2).process(&mut whole);
         assert_eq!(limit(&input), whole);
 
         let mut frames = input.clone();
-        let mut limiter = Limiter::new(RATE);
+        let mut limiter = Limiter::new(RATE, 2);
         for frame in frames.as_chunks_mut::<2>().0 {
             limiter.process(frame);
         }

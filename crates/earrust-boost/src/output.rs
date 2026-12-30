@@ -88,6 +88,9 @@ impl Output {
         // calls that take them.
         unsafe {
             let client: IAudioClient = device.Activate(CLSCTX_ALL, None)?;
+            // The stream is opened with the mix format itself, as the device
+            // gave it. So the layout that is read from it here is the one
+            // the stream plays, and the one the captures are asked for.
             let mix_format = client.GetMixFormat()?;
             let format = OutputFormat::read(mix_format);
             // A format that is not float is not even tried: the samples
