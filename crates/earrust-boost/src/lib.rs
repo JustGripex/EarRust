@@ -168,6 +168,15 @@ use worker::Command;
 /// The largest gain a source can be played with.
 pub const MAX_GAIN: f32 = 4.0;
 
+/// The lowest level that the sessions of a source may have had before their
+/// marker for the sound at that level to be played, see [`Booster::arm`].
+///
+/// What arrives at the level before is multiplied with one over it, and so
+/// is the sound of a session that was not at that level after all. Below
+/// this that would be more than twenty times. The owner of a booster tells
+/// it no lower level, and a booster takes none.
+pub const MIN_FROM: f32 = 0.05;
+
 /// How long dropping a booster waits for its thread. The thread ends within
 /// milliseconds of being told to; the limit is for one that cannot end.
 const STOP_PATIENCE: Duration = Duration::from_millis(500);

@@ -274,7 +274,7 @@ impl Feed {
         // What the mix holds of the source was captured before this moment.
         // It leaves, and what is played from here on starts with nothing.
         mixer.release(self.pid);
-        if self.intake.arm(level) {
+        if self.intake.arm(level, None) {
             mixer.add(self.pid, self.gain);
         }
     }
@@ -282,9 +282,22 @@ impl Feed {
     /// The sessions of the source are about to be moved to `level`, see
     /// [`Intake::rekey`].
     pub(crate) fn rekey(&mut self, level: f32, mixer: &mut Mixer) {
+        let bridged = self.intake.bridges();
         if !self.intake.rekey(level) {
             mixer.release(self.pid);
+        } else if bridged {
+            self.start_over(mixer);
         }
+    }
+
+    /// For a source that stays armed but stops playing what it played since
+    /// the arming, see [`Taken::Unbridged`]: that fades out instead of
+    /// ending in a step, and what is played after the wait starts with
+    /// nothing, as after an arming. Like an arming it asks for the memory
+    /// of a queue on the thread that plays, see [`Mixer::add`].
+    fn start_over(&mut self, mixer: &mut Mixer) {
+        mixer.release(self.pid);
+        mixer.add(self.pid, self.gain);
     }
 
     /// Nothing more of the source is played. What the mix holds of it was
@@ -305,6 +318,10 @@ impl Feed {
             Taken::Dropped => (false, false),
             Taken::Played => {
                 mixer.push(self.pid, samples);
+                (false, false)
+            }
+            Taken::Unbridged => {
+                self.start_over(mixer);
                 (false, false)
             }
             Taken::Tripped { settled } => {
