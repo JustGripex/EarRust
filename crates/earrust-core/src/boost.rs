@@ -22,22 +22,24 @@ use crate::volume::MAX_BOOST;
 /// that it has to be put right.
 const MARKER: f32 = 1.0e-6;
 
-/// How far above [`MARKER`] the marker of a session at full level lies.
-const MARKER_SPAN: f32 = 8.0e-6;
+/// The marker of a session at full level, twice [`MARKER`]. No two markers
+/// are further apart than that: whoever takes one for another is off by a
+/// factor of two at the most.
+const MARKER_TOP: f32 = 2.0 * MARKER;
 
 /// Above zero and below this a level is read as a marker, which need not
 /// come back from Windows bit for bit.
 const MARKER_LIMIT: f32 = 1.0e-5;
 
 // Every marker is one, with room for what Windows may be off.
-const _: () = assert!(MARKER + MARKER_SPAN < MARKER_LIMIT);
+const _: () = assert!(MARKER_TOP < MARKER_LIMIT);
 
 pub(crate) fn is_marker(volume: f32) -> bool {
     volume > 0.0 && volume < MARKER_LIMIT
 }
 
 /// The level that silences a session whose level for the user is `level`: at
-/// most about -100 dB, which nobody hears.
+/// most about -114 dB, which nobody hears.
 ///
 /// It carries the level it stands in for. This program may be killed while
 /// it boosts, and then all that is left of the level of an app is what
@@ -51,7 +53,7 @@ pub(crate) fn marker(level: f32) -> f32 {
     // A level that is none is carried as silence, the one that is never too
     // loud.
     let level = if level.is_finite() { level.clamp(0.0, 1.0) } else { 0.0 };
-    MARKER + level * MARKER_SPAN
+    MARKER * (1.0 + level)
 }
 
 /// The level that a marker carries, see [`marker`], in whole hundredths, so
@@ -61,7 +63,7 @@ pub(crate) fn marker(level: f32) -> f32 {
 /// So this takes whatever comes: it gives a level from 0.0 to 1.0 for every
 /// number, and silence for what is none.
 pub(crate) fn carried_level(marker: f32) -> f32 {
-    let level = (marker - MARKER) / MARKER_SPAN;
+    let level = marker / MARKER - 1.0;
     if level.is_finite() { (level.clamp(0.0, 1.0) * 100.0).round() / 100.0 } else { 0.0 }
 }
 
@@ -576,9 +578,9 @@ mod tests {
 
     #[test]
     fn the_marker_is_told_from_every_level_somebody_can_choose() {
-        assert!(is_marker(MARKER) && is_marker(MARKER + MARKER_SPAN));
+        assert!(is_marker(MARKER) && is_marker(MARKER_TOP));
         // Windows may hand it back a little off.
-        assert!(is_marker(MARKER * 0.5) && is_marker(MARKER * 5.0) && is_marker((MARKER + MARKER_SPAN) * 1.1));
+        assert!(is_marker(MARKER * 0.5) && is_marker(MARKER * 5.0) && is_marker(MARKER_TOP * 1.1));
         // The smallest step of a mixer is a hundredth; silence is silence.
         for chosen in [0.0, 0.01, 0.005, 0.5, 1.0, MARKER_LIMIT] {
             assert!(!is_marker(chosen), "{chosen}");
@@ -586,9 +588,9 @@ mod tests {
         for nonsense in [-MARKER, f32::NAN, f32::INFINITY, f32::NEG_INFINITY] {
             assert!(!is_marker(nonsense), "{nonsense}");
         }
-        // Nobody hears it: 120 dB below full level, and 100 dB at the most.
+        // Nobody hears it: 120 dB below full level, and 114 dB at the most.
         assert!((20.0 * marker(0.0).log10() + 120.0).abs() < 0.01);
-        assert!(20.0 * marker(1.0).log10() < -100.0);
+        assert!(20.0 * marker(1.0).log10() < -113.9);
     }
 
     #[test]
@@ -597,7 +599,7 @@ mod tests {
             let level = percent as f32 / 100.0;
             let marker = marker(level);
             assert!(is_marker(marker), "{percent}");
-            assert!((MARKER..=MARKER + MARKER_SPAN).contains(&marker), "{percent}");
+            assert!((MARKER..=MARKER_TOP).contains(&marker), "{percent}");
             assert_eq!(carried_level(marker), level, "{percent}");
             // Also when Windows hands it back a little off.
             assert_eq!(carried_level(marker * 1.000_01), level, "{percent}");
@@ -606,6 +608,21 @@ mod tests {
         // A level between two steps comes back as the nearer one.
         assert_eq!(carried_level(marker(0.333)), 0.33);
         assert_eq!(carried_level(marker(0.0999)), 0.1);
+    }
+
+    #[test]
+    fn every_marker_lies_between_one_and_two_millionths() {
+        assert_eq!(marker(0.0), 1.0e-6);
+        assert_eq!(marker(1.0), 2.0e-6);
+        assert_eq!(marker(0.5), 1.5e-6);
+        // Whatever is asked for, and in the order of the levels.
+        let odd = [-1.0, 0.0, 1.0e-9, 0.25, 0.999, 1.0, 1.0e9, f32::MAX, f32::MIN, f32::NAN, f32::INFINITY];
+        for level in odd {
+            assert!((1.0e-6..=2.0e-6).contains(&marker(level)), "{level}");
+        }
+        for percent in 0..100 {
+            assert!(marker(percent as f32 / 100.0) < marker((percent + 1) as f32 / 100.0), "{percent}");
+        }
     }
 
     #[test]
