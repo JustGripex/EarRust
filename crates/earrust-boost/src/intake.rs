@@ -25,10 +25,11 @@
 
 /// How long after arming a source is not played yet, in captured time.
 ///
-/// Windows moves a session to a new level over a few milliseconds, and what
-/// is captured on the way is louder than the level the booster was told. How
-/// long that takes has not been measured: this is a guess, and a generous
-/// one. The gate below catches what it misses.
+/// Windows may take a moment to move a session to a new level, and what is
+/// captured on the way is louder than the level the booster was told. Whether
+/// it does, and for how long, has not been measured: this is a guess, meant
+/// to be generous, until somebody measures it. The gate below catches what
+/// it misses.
 pub(crate) const SETTLE_MS: u64 = 150;
 
 /// How much louder than full scale at its level a sample of an armed source
