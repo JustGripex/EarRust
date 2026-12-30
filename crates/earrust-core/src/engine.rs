@@ -1353,7 +1353,7 @@ impl Device {
         // Counted before the booster hears of it, see `Running::armings`.
         let arming = running.armings.fetch_add(1, Ordering::Relaxed) + 1;
         self.boost.sources.arm(pid, marker, arming);
-        running.booster.arm(pid, marker);
+        running.booster.arm(pid, marker, None);
     }
 
     /// Gives every session its own level back that holds a marker and that

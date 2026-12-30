@@ -33,8 +33,14 @@ const ARM_ROUNDS: usize = 8;
 pub(crate) enum Command {
     /// These are the sources from here on.
     Sources(Vec<Source>),
-    /// The sessions of this source are at `level` now: play it.
-    Arm { pid: u32, level: f32 },
+    /// The sessions of this source are at `level` now: play it. `from` is
+    /// the level they had until then, if what still arrives at it may be
+    /// played, see [`crate::Booster::arm`].
+    Arm {
+        pid: u32,
+        level: f32,
+        from: Option<f32>,
+    },
     /// The sessions of this source are about to be moved to `level`.
     Rekey { pid: u32, level: f32 },
     /// Play nothing more of this source, and say through `done` when that
@@ -269,12 +275,13 @@ impl Feed {
         mixer.set_gain(self.pid, gain);
     }
 
-    /// The sessions of the source are at `level` now, see [`Intake::arm`].
-    pub(crate) fn arm(&mut self, level: f32, mixer: &mut Mixer) {
+    /// The sessions of the source are at `level` now, and were at `from`
+    /// until then if that is given, see [`Intake::arm`].
+    pub(crate) fn arm(&mut self, level: f32, from: Option<f32>, mixer: &mut Mixer) {
         // What the mix holds of the source was captured before this moment.
         // It leaves, and what is played from here on starts with nothing.
         mixer.release(self.pid);
-        if self.intake.arm(level, None) {
+        if self.intake.arm(level, from) {
             mixer.add(self.pid, self.gain);
         }
     }
@@ -380,10 +387,16 @@ impl Tap for Capture {
 /// into the capture after this moment, which is after the owner wrote the
 /// level. Not all of that is at the level yet: what was on its way through
 /// Windows by then follows, and the wait after arming is for that.
+///
+/// A source that was told the level before plays what follows as the app at
+/// that level, see [`Intake::arm`]. That begins here as well, and for the
+/// same reason: what waits may be from long before, and played now it would
+/// be old sound, as far behind the app as the thread was late.
 fn arm_open(
     feed: &mut Feed,
     tap: &mut impl Tap,
     level: f32,
+    from: Option<f32>,
     mixer: &mut Mixer,
     scratch: &mut [f32],
 ) -> windows::core::Result<()> {
@@ -393,7 +406,7 @@ fn arm_open(
     // be taken for sound from after the arming.
     for _ in 0..ARM_ROUNDS {
         if tap.drain(scratch, |_| {})? == Drained::Empty {
-            feed.arm(level, mixer);
+            feed.arm(level, from, mixer);
             return Ok(());
         }
     }
@@ -560,10 +573,10 @@ impl<'a> Worker<'a> {
             Command::Sources(sources) => self.set_sources(&sources),
             // A process that no list names any more is told nothing: what
             // was said about it was said about a source that is gone.
-            Command::Arm { pid, level } => {
+            Command::Arm { pid, level, from } => {
                 if let Some(at) = playing.iter().position(|source| source.feed.pid == pid) {
                     let Playing { feed, capture } = &mut playing[at];
-                    if arm_open(feed, capture, level, mixer, scratch).is_err() {
+                    if arm_open(feed, capture, level, from, mixer, scratch).is_err() {
                         // As when it breaks while it is drained.
                         playing.swap_remove(at);
                         mixer.remove(pid);
@@ -571,7 +584,7 @@ impl<'a> Worker<'a> {
                     }
                 } else if let Some(source) = waiting.iter_mut().find(|s| s.feed.pid == pid) {
                     // Its capture is not open, so nothing waits in it.
-                    source.feed.arm(level, mixer);
+                    source.feed.arm(level, from, mixer);
                 }
             }
             Command::Rekey { pid, level } => {
@@ -772,7 +785,7 @@ mod tests {
     #[derive(Debug, PartialEq)]
     enum Said {
         Sources(Vec<Source>),
-        Arm(u32, f32),
+        Arm(u32, f32, Option<f32>),
         Rekey(u32, f32),
         Disarm(u32),
     }
@@ -780,7 +793,7 @@ mod tests {
     fn said(commands: Vec<Command>) -> Vec<Said> {
         let said = |command| match command {
             Command::Sources(sources) => Said::Sources(sources),
-            Command::Arm { pid, level } => Said::Arm(pid, level),
+            Command::Arm { pid, level, from } => Said::Arm(pid, level, from),
             Command::Rekey { pid, level } => Said::Rekey(pid, level),
             Command::Disarm { pid, .. } => Said::Disarm(pid),
         };
@@ -832,6 +845,7 @@ mod tests {
         shared.tell(Command::Arm {
             pid: 1,
             level: 2.0e-6,
+            from: Some(0.8),
         });
         shared.tell(Command::Rekey {
             pid: 1,
@@ -842,7 +856,7 @@ mod tests {
         shared.tell(Command::Sources(vec![source(1, 1.5)]));
         let expected = [
             Said::Sources(vec![source(1, 1.5)]),
-            Said::Arm(1, 2.0e-6),
+            Said::Arm(1, 2.0e-6, Some(0.8)),
             Said::Rekey(1, 1.5e-6),
             Said::Disarm(1),
             Said::Sources(Vec::new()),
@@ -917,6 +931,7 @@ mod tests {
             Command::Arm {
                 pid: 2,
                 level: 1.0e-6,
+                from: None,
             },
             Command::Disarm { pid: 2, done },
             Command::Sources(vec![source(1, 1.0)]),
@@ -927,7 +942,7 @@ mod tests {
                 Said::Sources(vec![source(1, 1.0)]),
                 // Said about a process that is no source: it changes nothing,
                 // and whoever waits for the answer still gets one.
-                Said::Arm(2, 1.0e-6),
+                Said::Arm(2, 1.0e-6, None),
                 Said::Disarm(2),
                 Said::Sources(vec![source(1, 1.0)]),
             ]
@@ -936,8 +951,9 @@ mod tests {
         let only = vec![Command::Arm {
             pid: 2,
             level: 1.0e-6,
+            from: None,
         }];
-        assert_eq!(said(passes(only)), [Said::Arm(2, 1.0e-6)]);
+        assert_eq!(said(passes(only)), [Said::Arm(2, 1.0e-6, None)]);
     }
 
     #[test]
@@ -1046,7 +1062,13 @@ mod tests {
         }
 
         fn arm(&mut self, level: f32) {
-            self.feed.arm(level, &mut self.mixer);
+            self.feed.arm(level, None, &mut self.mixer);
+        }
+
+        /// Arms the source as one whose sessions were at `from` until they
+        /// were written.
+        fn arm_from(&mut self, level: f32, from: f32) {
+            self.feed.arm(level, Some(from), &mut self.mixer);
         }
 
         /// A source at `gain` that is armed at [`LEVEL`], has settled and is
@@ -1357,6 +1379,107 @@ mod tests {
         assert!(close(stage.round(0.1 * LEVEL).1[0], 0.1));
     }
 
+    #[test]
+    fn a_source_that_was_told_the_level_before_is_played_at_its_gain_over_that_level() {
+        // The app plays 0.2 of full scale, its sessions were at full level
+        // until a moment ago, and the source is at 150 %. What arrives
+        // after the arming is the app as it was, and is played as that:
+        // the mix needs two packets of it, and it comes in over the fade.
+        let mut stage = Stage::new(1.5);
+        stage.arm_from(LEVEL, 1.0);
+        let heard = stage.play(WARM, 0.2);
+        assert!(heard.iter().any(|sample| *sample != 0.0));
+        assert!(heard.iter().all(|sample| (0.0..=0.3001).contains(sample)));
+        // Gain over the level before. Gain over the level it was armed at
+        // would be 150 000, and the limiter at its ceiling.
+        let steady = stage.play(4, 0.2);
+        assert!(
+            steady.iter().all(|sample| close(*sample, 0.3)),
+            "0.2 at 150 %"
+        );
+
+        // The level arrives, and the app is as loud as it was: gain over
+        // the level now. In between are the two milliseconds it took to
+        // see that, which are heard as a hole.
+        let over = stage.play(4, 0.2 * LEVEL);
+        assert!(over.iter().all(|sample| (0.0..=0.3001).contains(sample)));
+        assert!(over.iter().any(|sample| *sample < 0.001));
+        let steady = stage.play(4, 0.2 * LEVEL);
+        assert!(steady.iter().all(|sample| close(*sample, 0.3)));
+        // And from here on what is as loud as before trips the source.
+        let (news, _) = stage.round(0.2);
+        assert!(news.tripped && news.settled);
+
+        // Sessions that were at a half, and a source at 200 %.
+        let mut stage = Stage::new(2.0);
+        stage.arm_from(LEVEL, 0.5);
+        stage.play(WARM, 0.1);
+        let steady = stage.play(4, 0.1);
+        assert!(steady.iter().all(|sample| close(*sample, 0.4)));
+    }
+
+    #[test]
+    fn a_bridged_source_whose_sessions_never_arrive_at_the_level_is_tripped() {
+        let mut stage = Stage::new(1.5);
+        stage.arm_from(LEVEL, 1.0);
+        // Somebody else holds its sessions where they were: for half a
+        // second the copy is played next to the app.
+        let mut last = Vec::new();
+        for at in 0..SETTLE_LIMIT - 1 {
+            let (news, heard) = stage.round(0.2);
+            assert!(!news.tripped, "packet {at}");
+            last = heard;
+        }
+        assert!(last.iter().all(|sample| close(*sample, 0.3)));
+        // Then the owner hears of it, as of a source that never settled,
+        // and what was played of it fades out.
+        let (news, heard) = stage.round(0.2);
+        assert!(news.tripped && !news.settled);
+        let mut rest = heard;
+        rest.extend(stage.play(20, 0.2));
+        assert!(rest.iter().all(|sample| (0.0..=0.3001).contains(sample)));
+        assert!(silent(&rest[PERIOD * 4..]));
+    }
+
+    #[test]
+    fn a_bridge_that_is_given_up_fades_out_and_the_source_waits_in_silence() {
+        // By a packet that cannot be the app at the level before, and by a
+        // change of the level.
+        for rekeyed in [false, true] {
+            let mut stage = Stage::new(1.5);
+            stage.arm_from(LEVEL, 1.0);
+            stage.play(WARM, 0.2);
+            assert!(close(stage.round(0.2).1[0], 0.3));
+            // The level that the sessions are at in the end.
+            let level = if rekeyed { 1.0e-6 } else { LEVEL };
+            let mut rest = if rekeyed {
+                stage.feed.rekey(level, &mut stage.mixer);
+                Vec::new()
+            } else {
+                let (news, heard) = stage.round(4.5);
+                assert_eq!(news, News::default(), "it trips nothing");
+                heard
+            };
+            // What is loud from here on is thrown away, as for a source
+            // that was told no level before. What the mix held fades out:
+            // it does not end in a step, and nothing is louder than it was.
+            rest.extend(stage.play(20, 0.2));
+            let mut last = 0.3001;
+            for sample in rest.iter().step_by(2) {
+                assert!((0.0..=last).contains(sample), "{last} then {sample}");
+                last = *sample;
+            }
+            let fading = |sample: &f32| (0.05..0.25).contains(sample);
+            assert!(rest.iter().any(fading), "{rekeyed}: it ends in a step");
+            assert!(silent(&rest[PERIOD * 4..]), "{rekeyed}");
+            // The source is still armed, and plays once the level is there
+            // for the whole wait: with a queue of its own, from nothing.
+            assert!(silent(&stage.play(SETTLE, 0.2 * level)), "{rekeyed}");
+            stage.play(WARM, 0.2 * level);
+            assert!(close(stage.round(0.2 * level).1[0], 0.3), "{rekeyed}");
+        }
+    }
+
     /// Stands in for a capture: what waits in it, oldest first.
     #[derive(Default)]
     struct Backlog {
@@ -1437,7 +1560,15 @@ mod tests {
         // sessions were turned down, and now the thread hears of the arming.
         let (mut stage, mut tap) = (Stage::new(1.5), Backlog::default());
         tap.arrive(2 * SETTLE, 0.5);
-        arm_open(&mut stage.feed, &mut tap, LEVEL, &mut stage.mixer, &mut []).unwrap();
+        arm_open(
+            &mut stage.feed,
+            &mut tap,
+            LEVEL,
+            None,
+            &mut stage.mixer,
+            &mut [],
+        )
+        .unwrap();
         assert!(tap.waiting.is_empty());
 
         // What arrives from here on was captured at the level, and the wait
@@ -1451,6 +1582,36 @@ mod tests {
     }
 
     #[test]
+    fn what_waits_in_a_capture_when_its_source_is_armed_is_not_bridged() {
+        // As above, for a source that is told the level its sessions had:
+        // what waits was captured at that level, but nobody knows how long
+        // ago. Played, it would be the app from then, in front of the app
+        // from now.
+        let (mut stage, mut tap) = (Stage::new(1.5), Backlog::default());
+        tap.arrive(2 * SETTLE, 0.5);
+        arm_open(
+            &mut stage.feed,
+            &mut tap,
+            LEVEL,
+            Some(1.0),
+            &mut stage.mixer,
+            &mut [],
+        )
+        .unwrap();
+        assert!(tap.waiting.is_empty());
+        let (news, heard) = stage.turn(&mut tap, false);
+        assert!(!news.tripped && silent(&heard));
+
+        // What arrives from here on is played as the app at that level:
+        // 0.2 at 150 %, and never the 0.75 that the 0.5 would have been.
+        let (tripped, heard) = stage.turns(&mut tap, WARM, 0.2);
+        assert!(!tripped);
+        assert!(heard.iter().all(|sample| (0.0..=0.3001).contains(sample)));
+        let (_, steady) = stage.turns(&mut tap, 4, 0.2);
+        assert!(steady.iter().all(|sample| close(*sample, 0.3)));
+    }
+
+    #[test]
     fn without_that_a_quiet_passage_of_the_old_sound_would_be_played_at_full_scale() {
         // What waited was a quiet passage: the app at its own level, at
         // three millionths of full scale. Sound like that is within what the
@@ -1458,7 +1619,15 @@ mod tests {
         // level, and it is thrown away with everything else that waits.
         let (mut stage, mut tap) = (Stage::new(1.5), Backlog::default());
         tap.arrive(SETTLE + 4, 3.0e-6);
-        arm_open(&mut stage.feed, &mut tap, LEVEL, &mut stage.mixer, &mut []).unwrap();
+        arm_open(
+            &mut stage.feed,
+            &mut tap,
+            LEVEL,
+            None,
+            &mut stage.mixer,
+            &mut [],
+        )
+        .unwrap();
         let (news, mut heard) = stage.turn(&mut tap, false);
         for _ in 0..3 {
             heard.extend(stage.turn(&mut tap, false).1);
@@ -1487,7 +1656,15 @@ mod tests {
         let (mut stage, mut tap) = (Stage::new(1.5), Backlog::default());
         tap.per_go = Some(4);
         tap.arrive(4 * (ARM_ROUNDS - 1), 3.0e-6);
-        arm_open(&mut stage.feed, &mut tap, LEVEL, &mut stage.mixer, &mut []).unwrap();
+        arm_open(
+            &mut stage.feed,
+            &mut tap,
+            LEVEL,
+            None,
+            &mut stage.mixer,
+            &mut [],
+        )
+        .unwrap();
         // All of it is gone, and it was seen to be: one more go than it
         // took to take the packets, which found nothing.
         assert!(tap.waiting.is_empty());
@@ -1503,7 +1680,15 @@ mod tests {
         let (mut stage, mut tap) = (Stage::new(1.5), Backlog::default());
         tap.per_go = Some(4);
         tap.arrive(4, 3.0e-6);
-        arm_open(&mut stage.feed, &mut tap, LEVEL, &mut stage.mixer, &mut []).unwrap();
+        arm_open(
+            &mut stage.feed,
+            &mut tap,
+            LEVEL,
+            None,
+            &mut stage.mixer,
+            &mut [],
+        )
+        .unwrap();
         assert_eq!(tap.goes, 2);
     }
 
@@ -1515,7 +1700,17 @@ mod tests {
         tap.arrive(4, 3.0e-6);
         // It gives up after a number of goes instead of going on for ever,
         // and what it could not throw away is not played on trust.
-        assert!(arm_open(&mut stage.feed, &mut tap, LEVEL, &mut stage.mixer, &mut []).is_err());
+        assert!(
+            arm_open(
+                &mut stage.feed,
+                &mut tap,
+                LEVEL,
+                None,
+                &mut stage.mixer,
+                &mut []
+            )
+            .is_err()
+        );
         assert_eq!(tap.goes, ARM_ROUNDS);
         tap.endless = false;
         tap.waiting.clear();
@@ -1526,7 +1721,17 @@ mod tests {
         let (mut stage, mut tap) = (Stage::new(1.5), Backlog::default());
         tap.per_go = Some(4);
         tap.arrive(4 * ARM_ROUNDS, 3.0e-6);
-        assert!(arm_open(&mut stage.feed, &mut tap, LEVEL, &mut stage.mixer, &mut []).is_err());
+        assert!(
+            arm_open(
+                &mut stage.feed,
+                &mut tap,
+                LEVEL,
+                None,
+                &mut stage.mixer,
+                &mut []
+            )
+            .is_err()
+        );
         let (tripped, heard) = stage.turns(&mut tap, SETTLE + WARM + 4, 0.2 * LEVEL);
         assert!(!tripped && silent(&heard));
     }
@@ -1535,7 +1740,17 @@ mod tests {
     fn a_capture_that_breaks_while_its_source_is_armed_arms_nothing() {
         let (mut stage, mut tap) = (Stage::new(1.5), Backlog::default());
         tap.broken = true;
-        assert!(arm_open(&mut stage.feed, &mut tap, LEVEL, &mut stage.mixer, &mut []).is_err());
+        assert!(
+            arm_open(
+                &mut stage.feed,
+                &mut tap,
+                LEVEL,
+                None,
+                &mut stage.mixer,
+                &mut []
+            )
+            .is_err()
+        );
         // Nobody knows what waits in it, so nothing of it is played.
         tap.broken = false;
         let (tripped, heard) = stage.turns(&mut tap, SETTLE + WARM, 0.2 * LEVEL);
@@ -1578,6 +1793,7 @@ mod tests {
         shared.tell(Command::Arm {
             pid: 1,
             level: LEVEL,
+            from: None,
         });
         assert_eq!(shared.tell_sources(vec![source(2, 1.5)]), 2);
         assert_eq!(shared.tell_sources(vec![source(1, 1.5), source(2, 1.5)]), 3);

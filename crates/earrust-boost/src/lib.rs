@@ -86,7 +86,9 @@
 //! // Twice as loud as the app alone can be.
 //! booster.set_sources(vec![Source { pid: 1234, gain: 2.0 }]);
 //! // After `Started`, and after every session of 1234 was set to it:
-//! booster.arm(1234, 2.0e-6);
+//! // They were all at full level until then, so what still arrives at that
+//! // level may be played as that.
+//! booster.arm(1234, 2.0e-6, Some(1.0));
 //! // Before the sessions get their own level back:
 //! if !booster.disarm(1234, Duration::from_millis(200)) {
 //!     // Nobody knows what it plays: it has to go before a level is written.
@@ -348,13 +350,14 @@ impl Booster {
     /// booster play the source at its gain over that level. Returns at once.
     ///
     /// The booster drops what it holds of the source and what waits in its
-    /// capture, and throws away what arrives until 50 ms of captured sound
-    /// in a row held no sample louder than an app can be at the level: what
-    /// was on its way through Windows when the level was written arrives
-    /// after this call. Then it lets the source come in over 20 ms. A source
-    /// that has not got there and delivers such a sample 500 ms of captured
-    /// time after this call, or later, is tripped, see [`Event::Tripped`]. A
-    /// source that plays already starts over like that.
+    /// capture. Of what arrives after that, nothing is played at the gain
+    /// over the level until 50 ms of captured sound in a row held no sample
+    /// louder than an app can be at the level: what was on its way through
+    /// Windows when the level was written arrives after this call. Then it
+    /// lets the source come in over 20 ms. A source that has not got there
+    /// and delivers such a sample 500 ms of captured time after this call,
+    /// or later, is tripped, see [`Event::Tripped`]. A source that plays
+    /// already starts over like that.
     ///
     /// Sound from before the level that is quiet enough for the whole 50 ms
     /// cannot be told from sound at the level, and is played like it.
@@ -363,8 +366,53 @@ impl Booster {
     /// this only after the last of the sessions was written. A level that is
     /// not a positive number arms nothing. A pid that is no source is
     /// ignored; one whose capture is not open yet is armed when it opens.
-    pub fn arm(&self, pid: u32, level: f32) {
-        self.shared.tell(Command::Arm { pid, level });
+    ///
+    /// # The level before
+    ///
+    /// With `None` for `from`, what arrives during that wait is thrown away,
+    /// and the app is not heard for more than a tenth of a second: itself no
+    /// more once the level takes effect, and its copy not yet.
+    ///
+    /// `from` is the level the sessions had until they were written for this
+    /// call. Given it, the booster takes what arrives beyond the bounds of
+    /// `level` for the app at `from` and plays it at the gain over `from`,
+    /// coming in over 20 ms. It reads from the sound where `level` arrives:
+    /// 2 ms within the bounds that follow sound beyond them, and are as loud
+    /// as the two levels predict from the 50 ms before, to 60 dB below and
+    /// 18 dB above. From the end of those it plays at the gain over `level`
+    /// without a further wait. The 2 ms themselves are heard as a hole.
+    ///
+    /// Give it only when all of this holds, and `None` in every other case:
+    ///
+    /// - Every session that the capture carries was written to `level` just
+    ///   now, for this call. One that was at `level` before has no sound at
+    ///   another level on its way, and a source that is armed again after a
+    ///   trip is one whose sessions nobody can vouch for.
+    /// - All of them were at `from` until then. One factor cannot undo two
+    ///   levels: the session that was not at `from` is played wrong by the
+    ///   ratio of the two.
+    /// - `from` is at least [`MIN_FROM`] and at most 1.0. One over it is
+    ///   what the sound of a session that was not at `from` after all is
+    ///   multiplied with. Any other number bridges nothing.
+    ///
+    /// What it can cost, and did not without it:
+    ///
+    /// - Sound at `from` that stops hard into a noise floor above zero is
+    ///   taken for `level` arriving, and that floor is played at the gain
+    ///   over `level` until the level really arrives: at most 18 dB louder
+    ///   than what was played in the 50 ms before, and the limiter above
+    ///   that. If the app gets loud again before then, the source trips as
+    ///   one that had settled.
+    /// - A session that never arrives at `level` is played next to itself
+    ///   until the source trips, half a second of captured time after this
+    ///   call. Without `from` it was heard on its own for that long.
+    /// - A session that was not at `from` is played at the gain over `from`
+    ///   all the same, so wrong by the ratio of the levels, up to twenty
+    ///   times too loud at the lowest `from`. A sample louder than an app
+    ///   can be at `from` ends this, and the wait goes on in silence. So
+    ///   does [`Self::rekey`].
+    pub fn arm(&self, pid: u32, level: f32, from: Option<f32>) {
+        self.shared.tell(Command::Arm { pid, level, from });
         self.wake();
     }
 
