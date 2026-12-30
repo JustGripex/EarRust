@@ -1672,6 +1672,50 @@ mod tests {
     }
 
     #[test]
+    fn a_tone_goes_on_across_the_arrival_at_the_amplitude_it_had() {
+        // 1 kHz at 0.2 of full scale, which passes through zero 96 times
+        // in a packet. `amplitude` is what it arrives with at each frame.
+        let tone = |first: usize, amplitude: &dyn Fn(usize) -> f32| -> Vec<f32> {
+            let frames = first..first + PACKET;
+            let sample = |frame: usize| {
+                let turns = frame as f64 * 1000.0 / f64::from(RATE);
+                (turns * std::f64::consts::TAU).sin() as f32 * amplitude(frame)
+            };
+            frames.flat_map(|frame| [sample(frame); 2]).collect()
+        };
+        // The level arrives 100 frames into the fourth packet.
+        let arrival = 3 * PACKET + 100;
+        let captured = |frame: usize| 0.2 * if frame < arrival { FROM } else { HIGH };
+        let mut intake = Intake::new(RATE, 2);
+        assert!(intake.arm(HIGH, Some(FROM)));
+        let mut heard = Vec::new();
+        for packet in 0..6 {
+            let mut stereo = tone(packet * PACKET, &captured);
+            assert_eq!(intake.take(&mut stereo), Taken::Played, "packet {packet}");
+            heard.extend(left(&stereo));
+        }
+        assert!(!intake.bridges());
+        let played = left(&tone(0, &|_| 0.2));
+        let played = |frame: usize| played[frame % PACKET];
+        for (frame, sample) in heard.iter().enumerate().skip(FADE) {
+            let (hole, back) = (arrival + ARRIVAL, arrival + ARRIVAL + BLEND);
+            if (arrival..hole).contains(&frame) {
+                // The two milliseconds it takes to see the level.
+                assert!(sample.abs() < 1.0e-5, "frame {frame}: {sample}");
+            } else if (hole..back).contains(&frame) {
+                // On the way back, and never beyond the tone.
+                assert!(
+                    sample.abs() <= played(frame).abs() + 1.0e-6,
+                    "frame {frame}"
+                );
+            } else {
+                // The same tone on both sides, in amplitude and in phase.
+                assert!((sample - played(frame)).abs() < 1.0e-5, "frame {frame}");
+            }
+        }
+    }
+
+    #[test]
     fn a_run_may_reach_its_length_in_a_later_packet() {
         let mut intake = bridging(0.3);
         let arrived = 0.6 * HIGH;
