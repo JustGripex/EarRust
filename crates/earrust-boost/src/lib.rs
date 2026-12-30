@@ -189,7 +189,7 @@ use windows::Win32::Foundation::{E_UNEXPECTED, HANDLE};
 use windows::Win32::System::Threading::SetEvent;
 
 pub use error::{Error, Result};
-pub use lineage::ProcessTable;
+pub use lineage::{ProcessTable, process_started};
 use worker::Command;
 
 /// The largest gain a source can be played with.

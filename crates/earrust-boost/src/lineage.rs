@@ -111,6 +111,18 @@ fn parents() -> windows::core::Result<Vec<(u32, u32)>> {
     Ok(all)
 }
 
+/// When the process with the id `pid` was started, in the 100 ns steps of a
+/// `FILETIME`: with the id, what tells a process from every other.
+///
+/// The id alone does not. Windows gives it to a new process once its owner
+/// has ended, so whoever notes something about a process, to act on it
+/// later, has to note this with it. `None` if no process has the id any
+/// more, and for a process that Windows tells nothing about. It only asks
+/// Windows, and changes nothing.
+pub fn process_started(pid: u32) -> Option<u64> {
+    created(pid)
+}
+
 /// When a process was started, in the 100 ns steps of a `FILETIME`.
 fn created(pid: u32) -> Option<u64> {
     let mut times = [FILETIME::default(); 4];
@@ -204,6 +216,7 @@ mod tests {
         let table = parents().unwrap();
         assert!(table.iter().any(|(process, _)| *process == own_pid));
         assert!(created(own_pid).is_some());
+        assert_eq!(process_started(own_pid), created(own_pid));
 
         let line = own();
         // What an owner reads is the same walk through the same table.

@@ -241,6 +241,19 @@ const STRIKE_WINDOW: Duration = Duration::from_secs(10);
 /// [`Sources::gives_up_tripped`].
 const UNEXPLAINED_WINDOW: Duration = Duration::from_secs(300);
 
+/// How long a process that was given up has to be without a session on the
+/// device before it is tried again, where nothing tells whether it is still
+/// the process that was given up, see [`Sources::keep_refused`].
+///
+/// It stands in for knowing that the process has ended, so it is far longer
+/// than an app that goes on playing is ever without a session: a player
+/// between two tracks, a tab that was paused. Tried again more often than
+/// this, an app that cannot be held at its marker would lose the beginning
+/// of what it plays again and again; once in this long it is a new try and
+/// no loop. And it is no shorter than [`UNEXPLAINED_WINDOW`], so that a
+/// trip is not held against a process that is tried anew.
+const REFUSAL_REST: Duration = Duration::from_secs(300);
+
 /// How often within [`ARMING_WINDOW`] the source of a process may be armed
 /// again, see [`Sources::may_arm`].
 const ARMINGS: usize = 6;
@@ -322,7 +335,8 @@ pub(crate) fn is_process(pid: u32, is_system_sounds: bool) -> bool {
 }
 
 /// Whether a process can be named to a booster. One whose capture has failed
-/// is not asked again as long as it is listed in `refused`.
+/// is not asked again as long as it is listed in `refused`, see
+/// [`Sources::refused`].
 pub(crate) fn can_capture(pid: u32, is_system_sounds: bool, refused: &[u32]) -> bool {
     is_process(pid, is_system_sounds) && !refused.contains(&pid)
 }
@@ -723,15 +737,49 @@ pub(crate) struct Sources {
     /// carried gets its own level back.
     retired: Vec<u32>,
     /// The processes whose capture failed or whose source was given up,
-    /// see [`Sources::refuse`]. They are not named to a booster again
-    /// before all their sessions on the device are gone.
-    refused: Vec<u32>,
+    /// see [`Sources::refuse`]. They are not named to a booster again for
+    /// as long as they run, see [`Sources::keep_refused`].
+    refused: Vec<Refused>,
     /// The processes whose source tripped lately with nothing to explain
     /// it, and when, see [`Sources::gives_up_tripped`].
-    unexplained: Vec<(u32, Instant)>,
+    unexplained: Vec<Unexplained>,
     /// The processes whose source was armed again lately, once for each
     /// time, see [`Sources::may_arm`].
     armings: Vec<(u32, Instant)>,
+}
+
+/// Whether a process that Windows says was started at `now` can be the one
+/// that was noted with `noted`: not if both are known and differ.
+///
+/// The id of a process is no name for it. Windows gives it to a new process
+/// once its owner has ended, and when a process was started is what tells
+/// the two apart, see [`earrust_boost::process_started`]. Where that is not
+/// known for one of them, they are taken for the same: what is held against
+/// a process is held on the side of not playing it.
+fn may_be_same(noted: Option<u64>, now: Option<u64>) -> bool {
+    !matches!((noted, now), (Some(noted), Some(now)) if noted != now)
+}
+
+/// A process that is not named to a booster, see [`Sources::refuse`].
+#[derive(Debug)]
+struct Refused {
+    pid: u32,
+    /// When the process was started, as Windows said when it was refused,
+    /// and `None` if Windows did not say.
+    born: Option<u64>,
+    /// Since when it has had no session on the device, as far as that was
+    /// looked at, see [`Sources::keep_refused`]. `None` while it has one.
+    /// Only a process without `born` is judged by it.
+    idle: Option<Instant>,
+}
+
+/// A trip that nothing explained, see [`Sources::gives_up_tripped`].
+#[derive(Debug)]
+struct Unexplained {
+    pid: u32,
+    /// When the process was started, as for [`Refused`].
+    born: Option<u64>,
+    at: Instant,
 }
 
 #[derive(Debug)]
@@ -888,10 +936,18 @@ impl Sources {
     /// session that came or went, for a level from outside, for a trip.
     /// Each has its reason, and none of them says how often it may come: a
     /// session that somebody else keeps setting, or an app that opens and
-    /// closes sessions all the time, would have the source armed without
-    /// end. Whatever the reason, so many in so short a time mean that this
-    /// app cannot be held at a marker, and it is better off playing by
-    /// itself.
+    /// closes sessions next to one that it keeps, would have the source
+    /// armed without end. Whatever the reason, so many in so short a time
+    /// mean that this app cannot be held at a marker, and it is better off
+    /// playing by itself.
+    ///
+    /// It does not catch an app whose only session ends and comes anew, a
+    /// player with a session for each track: without a session the process
+    /// is not named to the booster, its capture ends, and the next session
+    /// gets a new one, with a first arming. Nothing has to catch that app
+    /// while it can be held at its marker, since a first arming leaves no
+    /// gap. One that cannot is given up for that, and stays given up
+    /// without a session, see [`Self::keep_refused`].
     ///
     /// Counted for the process, not for one capture of it, as in
     /// [`Self::gives_up_tripped`]: the armings of one capture are not
@@ -990,15 +1046,25 @@ impl Sources {
     ///
     /// All of this is held against the process, not against one capture of
     /// it: a source that was dropped and named again in between, or whose
-    /// booster was, has not become any more trustworthy.
-    pub(crate) fn gives_up_tripped(&mut self, pid: u32, explained: bool, settled: bool, now: Instant) -> bool {
+    /// booster was, has not become any more trustworthy. `born` is when the
+    /// process was started, if Windows says: a trip is not held against a
+    /// later process that got the id of the one that tripped, see
+    /// [`may_be_same`].
+    pub(crate) fn gives_up_tripped(
+        &mut self,
+        pid: u32,
+        born: Option<u64>,
+        explained: bool,
+        settled: bool,
+        now: Instant,
+    ) -> bool {
         if explained {
             return false;
         }
-        self.unexplained.retain(|(_, at)| now.saturating_duration_since(*at) < UNEXPLAINED_WINDOW);
-        let again = self.unexplained.iter().any(|(process, _)| *process == pid);
-        self.unexplained.retain(|(process, _)| *process != pid);
-        self.unexplained.push((pid, now));
+        self.unexplained.retain(|trip| now.saturating_duration_since(trip.at) < UNEXPLAINED_WINDOW);
+        let again = self.unexplained.iter().any(|trip| trip.pid == pid && may_be_same(trip.born, born));
+        self.unexplained.retain(|trip| trip.pid != pid);
+        self.unexplained.push(Unexplained { pid, born, at: now });
         again || !settled
     }
 
@@ -1014,26 +1080,70 @@ impl Sources {
         self.planned.iter().any(|source| source.pid == pid)
     }
 
-    /// The capture of `pid` failed or its source was given up, and the
-    /// process still has a session on the device: it is not named to a
-    /// booster any more, see [`can_capture`]. Without that it would be
-    /// planned again by the sync that follows, and fail again.
-    pub(crate) fn refuse(&mut self, pid: u32) {
-        if !self.refused.contains(&pid) {
-            self.refused.push(pid);
+    /// The capture of `pid` failed or its source was given up: the process
+    /// is not named to a booster any more, see [`can_capture`]. Without
+    /// that it would be planned again by the sync that follows, and fail
+    /// again.
+    ///
+    /// `born` is when the process was started, if Windows says, and
+    /// `present` whether it has a session on the device. A process that has
+    /// neither is not noted: it has most likely ended, and nothing would
+    /// tell it from the next process that gets its id.
+    pub(crate) fn refuse(&mut self, pid: u32, born: Option<u64>, present: bool) {
+        if !present && born.is_none() {
+            return;
         }
+        // Noted once, as what it is now: a note of the same id that is
+        // older may be about a process that has ended since.
+        self.refused.retain(|refused| refused.pid != pid);
+        // A process that is judged by its time without a session has one
+        // here, or it would not be noted.
+        self.refused.push(Refused { pid, born, idle: None });
     }
 
     /// The processes that are not named to a booster, see [`Self::refuse`].
-    pub(crate) fn refused(&self) -> &[u32] {
-        &self.refused
+    pub(crate) fn refused(&self) -> Vec<u32> {
+        self.refused.iter().map(|refused| refused.pid).collect()
     }
 
-    /// Lets every process be named again that `has_session` does not know
-    /// any more: its last session on the device is gone, and with the next
-    /// one the app starts anew.
-    pub(crate) fn keep_refused(&mut self, has_session: impl Fn(u32) -> bool) {
-        self.refused.retain(|pid| has_session(*pid));
+    /// The sessions on the device have changed at `now`: lets every process
+    /// be named again that is not the one that was refused any more.
+    /// `has_session` says whether a process has a session on the device,
+    /// and `born` when the process with an id was started, `None` if there
+    /// is none or Windows does not say.
+    ///
+    /// A refusal is about a process, and outlives its sessions. An app that
+    /// cannot be held at its marker and opens a session for every track
+    /// would otherwise be tried again with each: turned down, not heard for
+    /// the wait of the booster, tripped and given up, for as long as it
+    /// plays. So a process is named again only when it is no more:
+    ///
+    /// - **When the process has ended**, with or without another that got
+    ///   its id: when it was started is not what was noted any more. That
+    ///   is asked here, when a session ends, so that the note goes with the
+    ///   process, and when one comes, so that a new process is never taken
+    ///   for the one that was refused.
+    /// - **After [`REFUSAL_REST`] without a session**, where Windows did
+    ///   not say when the process was started. Then nothing tells whether
+    ///   it has ended, and a long time without a session stands in for it.
+    ///
+    /// Apart from that only [`Self::forgive`] forgets.
+    pub(crate) fn keep_refused(
+        &mut self,
+        now: Instant,
+        has_session: impl Fn(u32) -> bool,
+        born: impl Fn(u32) -> Option<u64>,
+    ) {
+        self.refused.retain_mut(|refused| {
+            let rested = refused.idle.is_some_and(|since| now.saturating_duration_since(since) >= REFUSAL_REST);
+            let ended = match refused.born {
+                // Only asked for a process that is known by it.
+                Some(noted) => born(refused.pid) != Some(noted),
+                None => rested,
+            };
+            refused.idle = if has_session(refused.pid) { None } else { refused.idle.or(Some(now)) };
+            !ended
+        });
     }
 
     /// The plan is about to be carried out. Returns the sources that have
@@ -1105,8 +1215,9 @@ impl Sources {
     /// booster, a device above 100 % would have the app that was given up
     /// planned again by the next sync, captured, turned down, tripped and
     /// given up again, and its booster with it if it was the only one: a
-    /// loop that nobody started and nobody could stop. Only
-    /// [`Self::forgive`] forgets.
+    /// loop that nobody started and nobody could stop. What is held
+    /// against a process is forgotten by [`Self::forgive`], and a refusal
+    /// when its process is no more, see [`Self::keep_refused`].
     pub(crate) fn clear(&mut self) {
         self.grouped.clear();
         self.looked_up = false;
@@ -1123,8 +1234,8 @@ impl Sources {
     /// Turning the boost off and on again is thus the way to have an app
     /// tried again that was given up, without closing it, and it is a way
     /// that takes somebody doing it: for why nothing less forgets, see
-    /// [`Self::clear`]. What made the app fail may still be there; then it
-    /// is given up again, by the same rules.
+    /// [`Self::clear`] and [`Self::keep_refused`]. What made the app fail
+    /// may still be there; then it is given up again, by the same rules.
     pub(crate) fn forgive(&mut self) {
         self.refused.clear();
         self.unexplained.clear();
@@ -2153,18 +2264,18 @@ mod tests {
         // booster trips, as it should, and is armed again. How often that
         // may go on is for the armings to say.
         for _ in 0..10 {
-            assert!(!sources.gives_up_tripped(10, true, true, now));
+            assert!(!sources.gives_up_tripped(10, None, true, true, now));
         }
         // Also when the booster had not let the source through yet: what
         // kept it from settling was found, and is put right.
         for _ in 0..10 {
-            assert!(!sources.gives_up_tripped(10, true, false, now));
+            assert!(!sources.gives_up_tripped(10, None, true, false, now));
         }
         // With every session at its marker, the second time is the last.
-        assert!(!sources.gives_up_tripped(20, false, true, now));
-        assert!(sources.gives_up_tripped(20, false, true, now));
+        assert!(!sources.gives_up_tripped(20, None, false, true, now));
+        assert!(sources.gives_up_tripped(20, None, false, true, now));
         // And what came from outside did not count towards it.
-        assert!(!sources.gives_up_tripped(10, false, true, now));
+        assert!(!sources.gives_up_tripped(10, None, false, true, now));
     }
 
     #[test]
@@ -2230,20 +2341,20 @@ mod tests {
         // for half a second the capture was louder than that allows. Armed
         // again, the app would be silent for another half second and be
         // given up then: so it is given up now.
-        assert!(sources.gives_up_tripped(10, false, false, after(0)));
+        assert!(sources.gives_up_tripped(10, None, false, false, after(0)));
         // A source that was played has one trip free, as before.
-        assert!(!sources.gives_up_tripped(20, false, true, after(0)));
+        assert!(!sources.gives_up_tripped(20, None, false, true, after(0)));
         // Armed again for it, it does not settle: that is the session
         // nobody knows of, still there and still loud.
-        assert!(sources.gives_up_tripped(20, false, false, after(1)));
+        assert!(sources.gives_up_tripped(20, None, false, false, after(1)));
 
         // It is held against the process like any trip that nothing
         // explains: should the process come back within five minutes and be
         // played, the first such trip is its last.
-        assert!(sources.gives_up_tripped(10, false, true, after(200)));
+        assert!(sources.gives_up_tripped(10, None, false, true, after(200)));
         // Later than that it is forgotten.
-        assert!(sources.gives_up_tripped(30, false, false, after(0)));
-        assert!(!sources.gives_up_tripped(30, false, true, after(301)));
+        assert!(sources.gives_up_tripped(30, None, false, false, after(0)));
+        assert!(!sources.gives_up_tripped(30, None, false, true, after(301)));
     }
 
     #[test]
@@ -2256,18 +2367,18 @@ mod tests {
         // A session that nobody here knows of plays something loud now and
         // then. In between, what it plays is quiet enough to pass, and is
         // played at full scale: this must not go on.
-        assert!(!sources.gives_up_tripped(10, false, true, after(0)));
-        assert!(!sources.gives_up_tripped(20, false, true, after(100)), "each process for itself");
-        assert!(sources.gives_up_tripped(10, false, true, after(299)));
+        assert!(!sources.gives_up_tripped(10, None, false, true, after(0)));
+        assert!(!sources.gives_up_tripped(20, None, false, true, after(100)), "each process for itself");
+        assert!(sources.gives_up_tripped(10, None, false, true, after(299)));
 
         // Five minutes later one is not held against the process any more,
         // and the next one is the first again.
-        assert!(!sources.gives_up_tripped(20, false, true, after(400)));
-        assert!(!sources.gives_up_tripped(20, false, true, after(700)));
-        assert!(sources.gives_up_tripped(20, false, true, after(999)));
+        assert!(!sources.gives_up_tripped(20, None, false, true, after(400)));
+        assert!(!sources.gives_up_tripped(20, None, false, true, after(700)));
+        assert!(sources.gives_up_tripped(20, None, false, true, after(999)));
         // A time that runs backwards does not make anything forgotten.
-        assert!(!sources.gives_up_tripped(30, false, true, after(50)));
-        assert!(sources.gives_up_tripped(30, false, true, after(0)));
+        assert!(!sources.gives_up_tripped(30, None, false, true, after(50)));
+        assert!(sources.gives_up_tripped(30, None, false, true, after(0)));
     }
 
     #[test]
@@ -2276,19 +2387,19 @@ mod tests {
         play(&mut sources, 10);
         play(&mut sources, 20);
         let now = Instant::now();
-        assert!(!sources.gives_up_tripped(10, false, true, now));
-        assert!(!sources.gives_up_tripped(20, false, true, now));
+        assert!(!sources.gives_up_tripped(10, None, false, true, now));
+        assert!(!sources.gives_up_tripped(20, None, false, true, now));
         // The app of 10 leaves the boost and comes back with a new capture.
         sources.regain(&[bystander(10, 0.8), wanted(20, 1.5)]);
         carry_out(&mut sources);
         sources.regain(&[wanted(10, 1.5), wanted(20, 1.5)]);
         play(&mut sources, 10);
-        assert!(sources.gives_up_tripped(10, false, true, now + Duration::from_secs(60)));
+        assert!(sources.gives_up_tripped(10, None, false, true, now + Duration::from_secs(60)));
         // The boost of the device ends, and is set again: a new booster.
         sources.clear();
         sources.regroup(&[wanted(20, 1.5)], family(&[]));
         play(&mut sources, 20);
-        assert!(sources.gives_up_tripped(20, false, true, now + Duration::from_secs(120)));
+        assert!(sources.gives_up_tripped(20, None, false, true, now + Duration::from_secs(120)));
     }
 
     /// Arms the source of `pid` at `now` the way the engine does: asks
@@ -2529,26 +2640,166 @@ mod tests {
         assert!(!sources.marks(20) && !sources.covers(20));
     }
 
+    /// The candidates as the engine makes them of processes that all ask
+    /// for 150 %: wanted unless refused.
+    fn asking(sources: &Sources, pids: &[u32]) -> Vec<Candidate> {
+        let wanted = |pid: &u32| is_boosted(true, can_capture(*pid, false, &sources.refused()), 1.5, 1.0);
+        pids.iter().map(|pid| Candidate { pid: *pid, gain: 1.5, wanted: wanted(pid), blocked: false }).collect()
+    }
+
     #[test]
-    fn a_process_that_was_refused_stays_refused_until_its_last_session_is_gone() {
+    fn a_process_that_was_refused_stays_refused_while_it_runs() {
+        let now = Instant::now();
+        let after = |seconds: u64| now + Duration::from_secs(seconds);
+        // When the two processes were started, as Windows says for as long
+        // as they run.
+        let born = |pid: u32| Some(u64::from(pid) * 1000);
         let mut sources = sources(&[wanted(10, 1.5), wanted(20, 1.5)], &[]);
         assert_eq!(sources.refused(), []);
-        sources.refuse(10);
-        sources.refuse(10);
-        sources.refuse(20);
+        sources.refuse(10, born(10), true);
+        sources.refuse(10, born(10), true);
+        sources.refuse(20, born(20), true);
         assert_eq!(sources.refused(), [10, 20], "each once");
-        assert!(!can_capture(10, false, sources.refused()));
+        assert!(!can_capture(10, false, &sources.refused()));
         // Whatever becomes of the plan, or of the booster.
         sources.regain(&[bystander(10, 0.8), bystander(20, 0.8)]);
         sources.clear();
         assert_eq!(sources.refused(), [10, 20]);
-        // One session of 10 ends, and it has another: nothing changes. Then
-        // the last one of 20 ends.
-        sources.keep_refused(|pid| pid == 10);
+
+        // 10 plays one track after the other, with a session for each: its
+        // last session goes and a new one comes, every three seconds for
+        // hours. 20 keeps its session. Neither is named to a booster again,
+        // so nothing of them is captured, started or armed.
+        for track in 0..5000 {
+            sources.keep_refused(after(track * 3), |pid| pid == 20, born);
+            assert_eq!(sources.refused(), [10, 20], "track {track}: its session ended");
+            sources.keep_refused(after(track * 3 + 1), |_| true, born);
+            assert_eq!(sources.refused(), [10, 20], "track {track}: the next one came");
+            sources.regroup(&asking(&sources, &[10, 20]), family(&[]));
+            assert_eq!(sources.planned(), [], "track {track}");
+            assert!(!sources.start(10) && !sources.covers(10), "track {track}");
+        }
+        // Not after a long time without a session either: the process runs.
+        sources.keep_refused(after(20_000), |_| false, born);
+        sources.keep_refused(after(200_000), |_| false, born);
+        sources.keep_refused(after(200_001), |_| true, born);
+        assert_eq!(sources.refused(), [10, 20]);
+        // A process that is not refused is planned next to them.
+        sources.regroup(&asking(&sources, &[10, 20, 30]), family(&[]));
+        assert_eq!(sources.planned(), [source(30, 1.5, &[30])]);
+    }
+
+    #[test]
+    fn a_refusal_ends_with_its_process() {
+        let now = Instant::now();
+        let refused = || {
+            let mut sources = Sources::default();
+            sources.refuse(10, Some(1000), true);
+            sources.refuse(20, Some(2000), true);
+            sources
+        };
+        // 10 ends, and its sessions with it: nothing has its id any more.
+        let mut sources = refused();
+        sources.keep_refused(now, |pid| pid == 20, |pid| (pid == 20).then_some(2000));
+        assert_eq!(sources.refused(), [20]);
+        assert!(can_capture(10, false, &sources.refused()));
+
+        // Windows still knows 10 when its last session goes, and the note
+        // stays. The id is given to another process, which opens a session:
+        // that one is not the process that was refused, and is planned.
+        let mut sources = refused();
+        sources.keep_refused(now, |pid| pid == 20, |pid| Some(u64::from(pid) * 100));
+        assert_eq!(sources.refused(), [10, 20]);
+        let later = |pid: u32| Some(if pid == 10 { 7777 } else { u64::from(pid) * 100 });
+        sources.keep_refused(now, |_| true, later);
+        assert_eq!(sources.refused(), [20]);
+        sources.regroup(&asking(&sources, &[10, 20]), family(&[]));
+        assert_eq!(sources.planned(), [source(10, 1.5, &[10])]);
+
+        // Refused anew, the new process is the one that is noted.
+        sources.refuse(10, Some(7777), true);
+        sources.keep_refused(now, |_| true, later);
+        assert_eq!(sources.refused(), [20, 10]);
+        // And a note that is older than the process it would be taken for
+        // is replaced by a refusal, not kept in its place.
+        let mut sources = refused();
+        sources.refuse(10, Some(7777), true);
+        sources.keep_refused(now, |_| true, later);
+        assert_eq!(sources.refused(), [20, 10]);
+    }
+
+    #[test]
+    fn a_process_that_windows_tells_nothing_about_is_tried_again_after_a_long_rest() {
+        let now = Instant::now();
+        let after = |seconds: u64| now + Duration::from_secs(seconds);
+        // Nothing is asked about a process that was noted without it: the
+        // answer would have nothing to be compared with.
+        let unasked = |pid: u32| -> Option<u64> { panic!("asked about {pid}") };
+        let rest = REFUSAL_REST.as_secs();
+        assert_eq!(rest, 300);
+        assert!(REFUSAL_REST >= UNEXPLAINED_WINDOW);
+
+        let mut sources = Sources::default();
+        sources.refuse(10, None, true);
+        // With a session it stays refused, however long.
+        sources.keep_refused(after(100_000), |_| true, unasked);
         assert_eq!(sources.refused(), [10]);
-        assert!(can_capture(20, false, sources.refused()));
-        sources.keep_refused(|_| false);
+        // Its sessions come and go: no time without one is long enough.
+        let mut at = 100_000;
+        for track in 0..50 {
+            sources.keep_refused(after(at), |_| false, unasked);
+            at += rest - 1;
+            sources.keep_refused(after(at), |_| false, unasked);
+            sources.keep_refused(after(at), |_| true, unasked);
+            assert_eq!(sources.refused(), [10], "track {track}");
+            at += 10;
+        }
+        // Five minutes without any, and it may be another process by now:
+        // the next session is tried. Not a moment earlier.
+        sources.keep_refused(after(at), |_| false, unasked);
+        sources.keep_refused(after(at + rest) - Duration::from_millis(1), |_| false, unasked);
+        assert_eq!(sources.refused(), [10]);
+        sources.keep_refused(after(at + rest), |_| true, unasked);
         assert_eq!(sources.refused(), []);
+
+        // Refused when it had no session any more: 30 has most likely
+        // ended, and nothing would tell it from the next process with its
+        // id, so it is not noted at all. 10 is known by when it was
+        // started.
+        let mut sources = Sources::default();
+        sources.refuse(10, Some(1000), false);
+        sources.refuse(20, None, true);
+        sources.refuse(30, None, false);
+        assert_eq!(sources.refused(), [10, 20]);
+        // The rest counts from where the process was seen without a
+        // session.
+        let mut sources = Sources::default();
+        sources.refuse(10, None, true);
+        sources.keep_refused(after(1), |_| false, unasked);
+        sources.keep_refused(after(rest), |_| false, unasked);
+        assert_eq!(sources.refused(), [10], "a second short");
+        sources.keep_refused(after(rest + 1), |_| false, unasked);
+        assert_eq!(sources.refused(), []);
+    }
+
+    #[test]
+    fn a_trip_is_not_held_against_a_later_process_with_the_same_id() {
+        let now = Instant::now();
+        let mut sources = Sources::default();
+        // A process trips once, with nothing to explain it, and ends. The
+        // next one that gets its id trips for the first time.
+        assert!(!sources.gives_up_tripped(10, Some(1000), false, true, now));
+        assert!(!sources.gives_up_tripped(10, Some(7777), false, true, now));
+        // That one's second trip counts.
+        assert!(sources.gives_up_tripped(10, Some(7777), false, true, now));
+        // Where Windows does not say when one of the two was started, they
+        // are taken for the same process.
+        for (first, second) in [(None, Some(7777)), (Some(1000), None), (None, None)] {
+            let mut sources = Sources::default();
+            assert!(!sources.gives_up_tripped(10, first, false, true, now));
+            assert!(sources.gives_up_tripped(10, second, false, true, now), "{first:?}, {second:?}");
+        }
+        assert!(may_be_same(Some(1), Some(1)) && !may_be_same(Some(1), Some(2)));
     }
 
     /// A source of `pid` that is given up for all three reasons there are:
@@ -2562,11 +2813,14 @@ mod tests {
             assert!(arm_at(&mut sources, pid, now));
         }
         assert!(!sources.may_arm(pid, now));
-        assert!(!sources.gives_up_tripped(pid, false, true, now));
+        assert!(!sources.gives_up_tripped(pid, None, false, true, now));
         assert!(sources.fail(pid));
-        sources.refuse(pid);
+        sources.refuse(pid, Some(BORN), true);
         sources
     }
+
+    /// When the process of [`given_up`] was started.
+    const BORN: u64 = 1000;
 
     #[test]
     fn what_is_held_against_a_process_outlives_its_booster() {
@@ -2576,14 +2830,16 @@ mod tests {
         // answer. With a device above 100 % the next sync plans anew.
         sources.clear();
         assert_eq!(sources.refused(), [10], "or it would be captured again at once");
-        // And should the process be named again, because it closed its
-        // sessions and opened new ones, it has nothing left to spend.
-        sources.keep_refused(|_| false);
+        // Nor is it named again because it closed its sessions and opened
+        // new ones. And were it named, it has nothing left to spend.
+        sources.keep_refused(now, |_| false, |_| Some(BORN));
+        sources.keep_refused(now, |_| true, |_| Some(BORN));
+        assert_eq!(sources.refused(), [10]);
         sources.regroup(&[wanted(10, 1.5)], family(&[]));
         play(&mut sources, 10);
         assert!(arm_at(&mut sources, 10, now), "the first of a capture");
         assert!(!sources.may_arm(10, now), "its armings are counted still");
-        assert!(sources.gives_up_tripped(10, false, true, now), "and so is its trip");
+        assert!(sources.gives_up_tripped(10, None, false, true, now), "and so is its trip");
     }
 
     #[test]
@@ -2594,7 +2850,7 @@ mod tests {
         sources.clear();
         sources.forgive();
         assert_eq!(sources.refused(), []);
-        assert!(can_capture(10, false, sources.refused()));
+        assert!(can_capture(10, false, &sources.refused()));
         sources.regroup(&[wanted(10, 1.5)], family(&[]));
         play(&mut sources, 10);
         // It is an app that nothing ever happened to: armed again six
@@ -2604,15 +2860,15 @@ mod tests {
             assert!(arm_at(&mut sources, 10, now), "armed again: {again}");
         }
         assert!(!sources.may_arm(10, now));
-        assert!(!sources.gives_up_tripped(10, false, true, now));
-        assert!(sources.gives_up_tripped(10, false, true, now));
+        assert!(!sources.gives_up_tripped(10, None, false, true, now));
+        assert!(sources.gives_up_tripped(10, None, false, true, now));
 
         // Every process alike, and nothing but what was held against them:
         // what is planned and has started is for `clear` to end.
         let mut sources = self::sources(&[wanted(10, 1.5), wanted(20, 1.5)], &[]);
         arm(&mut sources, 10, marker(1.0), 1);
-        sources.refuse(20);
-        sources.refuse(30);
+        sources.refuse(20, Some(BORN), true);
+        sources.refuse(30, None, true);
         sources.forgive();
         assert_eq!(sources.refused(), []);
         assert_eq!(sources.started(), [live(10, &[10], Some(marker(1.0)))]);

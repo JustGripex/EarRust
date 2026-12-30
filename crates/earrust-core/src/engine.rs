@@ -9,7 +9,7 @@ use std::sync::{Arc, LazyLock};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
-use earrust_boost::{Booster, ProcessTable, Source};
+use earrust_boost::{Booster, ProcessTable, Source, process_started};
 use windows::Win32::Devices::FunctionDiscovery::PKEY_Device_FriendlyName;
 use windows::Win32::Foundation::{E_INVALIDARG, ERROR_TIMEOUT, PROPERTYKEY, S_OK};
 use windows::Win32::Media::Audio::Endpoints::{
@@ -259,10 +259,13 @@ impl AudioEngine {
     /// once when it never came down to its level in the half second after
     /// the booster took it over. Such an app plays by itself, at most at
     /// 1.0, and [`AudioEvent::AppsChanged`] says so. It stays like that
-    /// until all its sessions on the device are gone or until the boost is
-    /// switched off here: switched on again, every app is tried anew.
-    /// Nothing else brings it back, also not a booster that ends for
-    /// another reason.
+    /// until its process has ended or until the boost is switched off
+    /// here: switched on again, every app is tried anew. Nothing else
+    /// brings it back: not a booster that ends for another reason, and not
+    /// the app closing its sessions and opening new ones, which a player
+    /// may do for every track. Only of a process that Windows tells
+    /// nothing about, so that nobody knows whether it has ended, five
+    /// minutes without a session on the device are taken for its end.
     ///
     /// The sessions get their level back when the boost of the app ends and
     /// when the engine is dropped, but not when the process ends without
@@ -1025,6 +1028,9 @@ impl Device {
                 self.boost.levels.unpark(&session.key);
             }
             self.sessions.push(session);
+            // Before anything is planned with it: its process may be a new
+            // one with the id of one that was given up.
+            self.keep_refused();
         }
         listed || replaced.is_some()
     }
@@ -1060,8 +1066,16 @@ impl Device {
                 self.boost.levels.park(&session.key, level);
             }
         }
+        self.keep_refused();
+    }
+
+    /// Lets the processes be named to a booster again that were given up
+    /// and have ended, see [`Sources::keep_refused`]. To be called when a
+    /// session came or went.
+    fn keep_refused(&mut self) {
         let Self { sessions, boost, .. } = self;
-        boost.sources.keep_refused(|pid| sessions.iter().any(|s| s.pid == pid));
+        let has_session = |pid| sessions.iter().any(|s| s.pid == pid);
+        boost.sources.keep_refused(Instant::now(), has_session, process_started);
     }
 
     /// Whether a marker on this device is ours to recognize, to set and to
@@ -1083,7 +1097,7 @@ impl Device {
 
     /// Whether a booster can be asked for the process of a session.
     fn can_capture(&self, session: &Session) -> bool {
-        boost::can_capture(session.pid, session.is_system_sounds, self.boost.sources.refused())
+        boost::can_capture(session.pid, session.is_system_sounds, &self.boost.sources.refused())
             && !self.boost.elsewhere.contains(&session.pid)
     }
 
@@ -1514,7 +1528,7 @@ impl Device {
                 explained = boost::explains(pid, &covered, processes, lineage);
             }
         }
-        if self.boost.sources.gives_up_tripped(pid, explained, settled, Instant::now()) {
+        if self.boost.sources.gives_up_tripped(pid, process_started(pid), explained, settled, Instant::now()) {
             self.on_source_failed(pid);
         }
         true
@@ -1553,10 +1567,10 @@ impl Device {
         if !self.boost.sources.fail(pid) {
             return false;
         }
-        // Without a session there is nothing that would take it off the list.
-        if self.sessions.iter().any(|s| s.pid == pid) {
-            self.boost.sources.refuse(pid);
-        }
+        // Held against the process, with or without a session: what it
+        // plays next is the same app, see `Sources::keep_refused`.
+        let present = self.sessions.iter().any(|s| s.pid == pid);
+        self.boost.sources.refuse(pid, process_started(pid), present);
         true
     }
 
