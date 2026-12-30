@@ -235,12 +235,12 @@ impl AudioEngine {
     /// When a booster takes an app over for the first time, it is told the
     /// level that the sessions of the app had until then, and plays what
     /// still arrives at that level instead of leaving the app silent until
-    /// the new level has arrived; where it arrives, a few milliseconds are
-    /// missing. That holds for an app whose sessions were all at one level
-    /// of at least 0.05. In every other case, and whenever a booster takes
-    /// an app over again, after a session of the app went, came with
-    /// another level or was set by another program, the app is silent for
-    /// a moment: 120 to 160 ms where it was measured.
+    /// the new level has arrived; where it arrives, one to three
+    /// milliseconds are missing. That holds for an app whose sessions were
+    /// all at one level of at least 0.05. In every other case, and whenever
+    /// a booster takes an app over again, after a session of the app went,
+    /// came with another level or was set by another program, the app is
+    /// silent for a moment: 120 to 160 ms where it was measured.
     ///
     /// An app that its booster has to take over again more than six times
     /// in half a minute is not boosted any more. Taking it over for the
@@ -1461,9 +1461,10 @@ impl Device {
     /// looks for it: first among the sessions that are known, then among
     /// those that Windows has and that are not known here. If neither
     /// explains it, there is sound in the capture that nobody here can
-    /// hold at the marker. Then `settled`, which is whether the booster had
-    /// let the source through since it was armed, decides whether the
-    /// source is armed once more, see [`Sources::gives_up_tripped`].
+    /// hold at the marker. Then `settled`, which is whether the sound of
+    /// the source had been within its level for 50 ms in a row since it was
+    /// armed, decides whether the source is armed once more, see
+    /// [`Sources::gives_up_tripped`].
     fn on_source_tripped(&mut self, pid: u32, arming: u64, settled: bool) -> bool {
         if !self.boost.sources.trip(pid, arming) {
             return false;

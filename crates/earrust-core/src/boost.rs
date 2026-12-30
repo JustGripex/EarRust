@@ -954,10 +954,11 @@ impl Sources {
     /// carried sound that nobody here holds at the marker, and the booster
     /// only trips over the loudest of it: what stays below its threshold is
     /// played, a million times too loud. What becomes of the source depends
-    /// on `settled`, which says whether the booster had let it through
-    /// since it was armed, see [`earrust_boost::Event::Tripped`]:
+    /// on `settled`, which says whether 50 ms of its sound in a row had
+    /// been within its level since it was armed, see
+    /// [`earrust_boost::Event::Tripped`]:
     ///
-    /// - A source that was played is armed again, once. What was too loud
+    /// - A source that had settled is armed again, once. What was too loud
     ///   may be gone by now: a session that ended before anybody looked, or
     ///   a sample beyond what an app at its level is taken to play. Nothing
     ///   here can tell that from a session that is still there and not
@@ -967,11 +968,11 @@ impl Sources {
     ///   trips again before anything of it is heard. The second trip of
     ///   this kind within [`UNEXPLAINED_WINDOW`] gives the source up as one
     ///   whose capture failed: by then it is no accident.
-    /// - A source that was not played is given up at once. The booster has
-    ///   waited half a second for its sound to come down to the level,
-    ///   which is all the allowance there is for a level that Windows is
-    ///   late with. Arming it again would only wait again, with the app
-    ///   held at its marker and no copy of it to hear.
+    /// - A source that had not is given up at once. The booster has waited
+    ///   half a second for its sound to come down to the level and stay
+    ///   there, which is all the allowance there is for a level that
+    ///   Windows is late with. Arming it again would only wait again, with
+    ///   the app held at its marker and no copy of it to hear.
     ///
     /// All of this is held against the process, not against one capture of
     /// it: a source that was dropped and named again in between, or whose
