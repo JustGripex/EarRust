@@ -1262,8 +1262,17 @@ impl Device {
         let step = boost::step(source.armed, marker, held);
         match step {
             Step::Keep => return Ok(false),
-            Step::Arm(_) => {}
-            Step::Rearm(_) => self.stand_down(source.pid)?,
+            Step::Arm(_) | Step::Rearm(_) => {
+                if matches!(step, Step::Rearm(_)) {
+                    self.stand_down(source.pid)?;
+                }
+                // The booster does not play the source now. One that would
+                // be armed too often is left at that, and given up: what it
+                // covers gets its level back when all sources were seen to.
+                if !self.boost.sources.may_arm(source.pid, Instant::now()) {
+                    return Ok(self.on_source_failed(source.pid));
+                }
+            }
             Step::Rekey(marker) => {
                 // Before the first session has it: from here on the booster
                 // takes what arrives as captured at the larger of the two.
@@ -1686,10 +1695,11 @@ struct Session {
     /// Whether Windows holds a marker instead, see [`boost::marker`]:
     /// because a booster plays the app, or because it was found like that.
     marked: bool,
-    /// The marker that we wrote to this session, and that Windows holds as
-    /// far as we know. `None` while it is not marked, and for a marker that
-    /// was found: a booster is only told a marker that every session of its
-    /// source holds here.
+    /// The marker that Windows holds for this session as far as we know:
+    /// the one we wrote to it, or the one it was found with when it was
+    /// taken in. `None` while it is not marked, and for a session that
+    /// turned up at a marker later, which nobody is known to do. A booster
+    /// is only told a marker that every session of its source holds here.
     holds: Option<f32>,
     muted: bool,
     state: SessionState,
@@ -1802,10 +1812,16 @@ impl Session {
     /// one that is `known` for its app, or else the one that the marker
     /// carries, see [`boost::repair_level`]. Windows still holds the marker,
     /// until [`Device::sync_boost`] has run.
+    ///
+    /// The marker is kept as the one the session holds. If it is the very
+    /// one that a booster plays its source at, the session is a new one of
+    /// a boosted app that Windows gave the level of the others, and joins
+    /// them as it is, see [`boost::step`].
     fn repair(&mut self, known: Option<f32>) {
         // A stray session has the marker for its level, as it was read.
-        let level = boost::repair_level(known, self.level.volume());
-        (self.marked, self.holds) = (true, None);
+        let found = self.level.volume();
+        let level = boost::repair_level(known, found);
+        (self.marked, self.holds) = (true, Some(found));
         self.level = SessionLevel::default();
         self.level.observe(level);
     }

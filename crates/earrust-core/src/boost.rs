@@ -125,16 +125,23 @@ pub(crate) enum Step {
     /// counts on the larger of the two, and is at worst too quiet.
     Rekey(f32),
     /// The booster plays the source, but a session is not at the marker it
-    /// was told: a new one, or one that somebody else has set. Stop the
-    /// booster playing the source and wait until it has; then as for
-    /// [`Step::Arm`].
+    /// was told: a new one that came with another level, or one that
+    /// somebody else has set. Stop the booster playing the source and wait
+    /// until it has; then as for [`Step::Arm`].
     Rearm(f32),
 }
 
 /// Decides the [`Step`] for a source: `armed` is the marker that the booster
 /// was told, if it plays the source; `marker` the one that the sessions are
-/// to hold; `held` what was written to each of them, `None` for a session
-/// that holds anything else as far as we know.
+/// to hold; `held` the marker that each of them holds as far as we know,
+/// because it was written to it or because the session was found with it,
+/// and `None` for a session that holds anything else.
+///
+/// A session that is new to a source and holds exactly the marker the
+/// booster was told changes nothing: Windows gave it the level of the
+/// sessions the app had, it never was louder, and the booster divides it by
+/// the right number already. Stopping the source for it would be a gap in
+/// the sound for nothing.
 pub(crate) fn step(armed: Option<f32>, marker: f32, held: impl IntoIterator<Item = Option<f32>>) -> Step {
     let Some(armed) = armed else { return Step::Arm(marker) };
     if !held.into_iter().all(|held| held == Some(armed)) {
@@ -156,6 +163,13 @@ const STRIKE_WINDOW: Duration = Duration::from_secs(10);
 /// How long a trip that nothing explains is held against its process, see
 /// [`Sources::gives_up_tripped`].
 const UNEXPLAINED_WINDOW: Duration = Duration::from_secs(300);
+
+/// How often within [`ARMING_WINDOW`] the source of a process may be armed,
+/// see [`Sources::may_arm`].
+const ARMINGS: usize = 6;
+
+/// The time in which [`ARMINGS`] count.
+const ARMING_WINDOW: Duration = Duration::from_secs(30);
 
 /// What the host of the engine has said about the boost.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -602,6 +616,9 @@ pub(crate) struct Sources {
     /// The processes whose source tripped lately with nothing to explain
     /// it, and when, see [`Sources::gives_up_tripped`].
     unexplained: Vec<(u32, Instant)>,
+    /// The processes whose source was armed lately, once for each time,
+    /// see [`Sources::may_arm`].
+    armings: Vec<(u32, Instant)>,
 }
 
 #[derive(Debug)]
@@ -730,6 +747,32 @@ impl Sources {
         }
     }
 
+    /// Whether the source `pid` may be armed at `now`, which is then counted
+    /// as an arming: not when it was armed [`ARMINGS`] times within
+    /// [`ARMING_WINDOW`] already. Then the source is to be given up as one
+    /// whose capture failed.
+    ///
+    /// Every arming is a gap of a fifth of a second in the sound of the
+    /// app, and a moment in which the booster takes a level on trust. A
+    /// source is armed again for a session that came or went, for a level
+    /// from outside, for a trip. Each has its reason, and none of them says
+    /// how often it may come: a session that somebody else keeps setting,
+    /// or an app that opens and closes sessions all the time, would have
+    /// the source armed without end. Whatever the reason, so many in so
+    /// short a time mean that this app cannot be held at a marker, and it
+    /// is better off playing by itself.
+    ///
+    /// Counted for the process, not for one capture of it, as in
+    /// [`Self::gives_up_tripped`].
+    pub(crate) fn may_arm(&mut self, pid: u32, now: Instant) -> bool {
+        self.armings.retain(|(_, at)| now.saturating_duration_since(*at) < ARMING_WINDOW);
+        if self.armings.iter().filter(|(process, _)| *process == pid).count() >= ARMINGS {
+            return false;
+        }
+        self.armings.push((pid, now));
+        true
+    }
+
     /// The booster was told that the sessions of the source `pid`, which it
     /// plays, move to `marker`. It is the same arming as before.
     pub(crate) fn rekey(&mut self, pid: u32, marker: f32) {
@@ -832,7 +875,7 @@ impl Sources {
 
     /// The booster is gone: nothing is planned, nothing has started and
     /// nothing is left to stop. What is held against a process stays, see
-    /// [`Self::gives_up_tripped`].
+    /// [`Self::gives_up_tripped`] and [`Self::may_arm`].
     pub(crate) fn clear(&mut self) {
         self.grouped.clear();
         self.looked_up = false;
@@ -1020,6 +1063,22 @@ mod tests {
         let new = marker(0.8);
         assert_eq!(step(Some(k), new, [Some(k), None]), Step::Rearm(new));
         assert_eq!(step(Some(k), new, [Some(new), Some(new)]), Step::Rearm(new), "written before it was told");
+    }
+
+    #[test]
+    fn a_session_that_turns_up_at_the_marker_of_its_source_is_taken_in_without_a_gap() {
+        let k = marker(0.5);
+        // A boosted app opens another session. Windows gives it the level
+        // that the app had last, which is the marker its sessions hold.
+        assert_eq!(step(Some(k), k, [Some(k), Some(k)]), Step::Keep);
+        // It may ask for another marker with the level it is repaired to,
+        // which is told and written like any other change.
+        let new = marker(0.3);
+        assert_eq!(step(Some(k), new, [Some(k), Some(k)]), Step::Rekey(new));
+        // One that turns up at a marker from another day is not the same.
+        assert_eq!(step(Some(k), k, [Some(k), Some(marker(0.8))]), Step::Rearm(k));
+        // Nor is one that turns up at a level of its own.
+        assert_eq!(step(Some(k), k, [Some(k), None]), Step::Rearm(k));
     }
 
     #[test]
@@ -1740,6 +1799,54 @@ mod tests {
         sources.regroup(&[wanted(20, 1.5)], family(&[]));
         play(&mut sources, 20);
         assert!(sources.gives_up_tripped(20, false, now + Duration::from_secs(120)));
+    }
+
+    #[test]
+    fn a_source_is_armed_six_times_in_half_a_minute_and_no_more() {
+        let mut sources = sources(&[wanted(10, 1.5), wanted(20, 1.5)], &[]);
+        play(&mut sources, 10);
+        play(&mut sources, 20);
+        let start = Instant::now();
+        let after = |millis| start + Duration::from_millis(millis);
+        // The device is boosted, and somebody drags the slider of an app in
+        // another mixer. Every step is a level from outside: the source is
+        // stopped, the session brought back to its marker, the source armed.
+        for step in 0..6 {
+            assert!(sources.may_arm(10, after(step * 100)), "{step}");
+        }
+        assert!(!sources.may_arm(10, after(600)), "the seventh: the other mixer wins");
+        assert!(sources.may_arm(20, after(600)), "each process for itself");
+        // What was refused is no arming, and nothing is forgotten early.
+        assert!(!sources.may_arm(10, after(29_999)));
+        assert!(sources.may_arm(10, after(30_000)), "the first is half a minute old");
+        assert!(!sources.may_arm(10, after(30_001)));
+
+        // Now and then is what armings are for.
+        for seconds in (0..300).step_by(6) {
+            assert!(sources.may_arm(30, after(seconds * 1000)), "{seconds} s");
+        }
+    }
+
+    #[test]
+    fn armings_are_counted_for_the_process_whatever_becomes_of_its_source() {
+        let mut sources = sources(&[wanted(10, 1.5)], &[]);
+        let now = Instant::now();
+        // An app whose sessions come and go, and its source with them.
+        for _ in 0..3 {
+            play(&mut sources, 10);
+            assert!(sources.may_arm(10, now));
+            sources.regain(&[]);
+            sources.regain(&[wanted(10, 1.5)]);
+        }
+        // Or the whole boost of the device.
+        for _ in 0..3 {
+            play(&mut sources, 10);
+            assert!(sources.may_arm(10, now));
+            sources.clear();
+            sources.regroup(&[wanted(10, 1.5)], family(&[]));
+        }
+        play(&mut sources, 10);
+        assert!(!sources.may_arm(10, now));
     }
 
     #[test]
