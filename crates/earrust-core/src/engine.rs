@@ -240,15 +240,16 @@ impl AudioEngine {
     /// its way to the device: 26 to 36 ms on the one computer where it was
     /// measured. Where the new level arrives in the sound, one to three
     /// milliseconds are missing, and for a tenth of a second from there the
-    /// copy is held to twice the loudness the app had right before it, so
-    /// that a sound which sets in much louder is too quiet at first. That
-    /// holds for an app whose sessions were all at one level of at least
-    /// 0.5. In every other case, and whenever a booster takes an app over
-    /// again, after a session of the app went, came with another level or
-    /// was set by another program, the app is silent for a moment, about a
-    /// fifth of a second. That is an estimate: it was 120 to 160 ms where
-    /// it was measured, with a wait in the booster that was 50 ms shorter
-    /// than it is now.
+    /// copy is held to twice the loudness the app had right before it, or
+    /// to half of full scale where that is more, so that a sound which sets
+    /// in louder than both is too quiet at first: by 6 dB at the most while
+    /// the app stays within full scale. That holds for an app whose
+    /// sessions were all at one level of at least 0.5. In every other case,
+    /// and whenever a booster takes an app over again, after a session of
+    /// the app went, came with another level or was set by another
+    /// program, the app is silent for a moment, about a fifth of a second.
+    /// That is an estimate: it was 120 to 160 ms where it was measured,
+    /// with a wait in the booster that was 50 ms shorter than it is now.
     ///
     /// An app that its booster has to take over again more than six times
     /// in half a minute is not boosted any more. Taking it over for the

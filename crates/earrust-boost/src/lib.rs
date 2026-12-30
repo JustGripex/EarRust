@@ -210,12 +210,25 @@ pub const MAX_GAIN: f32 = 4.0;
 /// - Sound at the level before is told from sound at the level of the
 ///   source by being louder than that level allows. The quietest sound an
 ///   app makes is not: the noise floor of 16 bits, about 3e-5 of full
-///   scale, is within the bounds of a level of two millionths once the
-///   level before is below about 0.27. Left over where loud sound stops,
-///   it is taken for the level of the source arriving, and played at one
-///   over that: from a level before of 0.1 it arrives as 3e-6 and leaves
-///   1.5 times as loud as full scale, before the gain. At this level it
-///   arrives as 1.5e-5, which no such level allows.
+///   scale, is within the bounds of the level of the source once the level
+///   before is low enough. With the levels that the engine of this
+///   workspace arms at, a millionth times one plus the level before, that
+///   is below about 0.15. Left over where loud sound stops, such a floor
+///   does not show the level before any more: it counts towards the wait
+///   like sound at the level of the source, and where it is as loud as
+///   that level is expected, see [`Booster::arm`], it is taken for it at
+///   once. Either way it is played at one over the level of the source:
+///   from a level before of 0.1 it arrives as 3e-6, and that makes 2.8
+///   times full scale of it, before the gain. At this level it arrives as
+///   1.5e-5, where the bounds end at 6e-6.
+///
+///   That is the floor of an app that plays 16 bits at full volume. One
+///   that has a volume of its own may have a lower one: at 0.3 of it the
+///   floor arrives as 4.6e-6 from this level, which is within the bounds.
+///   This limit does not keep that out. What keeps it from being taken
+///   for the level at once is that the level is expected no higher than
+///   twice where an app at full scale has it, 3e-6 here; what is left is
+///   such a floor lasting for the whole wait before the level is there.
 ///
 /// The owner of a booster tells it no lower level, and a booster takes
 /// none.
@@ -434,11 +447,12 @@ impl Booster {
     /// `level` arrives:
     /// 2 ms within the bounds that follow sound beyond them, and are as loud
     /// as the two levels predict from the 50 ms before, to 60 dB below and
-    /// 6 dB above. From the first of those it plays at the gain over
-    /// `level` without a further wait, rising to it over 1 ms. What it had
-    /// played of them by the time it had seen all of them is a hole: the
-    /// part that arrived in an earlier packet, so less than 2 ms, and
-    /// nothing where all of them arrive in one packet.
+    /// 6 dB above. An app that was louder than full scale in those 50 ms is
+    /// taken to have been at full scale. From the first of those it plays
+    /// at the gain over `level` without a further wait, rising to it over
+    /// 1 ms. What it had played of them by the time it had seen all of them
+    /// is a hole: the part that arrived in an earlier packet, so less than
+    /// 2 ms, and nothing where all of them arrive in one packet.
     ///
     /// The wait of 100 ms goes on meanwhile, and is no shorter for this. Until
     /// it is over, sound beyond the bounds of `level` does not trip the
@@ -450,15 +464,17 @@ impl Booster {
     ///
     /// Until that wait is over, 2 ms are all that says that `level` has
     /// arrived, so nothing is played louder than twice the loudest sample
-    /// of the 50 ms before them, times the gain: a packet that would be is
-    /// turned down as a whole.
+    /// of the 50 ms before them, or than half of full scale where that is
+    /// more, times the gain: a packet that would be is turned down as a
+    /// whole. That is never more than twice full scale.
     ///
-    /// `from` is gone by for one second after this call at the most, by the
-    /// clock. The wait counts what was captured, and a capture whose app
-    /// pauses may deliver nothing, so that it would stay in force until
-    /// sound returns. After the second the source is one that was told no
-    /// `from`: if it still played at the gain over `from`, that fades out,
-    /// and it waits in silence.
+    /// `from` is gone by for one second at the most, by the clock. The
+    /// second begins when the thread of the booster has taken this call in
+    /// and emptied the capture, not with the call. The wait counts what was
+    /// captured, and a capture whose app pauses may deliver nothing, so
+    /// that it would stay in force until sound returns. After the second
+    /// the source is one that was told no `from`: if it still played at the
+    /// gain over `from`, that fades out, and it waits in silence.
     ///
     /// Give it only when all of this holds, and `None` in every other case:
     ///
@@ -477,15 +493,20 @@ impl Booster {
     ///
     /// - Sound at `from` that stops hard into a noise floor above zero is
     ///   taken for `level` arriving, and that floor is played at the gain
-    ///   over `level` until the level really arrives: at most 6 dB louder
-    ///   than the loudest sample of the 50 ms before, until the wait is
-    ///   over. If the app gets loud again before then, that is played at
-    ///   the gain over `from` again.
-    /// - Sound that gets more than twice as loud as it was in the 50 ms
-    ///   before `level` arrived is held to twice of that until the wait is
-    ///   over, so for up to 100 ms. Where it gets that loud in the 2 ms in
-    ///   which `level` arrives, the booster does not see the level arrive,
-    ///   and nothing of the source is heard until the wait is over.
+    ///   over `level` until the level really arrives. Where it was taken
+    ///   for it, it is at most 6 dB louder than the loudest sample of the
+    ///   50 ms before. A floor that grows after that is played as loud as
+    ///   half of full scale, times the gain, also where the app was far
+    ///   quieter than that, until the wait is over. If the app gets loud
+    ///   again before then, that is played at the gain over `from` again.
+    /// - Sound that gets louder than half of full scale, and more than
+    ///   twice as loud as it was in the 50 ms before `level` arrived, is
+    ///   held to the larger of the two until the wait is over, so for up
+    ///   to 100 ms: an onset at full scale after something quiet is 6 dB
+    ///   down for that long. Where the sound gets more than twice as loud
+    ///   in the 2 ms in which `level` arrives, or the app is beyond twice
+    ///   full scale there, the booster does not see the level arrive, and
+    ///   nothing of the source is heard until the wait is over.
     /// - A session that never arrives at `level` is played next to itself
     ///   until the source trips, half a second of captured time after this
     ///   call. Without `from` it was heard on its own for that long.
