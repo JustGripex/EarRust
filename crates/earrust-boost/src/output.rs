@@ -146,7 +146,15 @@ impl Output {
 
     /// Fills the room in the buffer with the next part of the mix. An error
     /// means that the stream has ended: the device is gone or was set up anew.
-    pub(crate) fn fill(&mut self, mixer: &mut Mixer) -> windows::core::Result<()> {
+    ///
+    /// `stopped` is asked once more right before anything is handed to the
+    /// device, and silence is handed over if it says yes: see where the
+    /// thread asks the same before it calls this.
+    pub(crate) fn fill(
+        &mut self,
+        mixer: &mut Mixer,
+        stopped: impl Fn() -> bool,
+    ) -> windows::core::Result<()> {
         // SAFETY: plain COM calls on live objects. The buffer is only written
         // between GetBuffer and ReleaseBuffer, it has room for `free` frames
         // of the stream's format, and `staging` holds at least as many because
@@ -161,7 +169,7 @@ impl Output {
             let staged = &mut self.staging[..free as usize * self.format.channels];
             let silent = mixer.render(staged);
             let data = self.render.GetBuffer(free)?;
-            if silent || data.is_null() {
+            if silent || data.is_null() || stopped() {
                 // Tells Windows that nothing needs to be mixed in or played.
                 self.render
                     .ReleaseBuffer(free, AUDCLNT_BUFFERFLAGS_SILENT.0 as u32)

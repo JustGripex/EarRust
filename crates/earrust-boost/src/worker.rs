@@ -7,7 +7,7 @@ use std::sync::{Mutex, MutexGuard, PoisonError, mpsc};
 use std::time::Instant;
 
 use windows::Win32::Foundation::{HANDLE, WAIT_FAILED};
-use windows::Win32::System::Threading::WaitForMultipleObjects;
+use windows::Win32::System::Threading::{SetEvent, WaitForMultipleObjects};
 
 use crate::capture::{Capture, Opening, Packet};
 use crate::intake::{Intake, Taken};
@@ -106,6 +106,28 @@ impl Drop for Closing<'_> {
     }
 }
 
+/// Tells the owner that the thread has stopped playing when it ends without
+/// having been asked to, however it ends.
+///
+/// From a guard, so that it is also said when the thread panics where a
+/// panic unwinds. Otherwise the owner would go on holding the sessions of
+/// the apps at a level nobody hears, with nobody left to play them. Where a
+/// panic ends the program, nothing is said here and nothing has to be.
+struct Farewell<'a> {
+    on_event: &'a dyn Fn(Event),
+    /// Whether the owner has been told that the stream is open, and has not
+    /// asked for its end.
+    owed: bool,
+}
+
+impl Drop for Farewell<'_> {
+    fn drop(&mut self) {
+        if self.owed {
+            (self.on_event)(Event::Stopped);
+        }
+    }
+}
+
 /// Thread body: opens the device, reports the outcome through `opened`, then
 /// plays until told to stop or until the stream ends by itself.
 pub(crate) fn run(
@@ -140,15 +162,20 @@ pub(crate) fn run(
             return;
         }
     };
+    // Declared before the worker, so dropped after it: the stream and the
+    // captures are closed before anybody hears of the end, and whoever is
+    // told that nothing is played any more can rely on it.
+    let mut farewell = Farewell {
+        on_event: &on_event,
+        owed: false,
+    };
     let mut worker = Worker::new(output, &on_event);
     let _ = opened.send(Ok(()));
+    farewell.owed = true;
     let ended = worker.play(shared, wake);
-    // The stream and the captures are closed before anybody hears of the end:
-    // whoever is told that nothing is played any more can rely on it.
     drop(worker);
-    if ended.is_err() {
-        on_event(Event::Stopped);
-    }
+    // Asked to stop, there is nobody to tell.
+    farewell.owed = ended.is_err();
 }
 
 /// What a packet of a source brought with it.
@@ -244,6 +271,93 @@ impl Feed {
     }
 }
 
+/// What the sound of a source is taken from: its capture, or what stands in
+/// for one in a test.
+pub(crate) trait Tap {
+    /// Hands everything that waits to `take`, see [`Capture::drain`].
+    fn drain(&mut self, scratch: &mut [f32], take: impl FnMut(Packet))
+    -> windows::core::Result<()>;
+}
+
+impl Tap for Capture {
+    fn drain(
+        &mut self,
+        scratch: &mut [f32],
+        take: impl FnMut(Packet),
+    ) -> windows::core::Result<()> {
+        Capture::drain(self, scratch, take)
+    }
+}
+
+/// Arms a source whose capture is open, see [`Feed::arm`]. An error is that
+/// of the capture, of which nothing can be said any more.
+///
+/// What waits in the capture at this moment is thrown away first. It was
+/// captured before the thread heard of the arming, and how long before
+/// nobody knows: a thread that was held up for longer than the wait after
+/// arming would count sound from before the sessions were turned down as the
+/// wait, and take what follows it for sound at the level it was told. From
+/// here on everything that is taken was captured after this moment, which is
+/// after the owner wrote the level.
+fn arm_open(
+    feed: &mut Feed,
+    tap: &mut impl Tap,
+    level: f32,
+    mixer: &mut Mixer,
+    scratch: &mut [f32],
+) -> windows::core::Result<()> {
+    // One go empties it: a capture holds far fewer packets than one go takes.
+    tap.drain(scratch, |_| {})?;
+    feed.arm(level, mixer);
+    Ok(())
+}
+
+/// Hands what a capture has delivered to its source, for as long as
+/// `stopped` does not say that the booster is to play nothing more.
+///
+/// That is asked before every packet. The owner gives up on a thread that
+/// does not end in time, and gives the sessions their level back. Should the
+/// thread come to itself in here afterwards, what it takes next is the app
+/// at its own level, and must not reach the mix.
+fn drain_into(
+    feed: &mut Feed,
+    tap: &mut impl Tap,
+    mixer: &mut Mixer,
+    scratch: &mut [f32],
+    stopped: impl Fn() -> bool,
+) -> windows::core::Result<News> {
+    let mut news = News::default();
+    tap.drain(scratch, |packet| {
+        if stopped() {
+            return;
+        }
+        match packet {
+            Packet::Sound(stereo) => {
+                let brought = feed.sound(stereo, mixer);
+                news.started |= brought.started;
+                news.tripped |= brought.tripped;
+            }
+            Packet::Silence(frames) => feed.silence(frames, mixer),
+        }
+    })?;
+    Ok(news)
+}
+
+/// Takes the first of `waiting` out for which `poll` has an answer, with
+/// the answer. Those behind it are not asked: an answer that is taken has to
+/// be dealt with, and one is dealt with at a time.
+fn take_answered<W, A>(
+    waiting: &mut Vec<W>,
+    mut poll: impl FnMut(&W) -> Option<A>,
+) -> Option<(W, A)> {
+    for at in 0..waiting.len() {
+        if let Some(answer) = poll(&waiting[at]) {
+            return Some((waiting.swap_remove(at), answer));
+        }
+    }
+    None
+}
+
 /// A source whose capture is open.
 struct Playing {
     feed: Feed,
@@ -314,9 +428,23 @@ impl<'a> Worker<'a> {
             for command in passes(shared.take()) {
                 self.apply(command);
             }
-            self.finish_openings();
-            self.drain_captures();
-            self.output.fill(&mut self.mixer)?;
+            if self.finish_opening() {
+                // The next one in the next turn, and at once. Setting up a
+                // capture takes Windows a while, and with several in one
+                // turn the owner would wait too long for an answer to what
+                // it says meanwhile.
+                // SAFETY: the handle is owned by a live value. Should the
+                // signal fail, the next turn comes a moment later.
+                let _ = unsafe { SetEvent(events[0]) };
+            }
+            let stopped = || shared.stopped();
+            self.drain_captures(stopped);
+            // Asked again: a thread that was held up until its owner gave up
+            // on it must not write to the device what it has in the mix.
+            if stopped() {
+                return Ok(());
+            }
+            self.output.fill(&mut self.mixer, stopped)?;
         }
     }
 
@@ -325,6 +453,8 @@ impl<'a> Worker<'a> {
             playing,
             waiting,
             mixer,
+            scratch,
+            on_event,
             ..
         } = self;
         match command {
@@ -332,8 +462,17 @@ impl<'a> Worker<'a> {
             // A process that no list names any more is told nothing: what
             // was said about it was said about a source that is gone.
             Command::Arm { pid, level } => {
-                if let Some(feed) = feed_of(playing, waiting, pid) {
-                    feed.arm(level, mixer);
+                if let Some(at) = playing.iter().position(|source| source.feed.pid == pid) {
+                    let Playing { feed, capture } = &mut playing[at];
+                    if arm_open(feed, capture, level, mixer, scratch).is_err() {
+                        // As when it breaks while it is drained.
+                        playing.swap_remove(at);
+                        mixer.remove(pid);
+                        on_event(Event::Failed { pid });
+                    }
+                } else if let Some(source) = waiting.iter_mut().find(|s| s.feed.pid == pid) {
+                    // Its capture is not open, so nothing waits in it.
+                    source.feed.arm(level, mixer);
                 }
             }
             Command::Rekey { pid, level } => {
@@ -396,26 +535,26 @@ impl<'a> Worker<'a> {
         }
     }
 
-    /// Takes over the captures that Windows has delivered meanwhile.
-    fn finish_openings(&mut self) {
+    /// Takes over one capture that Windows has delivered meanwhile. Returns
+    /// whether there was one, after which more may wait.
+    fn finish_opening(&mut self) -> bool {
         let (now, sample_rate) = (Instant::now(), self.output.format().sample_rate);
-        let mut at = 0;
-        while at < self.waiting.len() {
-            let Some(opened) = self.waiting[at].opening.poll(sample_rate, now) else {
-                at += 1;
-                continue;
-            };
-            let Waiting { mut feed, .. } = self.waiting.swap_remove(at);
-            match opened {
-                // Nobody is told yet: that the capture is open does not say
-                // that the process can be heard through it.
-                Ok(capture) => self.playing.push(Playing { feed, capture }),
-                Err(_) => {
-                    feed.disarm(&mut self.mixer);
-                    (self.on_event)(Event::Failed { pid: feed.pid });
-                }
+        let answered = take_answered(&mut self.waiting, |source| {
+            source.opening.poll(sample_rate, now)
+        });
+        let Some((Waiting { mut feed, .. }, opened)) = answered else {
+            return false;
+        };
+        match opened {
+            // Nobody is told yet: that the capture is open does not say
+            // that the process can be heard through it.
+            Ok(capture) => self.playing.push(Playing { feed, capture }),
+            Err(_) => {
+                feed.disarm(&mut self.mixer);
+                (self.on_event)(Event::Failed { pid: feed.pid });
             }
         }
+        true
     }
 
     /// Hands what the captures have delivered to their sources, and tells
@@ -427,7 +566,7 @@ impl<'a> Worker<'a> {
     /// silence: of protected content, or of a process whose sound comes from
     /// a process that the capture does not carry. Told too early, the owner
     /// would turn down an app that nobody plays in its place.
-    fn drain_captures(&mut self) {
+    fn drain_captures(&mut self, stopped: impl Fn() -> bool) {
         let Self {
             playing,
             mixer,
@@ -438,22 +577,13 @@ impl<'a> Worker<'a> {
         playing.retain_mut(|source| {
             let Playing { feed, capture } = source;
             let pid = feed.pid;
-            let mut news = News::default();
-            let drained = capture.drain(scratch, |packet| match packet {
-                Packet::Sound(stereo) => {
-                    let brought = feed.sound(stereo, mixer);
-                    news.started |= brought.started;
-                    news.tripped |= brought.tripped;
-                }
-                Packet::Silence(frames) => feed.silence(frames, mixer),
-            });
-            if drained.is_err() {
+            let Ok(news) = drain_into(feed, capture, mixer, scratch, &stopped) else {
                 // Cut, with what still fades out: nothing says what a
                 // capture that broke delivered last.
                 mixer.remove(pid);
                 on_event(Event::Failed { pid });
                 return false;
-            }
+            };
             if news.started {
                 on_event(Event::Started { pid });
             }
@@ -516,6 +646,8 @@ fn distinct(sources: &[Source]) -> impl Iterator<Item = Source> {
 
 #[cfg(test)]
 mod tests {
+    use windows::Win32::Foundation::E_UNEXPECTED;
+
     use super::*;
     use crate::limiter::CEILING;
 
@@ -956,10 +1088,188 @@ mod tests {
         assert!(close(stage.round(0.1 * LEVEL).1[0], 0.1));
     }
 
+    /// Stands in for a capture: what waits in it, oldest first.
+    #[derive(Default)]
+    struct Backlog {
+        waiting: Vec<Vec<f32>>,
+        broken: bool,
+    }
+
+    impl Backlog {
+        /// Lets `packets` packets arrive in which every sample is `value`.
+        fn arrive(&mut self, packets: usize, value: f32) {
+            let packet = vec![value; PERIOD * 2];
+            self.waiting.extend(std::iter::repeat_n(packet, packets));
+        }
+    }
+
+    impl Tap for Backlog {
+        fn drain(
+            &mut self,
+            _scratch: &mut [f32],
+            mut take: impl FnMut(Packet),
+        ) -> windows::core::Result<()> {
+            if self.broken {
+                return Err(windows::core::Error::from(E_UNEXPECTED));
+            }
+            for mut packet in self.waiting.drain(..) {
+                take(Packet::Sound(&mut packet));
+            }
+            Ok(())
+        }
+    }
+
+    impl Stage {
+        /// Takes what waits in a capture, as the thread does in one turn, and
+        /// lets the device take its share once.
+        fn turn(&mut self, tap: &mut Backlog, stopped: bool) -> (News, Vec<f32>) {
+            let (feed, mixer) = (&mut self.feed, &mut self.mixer);
+            let news = drain_into(feed, tap, mixer, &mut [], || stopped).unwrap();
+            let mut out = vec![9.0; PERIOD * 2];
+            self.mixer.render(&mut out);
+            (news, out)
+        }
+
+        /// Lets `packets` packets arrive one by one, a turn for each, and
+        /// returns whether one of them tripped the source and what was played.
+        fn turns(&mut self, tap: &mut Backlog, packets: usize, value: f32) -> (bool, Vec<f32>) {
+            let (mut tripped, mut heard) = (false, Vec::new());
+            for _ in 0..packets {
+                tap.arrive(1, value);
+                let (news, out) = self.turn(tap, false);
+                tripped |= news.tripped;
+                heard.extend(out);
+            }
+            (tripped, heard)
+        }
+    }
+
     #[test]
-    fn a_source_is_never_louder_while_its_sessions_change_their_level() {
+    fn what_waits_in_a_capture_when_its_source_is_armed_is_thrown_away() {
+        // The thread was held up for 300 ms, twice the wait after arming.
+        // All that time the app played at its own level into the capture,
+        // then its sessions were turned down, and now the thread hears of
+        // the arming.
+        let (mut stage, mut tap) = (Stage::new(1.5), Backlog::default());
+        tap.arrive(2 * SETTLE, 0.5);
+        arm_open(&mut stage.feed, &mut tap, LEVEL, &mut stage.mixer, &mut []).unwrap();
+        assert!(tap.waiting.is_empty());
+
+        // What arrives from here on was captured at the level, and the wait
+        // counts from here.
+        let (tripped, heard) = stage.turns(&mut tap, SETTLE, 0.2 * LEVEL);
+        assert!(!tripped && silent(&heard));
+        let (tripped, heard) = stage.turns(&mut tap, WARM + 4, 0.2 * LEVEL);
+        assert!(!tripped);
+        assert!(heard.iter().all(|sample| (0.0..=0.3001).contains(sample)));
+        assert!(close(heard[heard.len() - 1], 0.3));
+    }
+
+    #[test]
+    fn without_that_the_old_sound_would_pass_for_the_wait_and_reach_the_gate() {
+        // The same, armed as a source is whose capture holds nothing. It is
+        // the gate that saves this one, which is not what a gate is for:
+        // what of the old sound is quiet enough would be played.
+        let (mut stage, mut tap) = (Stage::new(1.5), Backlog::default());
+        tap.arrive(2 * SETTLE, 0.5);
+        stage.arm(LEVEL);
+        let (news, heard) = stage.turn(&mut tap, false);
+        assert!(news.tripped, "the wait was used up by sound from before");
+        assert!(silent(&heard));
+    }
+
+    #[test]
+    fn a_capture_that_breaks_while_its_source_is_armed_arms_nothing() {
+        let (mut stage, mut tap) = (Stage::new(1.5), Backlog::default());
+        tap.broken = true;
+        assert!(arm_open(&mut stage.feed, &mut tap, LEVEL, &mut stage.mixer, &mut []).is_err());
+        // Nobody knows what waits in it, so nothing of it is played.
+        tap.broken = false;
+        let (tripped, heard) = stage.turns(&mut tap, SETTLE + WARM, 0.2 * LEVEL);
+        assert!(!tripped && silent(&heard));
+    }
+
+    #[test]
+    fn a_booster_that_was_told_to_stop_takes_nothing_more_into_the_mix() {
+        let (mut stage, mut tap) = (Stage::playing(2.0, 0.2), Backlog::default());
+        let (_, heard) = stage.turns(&mut tap, 4, 0.2 * LEVEL);
+        assert!(close(heard[heard.len() - 1], 0.4));
+
+        // Its owner gave up waiting for the thread and gave the sessions
+        // their level back. The thread comes to itself in the middle of a
+        // turn: what waits is the app at its own level.
+        tap.arrive(4, 0.2);
+        let (news, mut heard) = stage.turn(&mut tap, true);
+        assert_eq!(news, News::default(), "not even looked at");
+        // Taken out all the same, so that the capture does not run full.
+        assert!(tap.waiting.is_empty());
+        // What the mix held from before runs out, and nothing follows it:
+        // a hundred thousandth of those packets would be at the ceiling.
+        heard.extend(stage.turn(&mut tap, true).1);
+        heard.extend(stage.turn(&mut tap, true).1);
+        assert!(heard.iter().all(|sample| (0.0..=0.4001).contains(sample)));
+        assert!(silent(&stage.turn(&mut tap, true).1));
+        // Asked, the same packets trip the source instead, as they should.
+        stage.arm(LEVEL);
+        stage.turns(&mut tap, SETTLE, 0.2 * LEVEL);
+        tap.arrive(4, 0.2);
+        assert!(stage.turn(&mut tap, false).0.tripped);
+    }
+
+    #[test]
+    fn one_capture_is_taken_over_at_a_time() {
+        // Three captures that Windows has delivered, and one it has not.
+        let mut waiting = vec![(1, None), (2, Some("a")), (3, Some("b")), (4, Some("c"))];
+        let asked = std::cell::RefCell::new(Vec::new());
+        let poll = |source: &(u32, Option<&'static str>)| {
+            asked.borrow_mut().push(source.0);
+            source.1
+        };
+        assert_eq!(
+            take_answered(&mut waiting, poll),
+            Some(((2, Some("a")), "a"))
+        );
+        // Those behind it were not asked: an answer is taken only once.
+        assert_eq!(*asked.borrow(), [1, 2]);
+        assert_eq!(waiting.len(), 3);
+        assert!(take_answered(&mut waiting, poll).is_some());
+        assert!(take_answered(&mut waiting, poll).is_some());
+        assert_eq!(waiting, [(1, None)]);
+        assert_eq!(take_answered(&mut waiting, poll), None);
+        assert_eq!(take_answered(&mut Vec::new(), poll), None);
+    }
+
+    #[test]
+    fn a_thread_that_ends_by_itself_says_so_also_when_it_panics() {
+        let told = |owed: bool, panics: bool| {
+            let (events, heard) = mpsc::channel();
+            let thread = std::thread::spawn(move || {
+                let on_event = move |event| events.send(event).unwrap();
+                let _farewell = Farewell {
+                    on_event: &on_event,
+                    owed,
+                };
+                assert!(!panics, "stands for a bug in the thread of a booster");
+            });
+            assert_eq!(thread.join().is_err(), panics);
+            heard.try_iter().collect::<Vec<_>>()
+        };
+        // The stream is open and nobody asked for its end.
+        assert_eq!(told(true, true), [Event::Stopped]);
+        assert_eq!(told(true, false), [Event::Stopped]);
+        // Before the owner knows of a stream, or after it asked for the end,
+        // there is nobody to tell.
+        assert_eq!(told(false, true), []);
+        assert_eq!(told(false, false), []);
+    }
+
+    #[test]
+    fn a_source_is_no_louder_when_windows_follows_a_new_level_within_the_hold() {
         // An app at 50 % on a device at 150 %: its sessions hold 1.5
-        // millionths. It is set to 100 %, and then back.
+        // millionths. It is set to 100 %, and then back. Windows is taken to
+        // apply each level within the time the booster holds the larger one
+        // for, which is a guess: what a level that comes later does is not
+        // shown here.
         let mut stage = Stage::new(1.0);
         stage.arm(1.5e-6);
         stage.play(SETTLE + WARM, 0.2 * 1.5e-6);
