@@ -9,7 +9,7 @@ use std::time::Instant;
 use windows::Win32::Foundation::{HANDLE, WAIT_FAILED};
 use windows::Win32::System::Threading::{SetEvent, WaitForMultipleObjects};
 
-use crate::capture::{Capture, Opening, Packet};
+use crate::capture::{self, Capture, Opening, Packet};
 use crate::intake::{Intake, Taken};
 use crate::mix::Mixer;
 use crate::output::{ComGuard, Output};
@@ -20,8 +20,6 @@ use crate::{Event, Result, Source, lineage};
 /// plays; this is for a device that has stopped doing so, so that its end is
 /// noticed and the captures do not run full.
 const IDLE_CHECK_MS: u32 = 100;
-/// Frames of a capture that are handed to the mix at a time.
-const SCRATCH_FRAMES: usize = 1024;
 
 /// One thing the owner of a booster tells its thread.
 #[derive(Debug)]
@@ -437,8 +435,9 @@ struct Worker<'a> {
     waiting: Vec<Waiting>,
     /// Processes that are never captured, see [`lineage`].
     refused: Vec<u32>,
-    /// Where the samples of a capture pass through on their way to the mix:
-    /// room for whole frames of the device, made once.
+    /// Where a packet of a capture passes through on its way to the mix:
+    /// room for the largest one a capture can deliver, see
+    /// [`capture::packet_room`], made when the thread starts.
     scratch: Vec<f32>,
     on_event: &'a dyn Fn(Event),
 }
@@ -452,7 +451,7 @@ impl<'a> Worker<'a> {
             playing: Vec::new(),
             waiting: Vec::new(),
             refused: lineage::own(),
-            scratch: vec![0.0; SCRATCH_FRAMES * format.channels],
+            scratch: vec![0.0; capture::packet_room(format)],
             on_event,
         }
     }
@@ -598,7 +597,16 @@ impl<'a> Worker<'a> {
         match opened {
             // Nobody is told yet: that the capture is open does not say
             // that the process can be heard through it.
-            Ok(capture) => self.playing.push(Playing { feed, capture }),
+            Ok(capture) => {
+                // Should Windows have given this capture a larger buffer
+                // than it was asked for, its packets can be larger too. The
+                // room is made here, once for the capture, and not when a
+                // packet arrives.
+                if self.scratch.len() < capture.room() {
+                    self.scratch.resize(capture.room(), 0.0);
+                }
+                self.playing.push(Playing { feed, capture });
+            }
             Err(_) => {
                 feed.disarm(&mut self.mixer);
                 (self.on_event)(Event::Failed { pid: feed.pid });
@@ -1202,6 +1210,51 @@ mod tests {
         assert!(silent(&rest[PERIOD * 4..]));
         // Not even when it is quiet enough again.
         assert!(silent(&stage.play(50, 0.2 * LEVEL)));
+    }
+
+    #[test]
+    fn a_long_packet_whose_end_trips_the_source_is_dropped_from_its_beginning() {
+        let mut stage = Stage::playing(1.5, 0.2);
+        // 30 ms in one packet, as after a thread that was late: 1440 frames,
+        // more than the 1024 a packet was once cut into. It is the app twice
+        // as loud as before, and in its last frame the session is at a
+        // level that somebody else gave it.
+        const FRAMES: usize = 1440;
+        let mut captured = vec![0.4 * LEVEL; FRAMES * 2];
+        captured[FRAMES * 2 - 1] = 0.4;
+        let bytes: Vec<u8> = captured.iter().flat_map(|s| s.to_ne_bytes()).collect();
+        let mut scratch = vec![
+            0.0;
+            capture::packet_room(crate::format::OutputFormat {
+                sample_rate: RATE,
+                channels: 2,
+                mask: 0x3,
+            })
+        ];
+
+        let (feed, mixer) = (&mut stage.feed, &mut stage.mixer);
+        let mut handed = Vec::new();
+        let mut take = |packet: Packet| match packet {
+            Packet::Sound(samples) => {
+                let news = feed.sound(samples, mixer);
+                handed.push((news, samples.to_vec()));
+            }
+            Packet::Silence(_) => panic!("the packet holds sound"),
+        };
+        // SAFETY: `bytes` holds `FRAMES` frames of two floats.
+        unsafe { capture::deliver(bytes.as_ptr(), FRAMES, 2, false, &mut scratch, &mut take) }
+            .unwrap();
+
+        // Looked at once, as a whole: it trips, and not one sample of it was
+        // multiplied on the way.
+        assert_eq!(handed.len(), 1);
+        assert!(handed[0].0.tripped);
+        assert_eq!(handed[0].1, captured);
+        // What is heard afterwards is the sound from before, fading: never
+        // the 0.6 that the beginning of the packet would have been.
+        let rest = stage.play(20, 0.4 * LEVEL);
+        assert!(rest.iter().all(|sample| (0.0..=0.3001).contains(sample)));
+        assert!(silent(&rest[PERIOD * 4..]));
     }
 
     #[test]

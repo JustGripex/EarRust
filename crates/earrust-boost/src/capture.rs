@@ -90,6 +90,58 @@ const OPEN_TIMEOUT: Duration = Duration::from_secs(3);
 /// the bound only keeps a capture that misbehaves from holding up the others.
 const MAX_PACKETS: usize = 256;
 
+/// Samples of the buffer that a capture in `layout` is asked for, which is
+/// the room it takes to hand over any packet of such a capture whole: a
+/// packet lies in that buffer, so none is larger.
+///
+/// At eight channels and 96 000 Hz that is 19 200 frames or 0.6 MB, for a
+/// booster and not for each of its sources. It is the price of a gate that
+/// has seen the whole of a packet before the first sample of it is
+/// multiplied, without asking for memory when a packet arrives.
+pub(crate) fn packet_room(layout: OutputFormat) -> usize {
+    let frames = (u64::from(layout.sample_rate) * BUFFER_100NS as u64).div_ceil(10_000_000);
+    (frames as usize).saturating_mul(layout.channels.max(1))
+}
+
+/// Hands one packet as Windows delivered it to `take`: whole, in one piece.
+///
+/// The gate behind it looks at what it is handed and then multiplies it. A
+/// packet that came in pieces would be played up to the piece that trips the
+/// source, which is a packet that was found wrong and played all the same.
+/// So a packet that does not fit into `scratch` is not cut to fit. It is an
+/// error, and the end of its capture: Windows was asked for a buffer of the
+/// size of the scratch, and a packet beyond that is one that nothing here
+/// was made for.
+///
+/// # Safety
+/// Unless it is null or `silent` is set, `data` must be valid for reads of
+/// `frames` frames of `channels` 32-bit floats. It need not be aligned.
+pub(crate) unsafe fn deliver(
+    data: *const u8,
+    frames: usize,
+    channels: usize,
+    silent: bool,
+    scratch: &mut [f32],
+    take: &mut impl FnMut(Packet),
+) -> windows::core::Result<()> {
+    // With the silent flag set the buffer content is undefined.
+    if silent || data.is_null() {
+        take(Packet::Silence(frames));
+        return Ok(());
+    }
+    let whole = frames
+        .checked_mul(channels)
+        .and_then(|samples| scratch.get_mut(..samples))
+        .ok_or(E_UNEXPECTED)?;
+    // SAFETY: readable per this function's contract, and copied byte by
+    // byte, because nothing promises that it is aligned for an f32.
+    unsafe {
+        std::ptr::copy_nonoverlapping(data, whole.as_mut_ptr().cast::<u8>(), size_of_val(whole));
+    }
+    take(Packet::Sound(whole));
+    Ok(())
+}
+
 /// `ActivateAudioInterfaceAsync` of `mmdevapi.dll`.
 type Activate = unsafe extern "system" fn(
     device: PCWSTR,
@@ -334,12 +386,20 @@ impl Opening {
                 None,
             )?;
             client.SetEventHandle(HANDLE(packet_ready.as_raw_handle()))?;
+            // What Windows made of the size that was asked for. A capture
+            // that does not say is taken to have got what was asked: this
+            // only sizes the room for a packet, and a packet that is larger
+            // than that room ends the capture, see `deliver`.
+            let channels = layout.channels.max(1);
+            let room = client.GetBufferSize().map_or(0, |frames| frames as usize);
+            let room = room.saturating_mul(channels).max(packet_room(layout));
             let capture = client.GetService()?;
             client.Start()?;
             Ok(Capture {
                 capture,
                 client,
-                channels: layout.channels.max(1),
+                channels,
+                room,
                 _packet_ready: packet_ready,
             })
         }
@@ -348,8 +408,8 @@ impl Opening {
 
 /// What a capture delivered.
 pub(crate) enum Packet<'a> {
-    /// Interleaved frames in the layout of the device, whole ones only,
-    /// which the taker may change in place.
+    /// One packet of interleaved frames in the layout of the device, all of
+    /// it, which the taker may change in place.
     Sound(&'a mut [f32]),
     /// This many frames in which the process played nothing.
     Silence(usize),
@@ -362,26 +422,32 @@ pub(crate) struct Capture {
     client: IAudioClient,
     /// Samples in a frame of the format it was opened with.
     channels: usize,
+    /// Samples its largest packet can have, see [`packet_room`].
+    room: usize,
     /// Signaled by Windows with every packet, and waited for by nobody.
     _packet_ready: OwnedHandle,
 }
 
 impl Capture {
-    /// Hands everything that has arrived since the last call to `take`, in
-    /// pieces that fit into `scratch`. Returns at once when there is nothing.
+    /// Samples that `scratch` has to have room for when this capture is
+    /// drained.
+    pub(crate) fn room(&self) -> usize {
+        self.room
+    }
+
+    /// Hands everything that has arrived since the last call to `take`,
+    /// packet by packet, each of them whole. `scratch` has to have room for
+    /// the largest, see [`Self::room`]. Returns at once when there is
+    /// nothing.
     pub(crate) fn drain(
         &self,
         scratch: &mut [f32],
         mut take: impl FnMut(Packet),
     ) -> windows::core::Result<()> {
-        // Whole frames only, or the channels would change places from piece
-        // to piece.
-        let room = scratch.len() / self.channels * self.channels;
         for _ in 0..MAX_PACKETS {
             // SAFETY: the buffer is only read between GetBuffer and
-            // ReleaseBuffer, it holds `frames` frames of the format the capture
-            // was opened with, and it is copied byte by byte, because nothing
-            // promises that it is aligned for an f32.
+            // ReleaseBuffer, and it holds `frames` frames of the format the
+            // capture was opened with.
             unsafe {
                 if self.capture.GetNextPacketSize()? == 0 {
                     break;
@@ -389,24 +455,12 @@ impl Capture {
                 let (mut data, mut frames, mut flags) = (std::ptr::null_mut::<u8>(), 0, 0);
                 self.capture
                     .GetBuffer(&mut data, &mut frames, &mut flags, None, None)?;
-                let samples = frames as usize * self.channels;
-                // With the silent flag set the buffer content is undefined.
-                if flags & AUDCLNT_BUFFERFLAGS_SILENT.0 as u32 != 0 || data.is_null() || room == 0 {
-                    take(Packet::Silence(frames as usize));
-                } else {
-                    let mut done = 0;
-                    while done < samples {
-                        let count = (samples - done).min(room);
-                        std::ptr::copy_nonoverlapping(
-                            data.add(done * size_of::<f32>()),
-                            scratch.as_mut_ptr().cast::<u8>(),
-                            count * size_of::<f32>(),
-                        );
-                        take(Packet::Sound(&mut scratch[..count]));
-                        done += count;
-                    }
-                }
+                let silent = flags & AUDCLNT_BUFFERFLAGS_SILENT.0 as u32 != 0;
+                let (count, channels) = (frames as usize, self.channels);
+                let delivered = deliver(data, count, channels, silent, scratch, &mut take);
+                // Given back also when the packet was not taken.
                 self.capture.ReleaseBuffer(frames)?;
+                delivered?;
             }
         }
         Ok(())
@@ -424,6 +478,104 @@ impl Drop for Capture {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The bytes of `samples` as Windows hands a packet over, behind one
+    /// byte that makes sure they are not where an f32 would be aligned.
+    fn raw(samples: &[f32]) -> Vec<u8> {
+        let bytes = samples.iter().flat_map(|sample| sample.to_ne_bytes());
+        std::iter::once(0xAA).chain(bytes).collect()
+    }
+
+    /// What `deliver` handed over for one packet, piece by piece.
+    #[derive(Debug, PartialEq)]
+    enum Handed {
+        Sound(Vec<f32>),
+        Silence(usize),
+    }
+
+    fn hand(
+        bytes: Option<&[u8]>,
+        frames: usize,
+        channels: usize,
+        silent: bool,
+        scratch: &mut [f32],
+    ) -> (windows::core::Result<()>, Vec<Handed>) {
+        let mut handed = Vec::new();
+        let mut take = |packet: Packet| match packet {
+            Packet::Sound(samples) => handed.push(Handed::Sound(samples.to_vec())),
+            Packet::Silence(frames) => handed.push(Handed::Silence(frames)),
+        };
+        let data = bytes.map_or(std::ptr::null(), |bytes| bytes[1..].as_ptr());
+        // SAFETY: the bytes behind the first hold `frames` frames, see `raw`.
+        let result = unsafe { deliver(data, frames, channels, silent, scratch, &mut take) };
+        (result, handed)
+    }
+
+    #[test]
+    fn a_packet_is_handed_over_in_one_piece_however_long_it_is() {
+        for (frames, channels) in [(1, 1), (480, 2), (1025, 2), (3000, 8), (19_200, 8)] {
+            let samples: Vec<f32> = (0..frames * channels).map(|i| i as f32 * 0.25).collect();
+            // Room for more than the packet, filled with something else.
+            let mut scratch = vec![9.0; frames * channels + 16];
+            let (result, handed) =
+                hand(Some(&raw(&samples)), frames, channels, false, &mut scratch);
+            assert!(result.is_ok());
+            // Once, all of it and nothing behind it.
+            assert_eq!(handed, [Handed::Sound(samples)], "{frames} x {channels}");
+        }
+        // A scratch of exactly the size of the packet is enough.
+        let samples = vec![0.5; 960];
+        let (result, handed) = hand(Some(&raw(&samples)), 480, 2, false, &mut [0.0; 960]);
+        assert!(result.is_ok());
+        assert_eq!(handed, [Handed::Sound(samples)]);
+    }
+
+    #[test]
+    fn a_packet_that_does_not_fit_is_not_cut_to_fit() {
+        let samples = vec![0.5; 1025 * 2];
+        // One sample short, the 1024 frames of old, and none at all.
+        for room in [1025 * 2 - 1, 1024 * 2, 0] {
+            let mut scratch = vec![9.0; room];
+            let (result, handed) = hand(Some(&raw(&samples)), 1025, 2, false, &mut scratch);
+            assert!(result.is_err(), "{room}");
+            // Not a piece of it was handed over, or copied.
+            assert_eq!(handed, []);
+            assert!(scratch.iter().all(|sample| *sample == 9.0));
+        }
+        // Neither is one whose size is beyond counting.
+        let (result, handed) = hand(Some(&raw(&[0.0; 4])), usize::MAX, 8, false, &mut [0.0; 64]);
+        assert!(result.is_err());
+        assert_eq!(handed, []);
+    }
+
+    #[test]
+    fn a_packet_without_sound_is_time_that_passed() {
+        // Flagged as silent, what the buffer holds is not looked at.
+        let loud = raw(&[1.0; 960]);
+        let (result, handed) = hand(Some(&loud), 480, 2, true, &mut [0.0; 960]);
+        assert!(result.is_ok());
+        assert_eq!(handed, [Handed::Silence(480)]);
+        // No buffer at all is silence too, also without room for a packet.
+        let (result, handed) = hand(None, 480, 2, false, &mut []);
+        assert!(result.is_ok());
+        assert_eq!(handed, [Handed::Silence(480)]);
+    }
+
+    #[test]
+    fn the_room_for_a_packet_is_the_buffer_a_capture_is_asked_for() {
+        let layout = |sample_rate, channels| OutputFormat {
+            sample_rate,
+            channels,
+            mask: 0,
+        };
+        // 200 ms, in samples.
+        assert_eq!(packet_room(layout(48_000, 2)), 9_600 * 2);
+        assert_eq!(packet_room(layout(96_000, 8)), 19_200 * 8);
+        assert_eq!(packet_room(layout(44_100, 6)), 8_820 * 6);
+        // Rounded up, so that the last frame has its place.
+        assert_eq!(packet_room(layout(11_025, 1)), 2_205);
+        assert_eq!(packet_room(layout(8_001, 1)), 1_601);
+    }
 
     #[test]
     fn a_request_says_which_process_is_asked_for() {
