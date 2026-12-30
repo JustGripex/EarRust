@@ -181,12 +181,13 @@ const ARRIVAL_US: u64 = 2_000;
 /// to count as the app at the level of the source.
 ///
 /// The prediction is the loudest sample that the app made in the last
-/// [`LATELY_MS`] milliseconds, see [`Bridge::app_peak`], times the level of
-/// the source. Sound is not as loud in one moment as in the next, so it is
-/// a band, and a wide one downwards: 60 dB down, 6 dB up. Below it is what
-/// is no sound at all, the zeros of a pause, and what is so much quieter
-/// that it could as well be the end of a sound at the level before. Above
-/// it is what cannot be the same sound at the lower level.
+/// [`LATELY_MS`] milliseconds, as far as that is within full scale, see
+/// [`Bridge::app_peak`], times the level of the source. Sound is not as
+/// loud in one moment as in the next, so it is a band, and a wide one
+/// downwards: 60 dB down, 6 dB up. Below it is what is no sound at all, the
+/// zeros of a pause, and what is so much quieter that it could as well be
+/// the end of a sound at the level before. Above it is what cannot be the
+/// same sound at the lower level.
 ///
 /// The upper side is the one that matters, because a run that is taken for
 /// the level is played a million times louder than the sound before it, the
@@ -196,15 +197,21 @@ const ARRIVAL_US: u64 = 2_000;
 /// within a few milliseconds was taken for the level while it was still at
 /// the level before, and played at several times full scale.
 ///
+/// Since the app is taken to be no louder than full scale, the band never
+/// reaches higher than twice the level, which is half of what the gate
+/// lets through. Before that, an app beyond twice full scale had a band
+/// that reached past the bounds of the gate, so that it excluded nothing
+/// of what got that far.
+///
 /// What follows a run that was taken for the level is not held to the
 /// same, but to that or to [`HELD_LEAST`], whichever is more, see
 /// [`Bridge::most`].
 ///
 /// What the band costs is a level that arrives where the app gets louder:
 /// when the 2 ms behind the level before are more than twice as loud as
-/// the loudest of the [`LATELY_MS`] in front of them, they are not taken
-/// for the level, and the source waits the whole of [`SETTLE_MS`] with
-/// nothing of it heard.
+/// the loudest of the [`LATELY_MS`] in front of them, or than full scale,
+/// they are not taken for the level, and the source waits the whole of
+/// [`SETTLE_MS`] with nothing of it heard.
 const ARRIVAL_BELOW: f32 = 1000.0;
 const ARRIVAL_ABOVE: f32 = 2.0;
 
@@ -429,6 +436,10 @@ struct Armed {
 ///   full scale. One that sets in within the two milliseconds in which the
 ///   level arrives is not taken for the level at all, see
 ///   [`ARRIVAL_ABOVE`].
+/// - **An app that plays beyond full scale.** Its level is looked for
+///   where an app at full scale would have it, see [`Bridge::app_peak`].
+///   Where it arrives while the app is louder than twice full scale, it is
+///   not seen, and the source waits the whole of [`SETTLE_MS`] in silence.
 /// - **A level that takes several frames to arrive.** The frames on its
 ///   way down that are within the bounds count for the run, and are played
 ///   with it, at a factor that is on its way to one over the level: too
@@ -637,19 +648,37 @@ impl Bridge {
         fits.then(|| Self::most(app))
     }
 
-    /// The loudest sample that the app made in the last [`LATELY_MS`]: the
-    /// loudest that was captured beyond the bounds, at one over the level
-    /// before.
+    /// What is taken for the loudest sample that the app made in the last
+    /// [`LATELY_MS`]: the loudest that was captured beyond the bounds, at
+    /// one over the level before, and full scale where that is more.
+    ///
+    /// An app may play beyond full scale, up to [`HEADROOM`] times. Gone by
+    /// as it is, such a peak would predict a run at up to four times the
+    /// level, with a band that reaches to eight times: every run within
+    /// the bounds of the gate, which are four times the level, would fit,
+    /// and [`Self::most`] would be no less than the gate allows anyway. So
+    /// from twice full scale on nothing was excluded and nothing held. A
+    /// reviewer who tried that with tones of two to four times full scale
+    /// that fade into the bounds found the fade taken for the level in 230
+    /// to 360 of 936 cases, and played at up to three times full scale,
+    /// where a tone at full scale was taken for it in none. So such an app
+    /// is judged like one at full scale.
+    ///
+    /// What it costs is the other side: where an app really arrives at the
+    /// level while it plays at more than twice full scale, the run is
+    /// above the band, the level is not seen, and the source waits the
+    /// whole of [`SETTLE_MS`] in silence.
     fn app_peak(&self) -> f32 {
         let before = self.lately.iter().copied().fold(0.0, f32::max);
-        before / self.from
+        (before / self.from).min(1.0)
     }
 
     /// The loudest that a sample may be played as after the level was seen
     /// to arrive, until the wait is over: [`ARRIVAL_ABOVE`] times `app`,
     /// which is the loudest sample that the app made in the [`LATELY_MS`]
     /// before the arrival, see [`Self::app_peak`], and never less than
-    /// [`HELD_LEAST`], before the gain.
+    /// [`HELD_LEAST`]. So it is between half of full scale and twice full
+    /// scale, before the gain.
     ///
     /// The band says that a run is no louder than twice `app` at one over
     /// the level. It says nothing about what follows the run, and that is
@@ -3320,6 +3349,80 @@ mod tests {
             let mut intake = bridging_from_full(0.5);
             assert_eq!(feed(&mut intake, run).0, Taken::Played);
             assert_eq!(intake.bridges(), !arrives, "{run:e}");
+        }
+    }
+
+    #[test]
+    fn an_app_beyond_full_scale_is_judged_like_one_at_full_scale() {
+        // At full scale the level is seen to arrive, as it was.
+        let mut intake = bridging_from_full(1.0);
+        let (taken, stereo) = feed(&mut intake, HIGH);
+        assert_eq!(taken, Taken::Played);
+        assert!(!intake.bridges());
+        assert!(close(stereo[PACKET * 2 - 1], 1.0));
+        // An app at 1.5 times full scale, which goes on at that: its level
+        // is where an app at full scale could have it, within twice.
+        let mut intake = bridging_from_full(1.5);
+        let (taken, stereo) = feed(&mut intake, 1.5 * HIGH);
+        assert_eq!(taken, Taken::Played);
+        assert!(!intake.bridges());
+        assert!(close(stereo[PACKET * 2 - 1], 1.5));
+        // What follows is held to twice full scale, not to twice what the
+        // app played: that would be three times, next to what the gate
+        // lets through.
+        let (taken, stereo) = feed(&mut intake, 3.5 * HIGH);
+        assert_eq!(taken, Taken::Played);
+        assert!(close(peak(&stereo), 2.0));
+
+        // At 2.5 and at 3.9 times full scale the level is not seen where
+        // it arrives. The source waits for it in silence, which is what is
+        // left of the app at one over the level before, and plays after
+        // the wait.
+        for loud in [2.5, 3.9] {
+            let mut intake = bridging_from_full(loud);
+            for at in 0..SETTLE {
+                let (taken, stereo) = feed(&mut intake, loud * HIGH);
+                assert_eq!(taken, Taken::Played);
+                assert!(peak(&stereo) < 1.0e-5, "{loud}, packet {at}");
+                assert_eq!(intake.bridges(), at < SETTLE - 1, "{loud}, packet {at}");
+            }
+            for _ in 0..FADE / PACKET {
+                assert_eq!(feed(&mut intake, loud * HIGH).0, Taken::Played);
+            }
+            assert!(close(scale(&mut intake, loud * HIGH), 1.0 / HIGH));
+        }
+    }
+
+    #[test]
+    fn a_tone_beyond_full_scale_that_fades_is_not_taken_for_the_level_arriving() {
+        // Twice and nearly four times full scale, from full level. From
+        // somewhere in the fourth packet on it fades with a time constant
+        // of two milliseconds, and is within the bounds of the level about
+        // 25 ms later: the app at the level before all the while. Wherever
+        // in the turn of the tone the fade sets in, and wherever in a
+        // packet, it is played as what it is.
+        for amplitude in [2.0_f32, 3.9] {
+            for start in (0..PACKET).step_by(7) {
+                let fading = |frame: usize| {
+                    let since = frame.saturating_sub(3 * PACKET + start) as f32;
+                    amplitude * (-since / (RATE as f32 * 0.002)).exp()
+                };
+                let mut intake = Intake::new(RATE, 2);
+                assert!(intake.arm(HIGH, Some(1.0)));
+                for at in 0..3 + SETTLE + 2 {
+                    let mut stereo = tone(at * PACKET, &fading);
+                    let captured = stereo.clone();
+                    assert_eq!(intake.take(&mut stereo), Taken::Played, "packet {at}");
+                    let same = |(out, was): (&f32, &f32)| (out - was).abs() <= 1.0e-6;
+                    if at > 0 {
+                        assert!(
+                            stereo.iter().zip(&captured).all(same),
+                            "{amplitude} from {start}: packet {at}"
+                        );
+                    }
+                    assert!(intake.bridges(), "{amplitude} from {start}: packet {at}");
+                }
+            }
         }
     }
 
