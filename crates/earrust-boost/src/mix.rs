@@ -79,6 +79,11 @@ impl Mixer {
     /// Adds a source that plays at `gain` from its first frame on. What an
     /// earlier source of this process still fades out with, see
     /// [`Self::release`], is not touched.
+    ///
+    /// This asks for memory on the thread that plays: the queue of the
+    /// source, as many frames of the device as a source may have waiting.
+    /// It does so once for every arming, and not when a packet arrives or
+    /// the device asks for sound.
     pub(crate) fn add(&mut self, pid: u32, gain: f32) {
         self.voices
             .retain(|voice| voice.leaving || voice.pid != pid);
