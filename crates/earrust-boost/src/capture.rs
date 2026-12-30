@@ -89,6 +89,9 @@ const OPEN_TIMEOUT: Duration = Duration::from_secs(3);
 /// Packets taken from one capture in one go. More than that are never waiting;
 /// the bound only keeps a capture that misbehaves from holding up the others.
 const MAX_PACKETS: usize = 256;
+/// How many times the size it was asked for the buffer of a capture may have
+/// before the capture is refused, see [`room_for`].
+const MAX_BUFFER_FACTOR: usize = 8;
 
 /// Samples of the buffer that a capture in `layout` is asked for, which is
 /// the room it takes to hand over any packet of such a capture whole: a
@@ -101,6 +104,27 @@ const MAX_PACKETS: usize = 256;
 pub(crate) fn packet_room(layout: OutputFormat) -> usize {
     let frames = (u64::from(layout.sample_rate) * BUFFER_100NS as u64).div_ceil(10_000_000);
     (frames as usize).saturating_mul(layout.channels.max(1))
+}
+
+/// Samples to keep room for when a capture in `layout` says that its buffer
+/// has `reported` frames, or `None` if no capture is opened with that size.
+///
+/// Windows may make the buffer larger than it was asked for, and a packet
+/// can be as large as the buffer it lies in, so the room follows what
+/// Windows says. But the room is made by the thread that plays, and memory
+/// that cannot be had ends the whole process there: with sessions at their
+/// markers, and nobody left to give them their levels back. So a size beyond
+/// [`MAX_BUFFER_FACTOR`] times what was asked is not followed. That is no
+/// buffer that was rounded up but a number that means nothing, and its
+/// capture fails like one that broke, before anything is made for it.
+///
+/// A capture that does not say, or says less than was asked, is taken to
+/// have got what was asked: this only sizes the room for a packet, and a
+/// packet that is larger than that room ends the capture, see [`deliver`].
+fn room_for(layout: OutputFormat, reported: Option<u32>) -> Option<usize> {
+    let asked = packet_room(layout);
+    let reported = (reported.unwrap_or(0) as usize).saturating_mul(layout.channels.max(1));
+    (reported <= asked.saturating_mul(MAX_BUFFER_FACTOR)).then_some(reported.max(asked))
 }
 
 /// Hands one packet as Windows delivered it to `take`: whole, in one piece.
@@ -386,13 +410,10 @@ impl Opening {
                 None,
             )?;
             client.SetEventHandle(HANDLE(packet_ready.as_raw_handle()))?;
-            // What Windows made of the size that was asked for. A capture
-            // that does not say is taken to have got what was asked: this
-            // only sizes the room for a packet, and a packet that is larger
-            // than that room ends the capture, see `deliver`.
+            // What Windows made of the size that was asked for, unless it
+            // is beyond reason: then the capture has failed, see `room_for`.
+            let room = room_for(layout, client.GetBufferSize().ok()).ok_or(E_UNEXPECTED)?;
             let channels = layout.channels.max(1);
-            let room = client.GetBufferSize().map_or(0, |frames| frames as usize);
-            let room = room.saturating_mul(channels).max(packet_room(layout));
             let capture = client.GetService()?;
             client.Start()?;
             Ok(Capture {
@@ -585,6 +606,48 @@ mod tests {
         // Rounded up, so that the last frame has its place.
         assert_eq!(packet_room(layout(11_025, 1)), 2_205);
         assert_eq!(packet_room(layout(8_001, 1)), 1_601);
+    }
+
+    #[test]
+    fn the_room_follows_the_buffer_that_windows_made_within_reason() {
+        let layout = |sample_rate, channels| OutputFormat {
+            sample_rate,
+            channels,
+            mask: 0,
+        };
+        // Asked for 9 600 frames of two samples.
+        let stereo = layout(48_000, 2);
+        let asked = packet_room(stereo);
+        assert_eq!(asked, 19_200);
+        // A capture that does not say, or says less, has what was asked.
+        for reported in [None, Some(0), Some(1), Some(4_800), Some(9_600)] {
+            assert_eq!(room_for(stereo, reported), Some(asked), "{reported:?}");
+        }
+        // One that was rounded up has room for all of its buffer.
+        assert_eq!(room_for(stereo, Some(9_601)), Some(9_601 * 2));
+        assert_eq!(room_for(stereo, Some(16_384)), Some(16_384 * 2));
+        assert_eq!(room_for(stereo, Some(9_600 * 8)), Some(asked * 8));
+        // Beyond eight times what was asked there is no capture, and so
+        // nothing that memory would be asked for.
+        assert_eq!(MAX_BUFFER_FACTOR, 8);
+        for reported in [9_600 * 8 + 1, 1_000_000, u32::MAX / 2, u32::MAX] {
+            assert_eq!(room_for(stereo, Some(reported)), None, "{reported}");
+        }
+
+        // Counted in samples of the layout: 19 200 frames of eight.
+        let wide = layout(96_000, 8);
+        assert_eq!(room_for(wide, Some(19_200 * 8)), Some(19_200 * 8 * 8));
+        assert_eq!(room_for(wide, Some(19_200 * 8 + 1)), None);
+        assert_eq!(room_for(wide, Some(u32::MAX)), None);
+        // And never more than eight times the room of the thread itself.
+        for (rate, channels) in [(8_000, 1), (44_100, 6), (192_000, 8), (384_000, 32)] {
+            let layout = layout(rate, channels);
+            for reported in [0, 1, 1_000, 100_000, 10_000_000, u32::MAX] {
+                let room = room_for(layout, Some(reported));
+                assert!(room.is_none_or(|room| room <= packet_room(layout) * 8));
+                assert!(room.is_none_or(|room| room >= packet_room(layout)));
+            }
+        }
     }
 
     #[test]

@@ -622,7 +622,8 @@ impl<'a> Worker<'a> {
                 // Should Windows have given this capture a larger buffer
                 // than it was asked for, its packets can be larger too. The
                 // room is made here, once for the capture, and not when a
-                // packet arrives.
+                // packet arrives. It has a bound: a capture whose buffer is
+                // many times what was asked did not open, see `capture`.
                 if self.scratch.len() < capture.room() {
                     self.scratch.resize(capture.room(), 0.0);
                 }
