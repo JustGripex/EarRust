@@ -33,12 +33,14 @@ impl OutputFormat {
     ///
     /// The extensible way of writing a format carries the mask, which is
     /// taken as it is when it passes: also one that is not the usual for
-    /// its number of channels. A mask of nothing, or one with fewer or more
-    /// speakers than channels, does not pass. The plain way carries no
-    /// mask. With one or two channels it needs none: such a format means
-    /// one speaker in the middle, or a left and a right one, by definition,
-    /// and that mask is put in its place. With more channels nothing says
-    /// which is which, so there is no mask to pass.
+    /// its number of channels. One with fewer or more speakers than
+    /// channels does not pass. The plain way carries no mask, and the
+    /// extensible way may carry one of nothing, which says as little. With
+    /// one or two channels neither needs one: such a format means one
+    /// speaker in the middle, or a left and a right one, by definition, and
+    /// that mask is put in its place, whichever way the format is written.
+    /// With more channels nothing says which is which, so there is no mask
+    /// to pass.
     ///
     /// A mask has 32 bits, so no format with more channels is accepted, and
     /// everything that is sized by the channels is bounded by that.
@@ -56,15 +58,11 @@ impl OutputFormat {
             // SAFETY: cbSize confirms that the extensible part follows.
             let whole = unsafe { format.cast::<WAVEFORMATEXTENSIBLE>().read_unaligned() };
             let (subtype, mask) = (whole.SubFormat, whole.dwChannelMask);
+            // A mask of nothing is no mask, as in the plain way of writing.
+            let mask = if mask == 0 { unnamed(channels) } else { mask };
             (subtype == KSDATAFORMAT_SUBTYPE_IEEE_FLOAT, mask)
         } else {
-            let mask = match channels {
-                1 => SPEAKER_FRONT_CENTER,
-                2 => SPEAKER_FRONT_LEFT | SPEAKER_FRONT_RIGHT,
-                // Names nothing, and is refused below for that.
-                _ => 0,
-            };
-            (tag == WAVE_FORMAT_IEEE_FLOAT, mask)
+            (tag == WAVE_FORMAT_IEEE_FLOAT, unnamed(channels))
         };
         let plays = float
             && base.wBitsPerSample == 32
@@ -81,6 +79,18 @@ impl OutputFormat {
         } else {
             Err(Error::UnsupportedFormat)
         }
+    }
+}
+
+/// The speakers of a format that names none, for as many channels: one in
+/// the middle or a left and a right one, which is what one and two channels
+/// mean where nothing else is said. For any other number it is nothing,
+/// which no format passes with.
+fn unnamed(channels: usize) -> u32 {
+    match channels {
+        1 => SPEAKER_FRONT_CENTER,
+        2 => SPEAKER_FRONT_LEFT | SPEAKER_FRONT_RIGHT,
+        _ => 0,
     }
 }
 
@@ -197,6 +207,33 @@ mod tests {
     }
 
     #[test]
+    fn one_or_two_channels_without_a_mask_are_mono_or_stereo_in_both_ways_of_writing() {
+        let float = KSDATAFORMAT_SUBTYPE_IEEE_FLOAT;
+        for (channels, mask) in [(1, MONO), (2, STEREO)] {
+            let named = layout(usize::from(channels), mask);
+            // The plain way has no mask, the extensible way one of nothing:
+            // the same device, read as the same format.
+            assert_eq!(
+                parse(plain(WAVE_FORMAT_IEEE_FLOAT, 32, channels)).unwrap(),
+                named
+            );
+            assert_eq!(parse_extensible(float, 32, channels, 0).unwrap(), named);
+            // And a capture is asked for that mask, never for one of nothing.
+            let asked = capture_format(parse_extensible(float, 32, channels, 0).unwrap());
+            let asked_mask = asked.dwChannelMask;
+            assert_eq!(asked_mask, mask);
+        }
+        // A mask that is there is taken as it is, also with two channels.
+        assert_eq!(
+            parse_extensible(float, 32, 2, 0x600).unwrap(),
+            layout(2, 0x600)
+        );
+        // Being float is asked all the same.
+        let pcm = parse_extensible(KSDATAFORMAT_SUBTYPE_PCM, 32, 2, 0);
+        assert!(matches!(pcm, Err(Error::UnsupportedFormat)));
+    }
+
+    #[test]
     fn takes_the_layout_as_the_device_says_it() {
         let float = KSDATAFORMAT_SUBTYPE_IEEE_FLOAT;
         for (channels, mask) in [(1, MONO), (2, STEREO), (6, FIVE_ONE), (8, SEVEN_ONE)] {
@@ -226,10 +263,10 @@ mod tests {
         }
         let float = KSDATAFORMAT_SUBTYPE_IEEE_FLOAT;
         for (channels, mask) in [
-            // A mask of nothing.
-            (1, 0),
-            (2, 0),
+            // A mask of nothing for more than two channels.
+            (3, 0),
             (4, 0),
+            (6, 0),
             (8, 0),
             // Fewer speakers than channels.
             (2, MONO),
