@@ -830,7 +830,10 @@ impl Intake {
     /// the source because that was seen to arrive, though the bridge is
     /// there to go back to.
     pub(crate) fn bridges(&self) -> bool {
-        matches!(&self.state, State::Armed(armed) if armed.bridge.is_some() && armed.arrived.is_none())
+        let State::Armed(armed) = &self.state else {
+            return false;
+        };
+        armed.bridge.is_some() && armed.arrived.is_none()
     }
 
     /// Takes a packet of interleaved frames as it was captured. Only what
