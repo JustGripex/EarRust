@@ -982,6 +982,10 @@ impl Intake {
             }
             if armed.settling == 0 {
                 (armed.arrived, armed.bridge) = (None, None);
+                // The wait ends in silence, so the source comes in after a
+                // pause like every source that has settled: there is no
+                // sound that the quick way would join it to.
+                armed.quick = false;
             }
         }
         armed.pass(frames);
@@ -3171,6 +3175,47 @@ mod tests {
         assert_eq!(stereo, packet(1.0e-7));
         let (_, stereo) = feed(&mut intake, 6.0e-6);
         assert_eq!(stereo, packet(6.0e-6));
+    }
+
+    #[test]
+    fn a_source_whose_wait_ends_in_a_pause_comes_in_over_the_whole_fade() {
+        let arrived = 0.6 * HIGH;
+        // A millisecond of the app at the level of the source, and then it
+        // pauses for the length of the wait: the level is seen to arrive
+        // in the pause, and the wait ends in it.
+        let mut intake = bridging(0.3);
+        let mut stereo = packet(0.3);
+        stereo[(PACKET - 48) * 2..].fill(arrived);
+        assert_eq!(intake.take(&mut stereo), Taken::Played);
+        assert!(intake.bridges());
+        assert!(intake.pause(SETTLE * PACKET));
+        assert!(!intake.bridges());
+        // What follows the pause has nothing in front of it to be joined
+        // to. It comes in like every source that has settled, over 20 ms
+        // and not over one.
+        let mut heard = Vec::new();
+        for _ in 0..3 {
+            let (taken, stereo) = feed(&mut intake, arrived);
+            assert_eq!(taken, Taken::Played);
+            heard.extend(left(&stereo));
+        }
+        assert!(heard.is_sorted() && heard[0] < 0.6 * 0.01);
+        assert!((heard[BLEND - 1] - 0.6 * BLEND as f32 / FADE as f32).abs() < 0.001);
+        assert!((heard[FADE / 2 - 1] - 0.3).abs() < 0.001);
+        assert!(heard[FADE - 2] < 0.5999 && close(heard[FADE - 1], 0.6));
+        // And it is one that has settled.
+        assert_eq!(feed(&mut intake, 0.3).0, Taken::Tripped { settled: true });
+
+        // In a pause that leaves some of the wait, the sound that follows
+        // is the app coming back at its level, within a millisecond.
+        let mut intake = bridging(0.3);
+        let mut stereo = packet(0.3);
+        stereo[(PACKET - 48) * 2..].fill(arrived);
+        assert_eq!(intake.take(&mut stereo), Taken::Played);
+        assert!(intake.pause(SETTLE * PACKET - 1) && !intake.bridges());
+        let (taken, stereo) = feed(&mut intake, arrived);
+        assert_eq!(taken, Taken::Played);
+        assert!(left(&stereo)[BLEND - 1..].iter().all(|s| close(*s, 0.6)));
     }
 
     /// A tone of 1 kHz from the frame `first` on, for a packet, that is
