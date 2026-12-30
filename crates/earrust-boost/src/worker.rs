@@ -2,7 +2,7 @@
 //! sound the device takes.
 
 use std::os::windows::io::{AsRawHandle, OwnedHandle};
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Mutex, MutexGuard, PoisonError, mpsc};
 use std::time::Instant;
 
@@ -42,6 +42,9 @@ pub(crate) enum Command {
 pub(crate) struct Shared {
     told: Mutex<Told>,
     stop: AtomicBool,
+    /// How many lists of sources the thread has taken in, which is also the
+    /// number of the last of them, see [`Shared::tell_sources`].
+    applied: AtomicU64,
 }
 
 #[derive(Default)]
@@ -53,6 +56,8 @@ struct Told {
     /// for the arming it follows: said through separate doors, one could
     /// overtake the other.
     commands: Vec<Command>,
+    /// How many lists of sources the owner has handed over.
+    lists: u64,
     /// Whether the thread has ended and takes nothing any more.
     closed: bool,
 }
@@ -73,8 +78,44 @@ impl Shared {
         }
     }
 
+    /// Adds a list of sources like any other command, and returns its
+    /// number: the lists are counted from 1.
+    ///
+    /// The thread hands the number of the list it took in last to its owner
+    /// with every event. A process that one list leaves out and a later one
+    /// names is captured twice, and the two captures report the same
+    /// events. By the number the owner tells which one an event is about:
+    /// nothing is said about the second before the list that names it again
+    /// was taken in, and nothing about the first after the list that left
+    /// it out was.
+    pub(crate) fn tell_sources(&self, sources: Vec<Source>) -> u64 {
+        let mut told = self.told();
+        told.lists += 1;
+        if !told.closed {
+            told.commands.push(Command::Sources(sources));
+        }
+        told.lists
+    }
+
     fn take(&self) -> Vec<Command> {
         std::mem::take(&mut self.told().commands)
+    }
+
+    /// The thread is about to apply `command`. To be called for every
+    /// command that was taken, in their order and before the command is
+    /// applied: what applying a list reports is about that list already.
+    fn applying(&self, command: &Command) {
+        if matches!(command, Command::Sources(_)) {
+            // None is skipped on the way, see `tell`, so counting them here
+            // gives the numbers they were handed out with.
+            self.applied.fetch_add(1, Ordering::Release);
+        }
+    }
+
+    /// The number of the list of sources that the thread took in last, and 0
+    /// before the first.
+    fn applied(&self) -> u64 {
+        self.applied.load(Ordering::Acquire)
     }
 
     /// The thread plays nothing any more and will not look again.
@@ -134,12 +175,15 @@ pub(crate) fn run(
     device_id: &str,
     shared: &Shared,
     wake: &OwnedHandle,
-    on_event: impl Fn(Event),
+    on_event: impl Fn(Event, u64),
     opened: mpsc::SyncSender<Result<()>>,
 ) {
     // Declared first, so dropped last: when a command is refused, the stream
     // and the captures are closed.
     let _closing = Closing(shared);
+    // Every event goes out with the number of the list of sources that was
+    // taken in last, see `Shared::tell_sources`.
+    let on_event = |event| on_event(event, shared.applied());
     // The thread feeds the device a few milliseconds of sound at a time, and
     // is late for that at ordinary priority when the computer is busy. Not
     // getting the priority is no reason to give up: it then plays as well as
@@ -426,6 +470,7 @@ impl<'a> Worker<'a> {
             // Before the captures are looked at: what the owner says about a
             // source counts for everything that is taken from it afterwards.
             for command in passes(shared.take()) {
+                shared.applying(&command);
                 self.apply(command);
             }
             if self.finish_opening() {
@@ -1214,6 +1259,37 @@ mod tests {
         stage.turns(&mut tap, SETTLE, 0.2 * LEVEL);
         tap.arrive(4, 0.2);
         assert!(stage.turn(&mut tap, false).0.tripped);
+    }
+
+    #[test]
+    fn a_list_of_sources_is_known_by_its_number_once_the_thread_took_it_in() {
+        let shared = Shared::default();
+        assert_eq!(shared.applied(), 0);
+        // The process 1 is named, armed, left out and named again.
+        assert_eq!(shared.tell_sources(vec![source(1, 1.5)]), 1);
+        shared.tell(Command::Arm {
+            pid: 1,
+            level: LEVEL,
+        });
+        assert_eq!(shared.tell_sources(vec![source(2, 1.5)]), 2);
+        assert_eq!(shared.tell_sources(vec![source(1, 1.5), source(2, 1.5)]), 3);
+        assert_eq!(shared.applied(), 0, "handed over, not taken in");
+
+        // What the thread reports while it applies each of them. The first
+        // capture of 1 lives while the number is 1, the second from 3 on:
+        // an event about 1 with a number below 3 is about the first.
+        let mut reported = Vec::new();
+        for command in passes(shared.take()) {
+            shared.applying(&command);
+            reported.push(shared.applied());
+        }
+        assert_eq!(reported, [1, 1, 2, 3]);
+
+        // A thread that has ended is handed nothing, and the count goes on.
+        shared.close();
+        assert_eq!(shared.tell_sources(Vec::new()), 4);
+        assert!(shared.take().is_empty());
+        assert_eq!(shared.applied(), 3);
     }
 
     #[test]

@@ -57,7 +57,7 @@
 //!
 //! # fn main() -> earrust_boost::Result<()> {
 //! let device_id = "{0.0.0.00000000}.{...}"; // IMMDevice::GetId
-//! let booster = Booster::start(device_id, |event| match event {
+//! let booster = Booster::start(device_id, |event, _list| match event {
 //!     Event::Started { pid } => println!("turn {pid} down, then arm it"),
 //!     Event::Tripped { pid } => println!("{pid} is not at its level"),
 //!     Event::Failed { pid } => println!("{pid} cannot be boosted"),
@@ -220,7 +220,15 @@ impl Booster {
     ///
     /// `on_event` is called on the booster's thread; it must not block, or the
     /// sound stops for as long as it does.
-    pub fn start(device_id: &str, on_event: impl Fn(Event) + Send + 'static) -> Result<Self> {
+    ///
+    /// With every event it gets the number of the list of sources that the
+    /// thread had taken in last, as [`Self::set_sources`] returned it, and 0
+    /// before the first. A process that one list left out and a later one
+    /// names again is captured anew, and what is still on its way about the
+    /// earlier capture must not be taken for news of the new one: an event
+    /// about a process counts only if its number is at least that of the
+    /// list which named the process last.
+    pub fn start(device_id: &str, on_event: impl Fn(Event, u64) + Send + 'static) -> Result<Self> {
         let shared = Arc::new(worker::Shared::default());
         let wake = Arc::new(output::create_event()?);
         let (opened, outcome) = mpsc::sync_channel(1);
@@ -250,7 +258,8 @@ impl Booster {
         Ok(booster)
     }
 
-    /// Replaces the set of sources. Returns at once; the thread applies it.
+    /// Replaces the set of sources. Returns at once, with the number of
+    /// this list, counted from 1 for each booster; the thread applies it.
     ///
     /// A pid that is new gets a capture, of which nothing is played before
     /// it is [armed](Self::arm). One that is gone loses its capture, and one
@@ -265,9 +274,10 @@ impl Booster {
     /// Leaving a pid out does not wait for the thread. A caller that is
     /// about to give its sessions their level back [disarms](Self::disarm)
     /// it first.
-    pub fn set_sources(&self, sources: Vec<Source>) {
-        self.shared.tell(Command::Sources(sources));
+    pub fn set_sources(&self, sources: Vec<Source>) -> u64 {
+        let list = self.shared.tell_sources(sources);
         self.wake();
+        list
     }
 
     /// Says that every session which the capture of `pid` carries is at

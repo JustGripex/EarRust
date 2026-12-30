@@ -36,7 +36,7 @@ fn default_id(flow: EDataFlow) -> Option<String> {
 #[test]
 #[ignore = "needs audio hardware"]
 fn rejects_unknown_and_input_devices() {
-    let start = |id: &str| Booster::start(id, |_| {}).err();
+    let start = |id: &str| Booster::start(id, |_, _| {}).err();
     assert!(matches!(
         start("no such device"),
         Some(Error::DeviceNotFound)
@@ -52,7 +52,7 @@ fn rejects_unknown_and_input_devices() {
 fn plays_silence_without_sources_and_stops_when_dropped() {
     let id = default_id(eRender).unwrap();
     let (sender, events) = mpsc::channel();
-    let booster = Booster::start(&id, move |event| {
+    let booster = Booster::start(&id, move |event, _| {
         // The test may have ended before the thread has.
         let _ = sender.send(event);
     })
@@ -76,7 +76,7 @@ fn plays_silence_without_sources_and_stops_when_dropped() {
 fn refuses_to_capture_its_own_process() {
     let id = default_id(eRender).unwrap();
     let (sender, events) = mpsc::channel();
-    let booster = Booster::start(&id, move |event| {
+    let booster = Booster::start(&id, move |event, _| {
         // The test may have ended before the thread has.
         let _ = sender.send(event);
     })

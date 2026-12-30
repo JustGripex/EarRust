@@ -29,7 +29,9 @@ use windows::Win32::System::Com::{CLSCTX_ALL, CoCreateInstance, STGM_READ};
 use windows::core::{AgileReference, GUID, HSTRING, Interface};
 
 use crate::app_info::{choose_display_name, process_image_path, resolve_indirect_string};
-use crate::boost::{self, AppLevels, Candidate, Live, Mode, Presence, ReadBack, Sources, Step, Whereabouts};
+use crate::boost::{
+    self, AppLevels, Candidate, Live, Mode, Namings, Presence, ReadBack, Sources, Step, Whereabouts,
+};
 use crate::com::{ComGuard, take_pwstr};
 use crate::error::{Error, Result};
 use crate::model::{AppInfo, AppPeak, AudioEvent, DeviceInfo, DevicePeak, Flow, FormFactor, SessionState, Snapshot};
@@ -63,9 +65,10 @@ pub(crate) enum Msg {
     DeviceVolumeChanged { device_id: String, context: Option<GUID> },
     SessionCreated { device_id: String, session: AgileReference<IAudioSessionControl> },
     SessionChanged { device_id: String, token: u64, change: SessionChange },
-    /// What the booster of a device reports, from its own thread. `arming`
-    /// is how many times it had been armed when it said so.
-    Boost { device_id: String, generation: u64, arming: u64, event: earrust_boost::Event },
+    /// What the booster of a device reports, from its own thread. `list` is
+    /// the number of the list of sources it had taken in last when it said
+    /// so, and `arming` how many times it had been armed.
+    Boost { device_id: String, generation: u64, list: u64, arming: u64, event: earrust_boost::Event },
     /// Time to ask again whether the boost is ours to manage.
     BoostOwnership,
 }
@@ -494,8 +497,8 @@ impl Engine {
                     self.emit(AudioEvent::AppsChanged { device_id });
                 }
             }
-            Msg::Boost { device_id, generation, arming, event } => {
-                self.on_boost_event(&device_id, generation, arming, event);
+            Msg::Boost { device_id, generation, list, arming, event } => {
+                self.on_boost_event(&device_id, generation, list, arming, event);
             }
         }
         ControlFlow::Continue(())
@@ -589,10 +592,27 @@ impl Engine {
         outcome
     }
 
-    fn on_boost_event(&mut self, device_id: &str, generation: u64, arming: u64, event: earrust_boost::Event) {
+    fn on_boost_event(
+        &mut self,
+        device_id: &str,
+        generation: u64,
+        list: u64,
+        arming: u64,
+        event: earrust_boost::Event,
+    ) {
+        use earrust_boost::Event::{Failed, Started, Stopped, Tripped};
+
         let Ok(device) = self.device_mut(device_id) else { return };
         // A booster that was dropped may still have had something to say.
         if !device.is_boosted_by(generation) {
+            return;
+        }
+        // And so may this one, about a capture that it has closed since.
+        let source = match event {
+            Started { pid } | Tripped { pid } | Failed { pid } => Some(pid),
+            Stopped => None,
+        };
+        if source.is_some_and(|pid| !device.is_captured_since(pid, list)) {
             return;
         }
         match event {
@@ -844,6 +864,8 @@ struct Running {
     armings: Arc<AtomicU64>,
     /// What it was told last, so that it is not woken for nothing.
     sent: Vec<Source>,
+    /// Which of its lists named each of those, see [`Namings`].
+    named: Namings,
 }
 
 impl Running {
@@ -855,15 +877,15 @@ impl Running {
         let (tx, id, counted) = (tx.clone(), device_id.to_owned(), Arc::clone(&armings));
         // Called on the thread of the booster, which must not be held up: the
         // news is only passed on to the thread of the engine.
-        let report = move |event| {
+        let report = move |event, list| {
             // Read on the thread of the booster. It hears of an arming
             // through a lock that is taken after the arming was counted, so
             // what it reports about one carries at least its number.
             let arming = counted.load(Ordering::Relaxed);
-            let _ = tx.send(Msg::Boost { device_id: id.clone(), generation, arming, event });
+            let _ = tx.send(Msg::Boost { device_id: id.clone(), generation, list, arming, event });
         };
         let booster = Booster::start(device_id, report).map_err(|error| boost_error(error, device_id))?;
-        Ok(Self { booster, generation, armings, sent: Vec::new() })
+        Ok(Self { booster, generation, armings, sent: Vec::new(), named: Namings::default() })
     }
 }
 
@@ -1331,7 +1353,9 @@ impl Device {
             // One list also when a process changes from one source to
             // another: the booster ends what a list does not name any more
             // before it opens what is new in it.
-            running.booster.set_sources(sources.clone());
+            let list = running.booster.set_sources(sources.clone());
+            let pids: Vec<u32> = sources.iter().map(|source| source.pid).collect();
+            running.named.sent(&pids, list);
             running.sent = sources;
         }
         Ok(())
@@ -1355,6 +1379,13 @@ impl Device {
     /// Whether the booster with this number is the one that plays now.
     fn is_boosted_by(&self, generation: u64) -> bool {
         self.boost.running.as_ref().is_some_and(|running| running.generation == generation)
+    }
+
+    /// Whether what the booster said about the source `pid`, when `list`
+    /// was the last list it had taken in, is about the capture it has of
+    /// the process now, see [`Namings`].
+    fn is_captured_since(&self, pid: u32, list: u64) -> bool {
+        self.boost.running.as_ref().is_some_and(|running| running.named.is_about(pid, list))
     }
 
     /// The booster hears the capture of a source. Returns whether that is

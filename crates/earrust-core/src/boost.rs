@@ -537,6 +537,40 @@ pub(crate) fn plan(candidates: &[Candidate], lineage: impl Fn(u32) -> Vec<u32>) 
     }
 }
 
+/// Which list of sources named each process to a booster, by the numbers
+/// that the booster counts its lists with.
+///
+/// A process that one list leaves out and a later one names is captured
+/// anew, and both captures report that they are heard or that they failed.
+/// What is still on its way about the first must not be taken for news of
+/// the second: the app would be turned down for a capture that hears
+/// nothing yet, or lose its boost over a capture that is gone anyway. The
+/// booster says with every event which list it had taken in last, and
+/// nothing is said about a capture before the list that named it was.
+#[derive(Debug, Default)]
+pub(crate) struct Namings(Vec<(u32, u64)>);
+
+impl Namings {
+    /// The booster was handed the list with the number `list`, which names
+    /// `pids`. A process that the list before named too keeps its capture,
+    /// and its number with it.
+    pub(crate) fn sent(&mut self, pids: &[u32], list: u64) {
+        self.0.retain(|(pid, _)| pids.contains(pid));
+        for &pid in pids {
+            if !self.0.iter().any(|(named, _)| *named == pid) {
+                self.0.push((pid, list));
+            }
+        }
+    }
+
+    /// Whether what the booster said about `pid` is about the capture that
+    /// it has of the process now. `applied` is the number of the list it
+    /// had taken in last when it said so.
+    pub(crate) fn is_about(&self, pid: u32, applied: u64) -> bool {
+        self.0.iter().any(|(named, list)| *named == pid && applied >= *list)
+    }
+}
+
 /// The sources of one booster: which are planned, and how far each has come.
 ///
 /// A source goes through three steps. It is planned and named to the
@@ -1810,12 +1844,35 @@ mod tests {
         // not be turned down before the new capture hears it.
         assert!(!sources.silences(10));
         assert_eq!(sources.armed(10), None);
-        // And what the booster still had to say about the old one counts
-        // for nothing.
+        // A trip that the booster still had to report about the old one
+        // counts for nothing: the new one is not armed. That the old one
+        // was heard or has failed may still be on its way too, and is told
+        // from news of the new one by the number of its list, see below.
         assert!(!sources.trip(10, 2));
         play(&mut sources, 10);
         assert!(sources.silences(10));
         assert_eq!(sources.armed(10), None, "heard, not played yet");
+    }
+
+    #[test]
+    fn what_a_booster_still_had_to_say_about_an_earlier_capture_is_not_about_the_new_one() {
+        let mut named = Namings::default();
+        assert!(!named.is_about(10, 0), "nothing was named");
+        // The first list names 10 and 20.
+        named.sent(&[10, 20], 1);
+        assert!(!named.is_about(10, 0), "the booster had not taken the list in");
+        assert!(named.is_about(10, 1) && named.is_about(20, 1));
+        // The app of 10 leaves the boost and comes back: two more lists.
+        named.sent(&[20], 2);
+        assert!(!named.is_about(10, 1) && !named.is_about(10, 2), "not named");
+        named.sent(&[10, 20], 3);
+        // "I hear 10" and "10 failed", said while the booster had only the
+        // first two lists, are about the capture that the second one closed.
+        assert!(!named.is_about(10, 1) && !named.is_about(10, 2));
+        assert!(named.is_about(10, 3) && named.is_about(10, 7));
+        // 20 was named all the time, so it is the capture it always was.
+        assert!(named.is_about(20, 1) && named.is_about(20, 3));
+        assert!(!named.is_about(99, 9), "no source");
     }
 
     #[test]
