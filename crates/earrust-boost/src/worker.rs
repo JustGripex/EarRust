@@ -1399,11 +1399,15 @@ mod tests {
         );
 
         // The level arrives, and the app is as loud as it was: gain over
-        // the level now. In between are the two milliseconds it took to
-        // see that, which are heard as a hole.
+        // the level now, from the first frame of the packet it arrives
+        // in. In between is the millisecond over which the two factors
+        // are blended, and no hole.
         let over = stage.play(4, 0.2 * LEVEL);
         assert!(over.iter().all(|sample| (0.0..=0.3001).contains(sample)));
-        assert!(over.iter().any(|sample| *sample < 0.001));
+        let lower = |sample: &&f32| !close(**sample, 0.3);
+        let dip = over.iter().step_by(2).filter(lower).count();
+        assert!((1..RATE as usize / 1000).contains(&dip), "{dip} frames");
+        assert!(over.iter().all(|sample| *sample > 0.001));
         let steady = stage.play(4, 0.2 * LEVEL);
         assert!(steady.iter().all(|sample| close(*sample, 0.3)));
         // And from here on what is as loud as before trips the source.

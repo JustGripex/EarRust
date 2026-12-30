@@ -106,16 +106,19 @@
 //!
 //! # What a boosted app sounds like
 //!
-//! - **It sets in with a hole, or after a pause.** A level takes effect a
+//! - **It sets in with a dip, or after a pause.** A level takes effect a
 //!   moment after it was written, 42 ms where that was measured, and from
 //!   then on the app is not heard by itself. A source that was told the
 //!   level before plays what arrives until then as the copy: it comes in
-//!   over 5 ms, late as said below, and goes on at the new level after a
-//!   hole of 2 ms. Whether a moment is left in which neither is heard, or
-//!   one in which both are, depends on how the delay of the copy compares
-//!   to that of the level, and was not measured. A source that was told no
-//!   level before throws that sound away and waits for 50 ms at the level.
-//!   Then the app is not heard at all for 120 to 160 ms, as measured on one
+//!   over 5 ms, late as said below, and goes on at the new level where
+//!   that arrives, over a millisecond in which it rises from next to
+//!   nothing. Where the level arrives in the last 2 ms of what the capture
+//!   delivers at a time, those are missing as well, as a hole in front of
+//!   that. Whether a moment is left in which neither is heard, or one in
+//!   which both are, depends on how the delay of the copy compares to that
+//!   of the level, and was not measured. A source that was told no level
+//!   before throws that sound away and waits for 50 ms at the level. Then
+//!   the app is not heard at all for 120 to 160 ms, as measured on one
 //!   computer, and the same pause follows every time a source is armed
 //!   like that again.
 //! - **It is about 40 ms late.** The captured sound waits 10 to 20 ms for the
@@ -394,8 +397,11 @@ impl Booster {
     /// gone a moment later. It reads from the sound where `level` arrives:
     /// 2 ms within the bounds that follow sound beyond them, and are as loud
     /// as the two levels predict from the 50 ms before, to 60 dB below and
-    /// 18 dB above. From the end of those it plays at the gain over `level`
-    /// without a further wait. The 2 ms themselves are heard as a hole.
+    /// 18 dB above. From the first of those it plays at the gain over
+    /// `level` without a further wait, rising to it over 1 ms. What it had
+    /// played of them by the time it had seen all of them is a hole: the
+    /// part that arrived in an earlier packet, so less than 2 ms, and
+    /// nothing where all of them arrive in one packet.
     ///
     /// Give it only when all of this holds, and `None` in every other case:
     ///

@@ -155,8 +155,9 @@ const BRIDGE_FADE_MS: u64 = 5;
 ///
 /// Long enough that no sound gets there by passing through zero: a tone of
 /// 20 Hz at full scale stays within the bounds of a marker for less than a
-/// millionth of a second. Every frame of it is a hole in what is played, so
-/// it is no longer than that needs.
+/// millionth of a second. It is no longer than that needs, because what of
+/// such a run was played before it had this length is a hole in the sound:
+/// the frames of it that arrived in an earlier packet.
 const ARRIVAL_US: u64 = 2_000;
 
 /// How far the loudest sample of such a run may be below what the level
@@ -170,8 +171,9 @@ const ARRIVAL_US: u64 = 2_000;
 /// could as well be the end of a sound at the level before. Above it is
 /// what cannot be the same sound at the lower level. The upper side is the
 /// one that matters, because a run that is taken for the level is played a
-/// million times louder from its end: it bounds that to this many times the
-/// loudness of what was played before it.
+/// million times louder than the sound before it, the run itself included:
+/// it bounds the run to this many times the loudness of what was played
+/// before it.
 const ARRIVAL_BELOW: f32 = 1000.0;
 const ARRIVAL_ABOVE: f32 = 8.0;
 
@@ -183,9 +185,16 @@ const LATELY_MS: u64 = 50;
 const LATELY_PARTS: usize = 10;
 
 /// How long a source takes to go from the factor of the level before to
-/// that of its own level where the level arrived, in microseconds. The
-/// frames before it were next to nothing, see [`ARRIVAL_US`], so this is
-/// the sound coming back, and in one sample it would be a step.
+/// that of its own level where the level arrived, in microseconds.
+///
+/// It starts with the first frame at the level of the source, and the factor
+/// rises from next to nothing, so this is a dip of that length in the sound.
+/// Where the level before ends from one frame to the next, the two factors
+/// would meet without it. Nothing says that it ends like that everywhere,
+/// and a frame on the way down that is within the bounds already would be
+/// played far too loud at one over the level, see [`Bridge`]. After a hole,
+/// see [`ARRIVAL_US`], it is the sound coming back, and in one sample that
+/// would be a step.
 const BLEND_US: u64 = 1_000;
 
 /// What became of a packet.
@@ -256,19 +265,26 @@ struct Armed {
 /// sound. Sound beyond the bounds of the gate is the app at the level
 /// before. When [`ARRIVAL_US`] of sound within the bounds follow it, and
 /// their loudest sample is above zero and where the two levels predict it,
-/// see [`ARRIVAL_BELOW`], the level has arrived: from the end of that run
-/// the source is multiplied with one over its level, rising to it over
-/// [`BLEND_US`], and is a source that has settled, which sound beyond the
-/// bounds trips. The frames of the run were multiplied with one over the
-/// level before like everything until then, which makes them next to
-/// nothing: a hole of [`ARRIVAL_US`]. A run is judged once, when it has
-/// that length. One that does not fit proves nothing either way, and the
-/// source goes on waiting for [`SETTLE_MS`] within the bounds as a source
-/// without a bridge does.
+/// see [`ARRIVAL_BELOW`], the level has arrived with the first frame of
+/// that run: the source is multiplied with one over its level, rising to it
+/// over [`BLEND_US`], and is a source that has settled, which sound beyond
+/// the bounds trips. A run is judged once, when it has that length. One
+/// that does not fit proves nothing either way, and the source goes on
+/// waiting for [`SETTLE_MS`] within the bounds as a source without a bridge
+/// does.
 ///
-/// A packet is looked at whole before anything of it counts. The old level
-/// reaches as far as the last frame beyond the bounds in it, so a run that
-/// is followed by such a frame in the same packet is no arrival.
+/// A packet is looked at whole before anything of it counts, or is
+/// multiplied. The old level reaches as far as the last frame beyond the
+/// bounds in it, so a run that is followed by such a frame in the same
+/// packet is no arrival. And a run that gets to its length in the packet it
+/// began in is played at one over the level of the source from its first
+/// frame, so that nothing is missing but what the blend takes. Only of a
+/// run that began in an earlier packet, which is one that began in the last
+/// [`ARRIVAL_US`] of it, the frames in that packet were played before
+/// anybody knew: multiplied with one over the level before, which makes
+/// them next to nothing, a hole of less than [`ARRIVAL_US`]. What the
+/// packet holds of such a run in which it gets to its length is played at
+/// one over the level from the first frame of that packet.
 ///
 /// # What can go wrong
 ///
@@ -287,7 +303,11 @@ struct Armed {
 ///   trips the source as one that had settled, and its owner arms it again
 ///   without a bridge, with that trip held against it.
 /// - **A level that takes several frames to arrive.** The frames on its
-///   way down that are within the bounds count for the run. Where they are
+///   way down that are within the bounds count for the run, and are played
+///   with it, at a factor that is on its way to one over the level: too
+///   loud by as much as they are above the level, which the band bounds to
+///   [`ARRIVAL_ABOVE`] times the loudest sample of the 50 ms before, and
+///   the blend to less than that for the first of them. Where they are
 ///   louder than the band allows, which they can be after sound that was
 ///   quiet, the run is none, and the source waits the whole of
 ///   [`SETTLE_MS`]. What was measured is that the level changes within a
@@ -351,7 +371,8 @@ enum Seen {
     /// The app at the level before, all of it.
     Before,
     /// The app at the level before up to this frame, and at the level of
-    /// the source from it on.
+    /// the source from it on: the first frame in the packet of the run that
+    /// showed the level.
     Arrived(usize),
     /// Neither: it holds what is no number, or a sample louder than an app
     /// can be at the level before.
@@ -403,7 +424,9 @@ impl Bridge {
                 self.run.frames = self.run.frames.saturating_add(1);
                 self.run.loudest = self.run.loudest.max(peak);
                 if self.run.frames == arrival && self.fits(level) {
-                    arrived = Some(index + 1);
+                    // Where the run begins in this packet, which is its
+                    // first frame for one that began before it.
+                    arrived = Some((index + 1).saturating_sub(arrival));
                 }
             }
             self.tick(block);
@@ -704,7 +727,8 @@ impl Intake {
                         before,
                         self.bridge_fade,
                     );
-                    // Only what follows the run, and nothing of it at once.
+                    // The run and what follows it, none of which is beyond
+                    // the bounds, and nothing of it at once.
                     multiply(new, self.channels, &mut armed.scale, target, self.blend);
                     (armed.settling, armed.bridge) = (0, None);
                     armed.quick = armed.scale < target;
@@ -1707,14 +1731,16 @@ mod tests {
         let heard = left(&stereo);
         // Up to there it is the level before.
         assert!(heard[..at].iter().all(|sample| close(*sample, 0.6)));
-        // The run that shows the level is still multiplied with one over
-        // the level before, which leaves next to nothing of it.
-        let run = &heard[at..at + ARRIVAL];
-        assert!(run.iter().all(|sample| close(*sample, arrived / FROM)));
-        // After it the factor rises to one over the level within a
-        // millisecond, in steps, and nothing is louder than the app was.
-        let mut last = arrived / FROM;
-        for sample in &heard[at + ARRIVAL..at + ARRIVAL + BLEND] {
+        // The packet was looked at whole before any of it was multiplied,
+        // so the run that shows the level is played at one over it from
+        // its first frame. No frame of it is left at one over the level
+        // before, which would be next to nothing: a hole.
+        let hole = arrived / FROM;
+        assert!(heard[at..].iter().all(|sample| *sample > hole * 1000.0));
+        // The factor rises to one over the level within a millisecond, in
+        // steps, and nothing is louder than the app was.
+        let mut last = 0.0;
+        for sample in &heard[at..at + BLEND] {
             assert!(
                 *sample > last && *sample <= 0.6 * 1.000_01,
                 "{last} then {sample}"
@@ -1722,7 +1748,7 @@ mod tests {
             assert!(sample - last <= 0.6 / BLEND as f32 * 1.01);
             last = *sample;
         }
-        let after = &heard[at + ARRIVAL + BLEND - 1..];
+        let after = &heard[at + BLEND - 1..];
         assert!(after.iter().all(|sample| close(*sample, 0.6)));
         assert!(heard.iter().all(|sample| *sample <= 0.6 * 1.000_01));
 
@@ -1751,11 +1777,13 @@ mod tests {
             let (taken, stereo) = feed(&mut intake, after);
             assert_eq!(taken, Taken::Played);
             let heard = left(&stereo);
-            // The hole of two milliseconds, and the way back out of it.
-            assert!(heard[..ARRIVAL].iter().all(|sample| *sample < 0.2e-4));
+            // Over a millisecond, from the first frame at the level, and
+            // never louder than it was.
+            assert!(heard[0] > 0.2 / BLEND as f32 * 0.99, "{from}: no hole");
+            assert!(heard.is_sorted(), "{from}");
             assert!(heard.iter().all(|sample| *sample <= 0.2 * 1.000_01));
             // Then as loud as before, to the sample.
-            let rest = &heard[ARRIVAL + BLEND - 1..];
+            let rest = &heard[BLEND - 1..];
             assert!(rest.iter().all(|sample| close(*sample, 0.2)), "{from}");
             let (_, stereo) = feed(&mut intake, after);
             assert!(stereo.iter().all(|sample| close(*sample, 0.2)), "{from}");
@@ -1789,15 +1817,14 @@ mod tests {
         let played = left(&tone(0, &|_| 0.2));
         let played = |frame: usize| played[frame % PACKET];
         for (frame, sample) in heard.iter().enumerate().skip(FADE) {
-            let (hole, back) = (arrival + ARRIVAL, arrival + ARRIVAL + BLEND);
-            if (arrival..hole).contains(&frame) {
-                // The two milliseconds it takes to see the level.
-                assert!(sample.abs() < 1.0e-5, "frame {frame}: {sample}");
-            } else if (hole..back).contains(&frame) {
-                // On the way back, and never beyond the tone.
+            if (arrival..arrival + BLEND).contains(&frame) {
+                // The millisecond over which the factors are blended: no
+                // frame of it is a hole, and none is beyond the tone.
+                let share = (frame - arrival + 1) as f32 / BLEND as f32;
+                let (least, most) = (played(frame).abs() * share, played(frame).abs());
                 assert!(
-                    sample.abs() <= played(frame).abs() + 1.0e-6,
-                    "frame {frame}"
+                    sample.abs() >= least * 0.99 && sample.abs() <= most + 1.0e-6,
+                    "frame {frame}: {sample}"
                 );
             } else {
                 // The same tone on both sides, in amplitude and in phase.
@@ -1827,22 +1854,17 @@ mod tests {
         assert_eq!(intake.take(&mut some), Taken::Played);
         assert!(some.iter().all(|sample| close(*sample, arrived / FROM)));
         assert!(intake.bridges());
-        // The run is complete 36 frames into the next packet.
+        // The run is complete 36 frames into the next packet. What was
+        // played of it stays the hole it is, 60 frames, and nothing is
+        // added to it: this packet is at one over the level from its first
+        // frame, over the blend.
+        assert_eq!(ARRIVAL - 60, 36);
         let (taken, stereo) = feed(&mut intake, arrived);
         assert_eq!(taken, Taken::Played);
         let heard = left(&stereo);
-        let left_of_it = ARRIVAL - 60;
-        assert!(
-            heard[..left_of_it]
-                .iter()
-                .all(|s| close(*s, arrived / FROM))
-        );
-        assert!(heard[left_of_it] > arrived / FROM * 100.0);
-        assert!(
-            heard[left_of_it + BLEND - 1..]
-                .iter()
-                .all(|s| close(*s, 0.6))
-        );
+        assert!(heard[0] > arrived / FROM * 1000.0);
+        assert!(heard.is_sorted());
+        assert!(heard[BLEND - 1..].iter().all(|s| close(*s, 0.6)));
         assert!(!intake.bridges());
     }
 
