@@ -36,10 +36,9 @@
 //!    one, [`Booster::rekey`] before writing it is enough.
 //! 4. [`Event::Tripped`] says that the booster found the source louder than
 //!    its level allows, which is what a session looks like that somebody
-//!    else has set, or that the source did not come down to its level
-//!    within half a second after it was armed. The source is silent from
-//!    then on. The caller puts the sessions right and arms it again, or
-//!    gives it up.
+//!    else has set, or that the source was still louder than that half a
+//!    second after it was armed. The source is silent from then on. The
+//!    caller puts the sessions right and arms it again, or gives it up.
 //!
 //! The booster checks every packet of an armed source before it amplifies
 //! it, and a limiter keeps whatever leaves below full scale. Both bound how
@@ -188,8 +187,11 @@ pub enum Event {
     /// again. Sent once per arming.
     ///
     /// Right after arming such samples are expected and only put off the
-    /// moment from which the source is played. Then this is sent when they
-    /// have not stopped for 50 ms in a row within 500 ms.
+    /// moment from which the source is played, which is after 50 ms of sound
+    /// in a row without one. Then this is sent for the first of them that
+    /// arrives 500 ms of captured time after the arming or later. Sound that
+    /// is no louder than the level allows, and silence, never cause it,
+    /// however long the source has waited.
     ///
     /// It means that a session which the capture carries is not at that
     /// level: somebody else has set it, a new session has appeared, or
@@ -311,9 +313,9 @@ impl Booster {
     /// in a row held no sample louder than an app can be at the level: what
     /// was on its way through Windows when the level was written arrives
     /// after this call. Then it lets the source come in over 20 ms. A source
-    /// that does not get there within 500 ms of captured time is tripped,
-    /// see [`Event::Tripped`]. A source that plays already starts over like
-    /// that.
+    /// that has not got there and delivers such a sample 500 ms of captured
+    /// time after this call, or later, is tripped, see [`Event::Tripped`]. A
+    /// source that plays already starts over like that.
     ///
     /// Sound from before the level that is quiet enough for the whole 50 ms
     /// cannot be told from sound at the level, and is played like it.

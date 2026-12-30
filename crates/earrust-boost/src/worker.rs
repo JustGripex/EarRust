@@ -957,9 +957,9 @@ mod tests {
     const RATE: u32 = 48_000;
     /// What a device asks for at a time, and what a capture delivers at a time.
     const PERIOD: usize = 480;
-    /// Packets that the wait after arming lasts, packets after which a source
-    /// that does not settle is tripped, and packets after which a source has
-    /// come in and the mix has collected its reserve.
+    /// Packets that the wait after arming lasts, packets after which a loud
+    /// packet trips a source that has not settled, and packets after which a
+    /// source has come in and the mix has collected its reserve.
     const SETTLE: usize = 5;
     const SETTLE_LIMIT: usize = 50;
     const WARM: usize = 10;

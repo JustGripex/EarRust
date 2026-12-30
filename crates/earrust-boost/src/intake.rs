@@ -17,8 +17,9 @@
 //! - Sound that was on its way through Windows when the level was written
 //!   arrives after that, and is as loud as the app made it. So an armed
 //!   source is not played before [`SETTLE_MS`] of sound in a row have
-//!   arrived that are no louder than an app can be at its level, and it is
-//!   tripped when that does not happen within [`SETTLE_LIMIT_MS`].
+//!   arrived that are no louder than an app can be at its level. A packet
+//!   that is louder than that [`SETTLE_LIMIT_MS`] after the arming, or
+//!   later, trips the source instead of putting it off once more.
 //! - Every packet of a source that plays is checked before it is amplified.
 //!   One that holds a sample louder than an app can be at that level trips
 //!   the source: the packet is dropped whole and the source stays silent
@@ -68,12 +69,20 @@
 /// about 190 ms after the level was written.
 pub(crate) const SETTLE_MS: u64 = 50;
 
-/// How long after arming a source may take to settle, in captured time.
+/// How long after arming a packet beyond the bounds of the gate only begins
+/// the wait anew, in captured time.
 ///
-/// A source that has not had [`SETTLE_MS`] of sound in a row within the
-/// bounds of the gate by then is tripped: its sessions are not at the level
-/// the booster was told, and its owner has to hear of that like of any other
-/// trip, instead of an app that stays silent with nobody knowing why.
+/// A source that has not settled trips with the first such packet that ends
+/// at this time or later: its sessions are not at the level the booster was
+/// told, and its owner has to hear of that like of any other trip, instead
+/// of an app that stays silent with nobody knowing why.
+///
+/// Nothing else ends the wait, at this time or after it. A packet within the
+/// bounds, and silence, are what the source waits for, and tell nothing
+/// against its level however late they come: they go on counting towards
+/// [`SETTLE_MS`], and a source that gets there after this time is played
+/// like one that got there before. So it is one rule for every packet, and
+/// which of them happens to be the one at the limit decides nothing.
 pub(crate) const SETTLE_LIMIT_MS: u64 = 500;
 
 /// How long the larger level counts after a change of the level was told,
@@ -291,16 +300,18 @@ impl Intake {
             // Whole packets only: one that begins before the end of the wait
             // is not cut in two, which makes the wait a little longer.
             armed.settle(frames);
+            armed.pass(frames);
             if beyond {
+                if armed.waited >= self.patience {
+                    // See `SETTLE_LIMIT_MS`: only a packet like this one
+                    // trips a source that waits, never one within the
+                    // bounds, which would be the sound it waits for.
+                    self.state = State::Tripped;
+                    return Taken::Tripped;
+                }
                 // Not captured at the level, so nothing says that what
                 // follows it is: the wait begins anew.
                 armed.settling = self.settle;
-            }
-            armed.pass(frames);
-            if armed.settling > 0 && armed.waited >= self.patience {
-                // See `SETTLE_LIMIT_MS`.
-                self.state = State::Tripped;
-                return Taken::Tripped;
             }
             return Taken::Dropped;
         }
@@ -331,9 +342,9 @@ impl Intake {
         };
         let settled = armed.settling == 0;
         if !settled {
-            // Silence is within the bounds of the gate. A source whose time
-            // for settling runs out during it is looked at again with the
-            // sound that follows.
+            // Silence is within the bounds of the gate, and is taken like
+            // sound that is: it counts towards the wait and trips nothing,
+            // however long after the arming it comes.
             armed.settle(frames);
         }
         armed.pass(frames);
@@ -518,17 +529,9 @@ mod tests {
                 Taken::Played => panic!("packet {at} was played"),
             }
         }
-        assert_eq!(tripped_at, Some(LIMIT - 1));
-
-        // And when silence used up the time: the sound that follows it
-        // decides, by settling the source or by tripping it.
-        let mut intake = Intake::new(RATE, 2);
-        intake.arm(HIGH);
-        for _ in 0..LIMIT - 2 {
-            feed(&mut intake, 0.3);
-        }
-        assert!(!intake.pause(PACKET * 2));
-        assert_eq!(feed(&mut intake, HIGH).0, Taken::Tripped);
+        // By the loud packet that follows the bound, not by the quiet one
+        // that happens to be at it.
+        assert_eq!(tripped_at, Some(LIMIT));
 
         // A source that settles in the last moment plays.
         let mut intake = Intake::new(RATE, 2);
@@ -539,6 +542,70 @@ mod tests {
         for _ in 0..SETTLE {
             assert_eq!(feed(&mut intake, HIGH).0, Taken::Dropped);
         }
+        assert_eq!(feed(&mut intake, HIGH).0, Taken::Played);
+    }
+
+    #[test]
+    fn at_the_bound_only_a_packet_beyond_the_gate_trips_a_source() {
+        // The app at its own level for most of the half second, and at the
+        // level of its sessions when the half second ends. What is at the
+        // bound is the sound the source waits for: it must not trip it, and
+        // one packet later the source has settled.
+        for loud in [LIMIT - 4, LIMIT - 1] {
+            let mut intake = Intake::new(RATE, 2);
+            intake.arm(HIGH);
+            for at in 0..loud {
+                assert_eq!(feed(&mut intake, 0.3).0, Taken::Dropped, "packet {at}");
+            }
+            for at in 0..SETTLE {
+                assert_eq!(feed(&mut intake, HIGH).0, Taken::Dropped, "{loud}: {at}");
+            }
+            assert_eq!(feed(&mut intake, HIGH).0, Taken::Played, "{loud}");
+        }
+
+        // Silence is taken as sound within the bounds is, to the frame: after
+        // 490 ms of the app at its own level, 50 ms of either let the source
+        // play, and less of either leaves it waiting.
+        for quiet in [Some(HIGH), None] {
+            let mut intake = Intake::new(RATE, 2);
+            intake.arm(HIGH);
+            for _ in 0..LIMIT - 1 {
+                assert_eq!(feed(&mut intake, 0.3).0, Taken::Dropped);
+            }
+            for at in 0..SETTLE {
+                match quiet {
+                    Some(value) => assert_eq!(feed(&mut intake, value).0, Taken::Dropped),
+                    None => assert!(!intake.pause(PACKET), "packet {at}"),
+                }
+            }
+            assert_eq!(feed(&mut intake, HIGH).0, Taken::Played, "{quiet:?}");
+        }
+
+        // And after either, a packet beyond the gate trips the source: the
+        // bound is behind it, so the wait does not begin anew.
+        for quiet in [Some(HIGH), None] {
+            let mut intake = Intake::new(RATE, 2);
+            intake.arm(HIGH);
+            for _ in 0..LIMIT - 2 {
+                assert_eq!(feed(&mut intake, 0.3).0, Taken::Dropped);
+            }
+            for _ in 0..SETTLE - 1 {
+                match quiet {
+                    Some(value) => assert_eq!(feed(&mut intake, value).0, Taken::Dropped),
+                    None => assert!(!intake.pause(PACKET)),
+                }
+            }
+            assert_eq!(feed(&mut intake, 0.3).0, Taken::Tripped, "{quiet:?}");
+            assert!(!intake.is_armed());
+        }
+
+        // However long the silence was: time alone trips nothing.
+        let mut intake = Intake::new(RATE, 2);
+        intake.arm(HIGH);
+        feed(&mut intake, 0.3);
+        assert!(!intake.pause(PACKET * (SETTLE - 1)));
+        assert!(!intake.pause(PACKET * LIMIT * 20));
+        assert!(intake.is_armed());
         assert_eq!(feed(&mut intake, HIGH).0, Taken::Played);
     }
 
