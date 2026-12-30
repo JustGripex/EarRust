@@ -25,7 +25,7 @@
 //! - What arrives during that wait is thrown away, unless the owner said
 //!   which level the sessions had until it wrote them, see [`Intake::arm`].
 //!   Then it is taken for the app at that level and played, multiplied with
-//!   one over it, which is a factor of one to twenty and not of a million.
+//!   one over it, which is a factor of one to two and not of a million.
 //! - Every packet of a source that plays is checked before it is amplified.
 //!   One that holds a sample louder than an app can be at that level is
 //!   never multiplied with one over the level, and trips the source: the
@@ -372,8 +372,8 @@ struct Armed {
 /// - **A session that was not at the level the owner said.** What it plays
 ///   is multiplied with one over that level all the same, so it is wrong by
 ///   the ratio of the two: too quiet for a session that was lower, too loud
-///   for one that was higher, by up to twenty times at the lowest level a
-///   bridge is given for, see [`crate::MIN_FROM`]. A sample louder than an
+///   for one that was higher, by up to twice at the lowest level a bridge
+///   is given for, see [`crate::MIN_FROM`]. A sample louder than an
 ///   app can be at the level before ends the bridge, see below, so nothing
 ///   leaves louder than [`HEADROOM`] times full scale here either. That
 ///   includes a level that was itself written a moment before the arming:
@@ -1751,7 +1751,7 @@ mod tests {
         assert!(intake.bridges());
 
         // From full level the factor is one, whatever the level of the
-        // source, and from the lowest level a bridge is given for, twenty.
+        // source, and from the lowest level a bridge is given for, two.
         for (from, level) in [(1.0, LOW), (1.0, HIGH), (crate::MIN_FROM, HIGH)] {
             let mut intake = Intake::new(RATE, 2);
             assert!(intake.arm(level, Some(from)));
@@ -2707,6 +2707,30 @@ mod tests {
         let mut intake = bridging(0.3);
         assert!(intake.arm(HIGH, None) && !intake.bridges());
         assert_eq!(feed(&mut intake, 0.3).0, Taken::Dropped);
+    }
+
+    #[test]
+    fn the_noise_floor_of_sixteen_bits_is_the_level_before_and_not_the_level() {
+        // One step of 16 bits, which is what is left where such sound stops.
+        let floor = 1.0 / 32768.0;
+        for from in [crate::MIN_FROM, 0.75, 1.0] {
+            let mut intake = Intake::new(RATE, 2);
+            assert!(intake.arm(HIGH, Some(from)));
+            for _ in 0..2 {
+                assert!(close(scale(&mut intake, 0.5 * from), 1.0 / from));
+            }
+            // It is louder than the largest level allows, so it is played
+            // as what it is, and nothing is taken for the level arriving.
+            assert!(floor * from > HIGH * HEADROOM);
+            for _ in 0..SETTLE + 2 {
+                assert!(close(scale(&mut intake, floor * from), 1.0 / from));
+                assert!(intake.bridges(), "{from}");
+            }
+        }
+        // From a lower level it would be within the bounds, and from where
+        // on is why no lower level is taken.
+        assert!(floor * 0.25 < HIGH * HEADROOM);
+        assert_eq!(crate::MIN_FROM, 0.5);
     }
 
     #[test]

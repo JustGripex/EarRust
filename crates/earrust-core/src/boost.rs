@@ -195,8 +195,10 @@ pub(crate) fn step(armed: Option<f32>, marker: f32, held: impl IntoIterator<Item
 ///   multiplies with one over it, also the sound of a session that was not
 ///   at it after all: of one that somebody moved a moment ago, or that we
 ///   do not know of. The lower the level, the more that is; at the least
-///   level it is twenty times. A level that reads as a marker is far below
-///   it, and so is silence, of which nothing arrives that could be played.
+///   level it is twice. And the lower the level, the less the booster can
+///   tell the quietest sound at it from the marker arriving, see
+///   [`MIN_FROM`]. A level that reads as a marker is far below it, and so
+///   is silence, of which nothing arrives that could be played.
 ///
 /// What Windows holds may have changed since we last heard of it. The level
 /// is what we know, and the booster bounds what a wrong one can do.
@@ -1271,7 +1273,7 @@ mod tests {
         assert_eq!(bridged_from(arm, true, [(0.8, false), (0.8, false), (0.8, false)]), Some(0.8));
         // The lowest level that is told, and the highest there is.
         assert_eq!(bridged_from(arm, true, [(MIN_FROM, false)]), Some(MIN_FROM));
-        assert_eq!(MIN_FROM, 0.05);
+        assert_eq!(MIN_FROM, 0.5);
 
         // Sessions at different levels: no one factor is right for both,
         // however close they are and whichever comes first.

@@ -237,7 +237,7 @@ impl AudioEngine {
     /// still arrives at that level instead of leaving the app silent until
     /// the new level has arrived; where it arrives, one to three
     /// milliseconds are missing. That holds for an app whose sessions were
-    /// all at one level of at least 0.05. In every other case, and whenever
+    /// all at one level of at least 0.5. In every other case, and whenever
     /// a booster takes an app over again, after a session of the app went,
     /// came with another level or was set by another program, the app is
     /// silent for a moment, about a fifth of a second. That is an estimate:

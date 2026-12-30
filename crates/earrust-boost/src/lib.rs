@@ -193,11 +193,25 @@ pub const MAX_GAIN: f32 = 4.0;
 /// The lowest level that the sessions of a source may have had before their
 /// marker for the sound at that level to be played, see [`Booster::arm`].
 ///
-/// What arrives at the level before is multiplied with one over it, and so
-/// is the sound of a session that was not at that level after all. Below
-/// this that would be more than twenty times. The owner of a booster tells
-/// it no lower level, and a booster takes none.
-pub const MIN_FROM: f32 = 0.05;
+/// Two things get worse as that level falls, and this is where both are
+/// still small:
+///
+/// - What arrives at the level before is multiplied with one over it, and
+///   so is the sound of a session that was not at that level after all. At
+///   this level that is twice, and at 0.05 it would be twenty times.
+/// - Sound at the level before is told from sound at the level of the
+///   source by being louder than that level allows. The quietest sound an
+///   app makes is not: the noise floor of 16 bits, about 3e-5 of full
+///   scale, is within the bounds of a level of two millionths once the
+///   level before is below about 0.27. Left over where loud sound stops,
+///   it is taken for the level of the source arriving, and played at one
+///   over that: from a level before of 0.1 it arrives as 3e-6 and leaves
+///   1.5 times as loud as full scale, before the gain. At this level it
+///   arrives as 1.5e-5, which no such level allows.
+///
+/// The owner of a booster tells it no lower level, and a booster takes
+/// none.
+pub const MIN_FROM: f32 = 0.5;
 
 /// How long dropping a booster waits for its thread. The thread ends within
 /// milliseconds of being told to; the limit is for one that cannot end.
@@ -443,8 +457,8 @@ impl Booster {
     ///   until the source trips, half a second of captured time after this
     ///   call. Without `from` it was heard on its own for that long.
     /// - A session that was not at `from` is played at the gain over `from`
-    ///   all the same, so wrong by the ratio of the levels, up to twenty
-    ///   times too loud at the lowest `from`. A sample louder than an app
+    ///   all the same, so wrong by the ratio of the levels, up to twice
+    ///   too loud at the lowest `from`. A sample louder than an app
     ///   can be at `from` ends this, and the wait goes on in silence. So
     ///   does [`Self::rekey`], unless the source plays at `level` by then:
     ///   that one plays on, and waits in silence only from the next sound
