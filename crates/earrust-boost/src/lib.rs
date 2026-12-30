@@ -26,8 +26,9 @@
 //! 2. [`Event::Started`] says that the process is heard. The caller writes
 //!    one level to every session that the capture carries, those of the
 //!    process and of everything it started, and only then calls
-//!    [`Booster::arm`] with that level. Nothing that was captured before, or
-//!    in the moment Windows takes to apply the level, is ever played.
+//!    [`Booster::arm`] with that level. What waits in the capture at that
+//!    moment is thrown away, and so is what arrives in the 150 ms after it,
+//!    which Windows is given to apply the level.
 //! 3. Before the caller writes another level to one of those sessions, it
 //!    calls [`Booster::disarm`] and waits for the answer. Only when the new
 //!    level is another one of the same kind, at most twice or half the old
@@ -38,9 +39,16 @@
 //!    sessions right and arms it again, or gives it up.
 //!
 //! The booster checks every packet of an armed source before it amplifies
-//! it, and a limiter keeps whatever leaves below full scale. Both are there
-//! for the moments in which the caller cannot have known better. Neither
-//! replaces the order above.
+//! it, and a limiter keeps whatever leaves below full scale. Both bound how
+//! loud the sound is that leaves, not how wrong it is. A session that is not
+//! at the level the booster was told trips its source only with a sample
+//! above four times that level. What it plays below that passes, and is
+//! played up to a million times too loud, as far as the limiter lets it: the
+//! quiet parts of an app that nobody turned down, at full scale. So both are
+//! there for the moments in which the caller cannot have known better, and
+//! neither replaces the order above. A caller that is told of a trip it
+//! cannot explain has lost track of a session, and must not simply arm the
+//! source again.
 //!
 //! ```no_run
 //! use std::time::Duration;
@@ -71,10 +79,10 @@
 //! # What a boosted app sounds like
 //!
 //! - **It sets in after a pause.** From the moment its sessions are turned
-//!   down until the copy has come in, the app is not heard at all: the
-//!   booster waits 150 ms for Windows to apply the level and then takes
-//!   20 ms to come in. The same pause follows every time a source is armed
-//!   again.
+//!   down until the copy has come in, the app is not heard at all, for
+//!   about 0.2 s: the booster waits 150 ms for Windows to apply the level,
+//!   takes 20 ms to come in, and what it plays is late as said below. The
+//!   same pause follows every time a source is armed again.
 //! - **It is about 40 ms late.** The captured sound waits 10 to 20 ms for the
 //!   device to ask for it, so that a packet which arrives a moment late is not
 //!   heard as a gap; 5 ms pass in the limiter; and the stream to the device
@@ -188,8 +196,14 @@ pub enum Event {
     Stopped,
 }
 
-/// A running boost on one output device. Dropping it stops the thread and
-/// joins it; after that nothing is played.
+/// A running boost on one output device. Dropping it tells the thread to
+/// stop and waits for it, for half a second at the most.
+///
+/// A thread that has ended plays nothing. One that did not end in that time
+/// is left behind: it looks whether it was told to stop before every packet
+/// it takes from a capture and before it hands sound to the device, and
+/// takes and hands over nothing once it has seen that. That leaves the few
+/// instructions between such a look and the call that follows it.
 pub struct Booster {
     device_id: String,
     shared: Arc<worker::Shared>,
@@ -260,10 +274,11 @@ impl Booster {
     /// `level` now, a linear session volume as it was written, and lets the
     /// booster play the source at its gain over that level. Returns at once.
     ///
-    /// The booster drops what it holds of the source, throws away what
-    /// arrives in the next 150 ms of captured time, in which Windows is
-    /// still on its way to the level, and then lets the source come in over
-    /// 20 ms. A source that plays already starts over like that.
+    /// The booster drops what it holds of the source and what waits in its
+    /// capture, throws away what arrives in the next 150 ms of captured
+    /// time, in which Windows is still on its way to the level, and then
+    /// lets the source come in over 20 ms. A source that plays already
+    /// starts over like that.
     ///
     /// The level is taken on trust, for a factor of about a million, so call
     /// this only after the last of the sessions was written. A level that is
@@ -302,7 +317,8 @@ impl Booster {
     ///
     /// `false` means that the thread did not answer in time. It may still
     /// play the source then, at a factor of a million: drop the booster
-    /// before a level is written.
+    /// before a level is written. See [`Booster`] for what that is worth
+    /// with a thread that does not end either.
     pub fn disarm(&self, pid: u32, patience: Duration) -> bool {
         let (done, answer) = mpsc::channel();
         self.shared.tell(Command::Disarm { pid, done });
@@ -331,8 +347,14 @@ impl Drop for Booster {
         // ends: it sits in the panic hook until the process is gone. Whoever
         // drops the booster then is about to give the apps their own sound
         // back, in what time the process has left, and must not wait for good.
-        // The thread plays nothing any more in that state, so going on without
-        // it puts no sound on top of the apps' own.
+        // In that state the thread takes no sound and hands none over, but
+        // what it handed to the device before is still played out, a few
+        // hundredths of a second of it.
+        //
+        // A thread that is only slow is given up on in the same way. It is
+        // not known to have stopped: it finds the stop flag when it runs
+        // again, and asks for it before every packet and before it writes to
+        // the device, so that it plays nothing it takes after this point.
         if has_ended(&self.ended, STOP_PATIENCE)
             && let Some(thread) = self.thread.take()
         {

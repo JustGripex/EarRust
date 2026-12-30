@@ -74,8 +74,11 @@ fn ancestors(pid: u32, parents: &[(u32, u32)], created: impl Fn(u32) -> Option<u
         // A process whose age stays unknown is one that Windows protects, and
         // nothing a user turns up. Its parent is believed. For this program
         // that refuses one process too many rather than risking the howl; for
-        // a table it can count a process to a family that does not carry it,
-        // which is quieter than playing one twice.
+        // a table it can count a process to a family that does not carry it.
+        // Such a process is turned down with the family and played by nobody,
+        // so it is silent while the family is boosted. The other mistake
+        // would leave a process out that a capture does carry, at a level
+        // the booster does not divide by.
         if let (Some(parent_start), Some(child_start)) = (created(parent), created(child))
             && parent_start > child_start
         {

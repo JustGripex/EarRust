@@ -11,14 +11,23 @@
 //! loud, so nothing passes here that the owner has not vouched for:
 //!
 //! - A source plays nothing until it is armed, which is the owner saying
-//!   that the sessions are at this level now, and nothing that was captured
-//!   before that.
-//! - Windows does not apply a level at once. What arrives in the first
+//!   that the sessions are at this level now. What was captured before that
+//!   does not get here afterwards either: the thread empties the capture
+//!   when it arms a source.
+//! - Windows may not apply a level at once. What arrives in the first
 //!   [`SETTLE_MS`] after arming is thrown away.
 //! - Every packet of an armed source is checked before it is amplified. One
 //!   that holds a sample louder than an app can be at that level trips the
 //!   source: the packet is dropped whole and the source stays silent until
 //!   it is armed again.
+//!
+//! The check bounds how loud a sample is that passes, not how wrong the
+//! level is that it was captured at. A session that is not at the level the
+//! booster was told trips the source only once it plays a sample above the
+//! threshold. Whatever it plays below that passes and is multiplied like
+//! everything else, which makes the quiet parts of a loud session as loud as
+//! the limiter behind the mix allows. The owner has to keep the sessions
+//! where it says they are; this is no substitute for that.
 //!
 //! All of it is arithmetic on samples and counting of frames, so it can be
 //! tested without a sound.
@@ -36,9 +45,14 @@ pub(crate) const SETTLE_MS: u64 = 150;
 /// may be before the source is tripped.
 ///
 /// An app may play samples beyond full scale, and a level may come back from
-/// Windows a little off. A session that somebody gave an audible level again
-/// is not a little off: at a hundredth of full level it is thousands of
-/// times louder than this allows.
+/// Windows a little off, so the threshold is not at full scale itself.
+///
+/// What it bounds is the sample that is multiplied: nothing leaves the
+/// intake louder than this many times full scale, whatever the level. It
+/// does not say that what passes was captured at the level. A session that
+/// somebody gave an audible level again is thousands of times louder than
+/// this allows where it is loud, and trips the source there; where it is
+/// quieter than the threshold, it passes.
 pub(crate) const HEADROOM: f32 = 4.0;
 
 /// How long a source takes to come in after it has settled. Starting at full
