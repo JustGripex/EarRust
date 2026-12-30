@@ -231,24 +231,33 @@ impl AudioEngine {
     /// at a level nobody hears, about a millionth, and the booster makes up
     /// for it: Windows hands out the sound of an app behind the level of its
     /// sessions. Whenever a booster takes an app over, also again after a
-    /// session of the app came or went or was set by another program, the
-    /// app is silent for about a sixth of a second. The sessions get their
-    /// level back when the boost of the app ends and when the engine is
-    /// dropped, but not when the process ends without dropping it; then the
-    /// apps stay silent until an engine puts them right.
+    /// session of the app went, came with another level or was set by
+    /// another program, the app is silent for about a fifth of a second.
+    ///
+    /// An app that this happens to more than six times in half a minute is
+    /// not boosted any more, and neither is one that its booster finds
+    /// louder than its level allows twice in five minutes without a session
+    /// that explains it. Such an app plays by itself, at most at 1.0, until
+    /// all its sessions on the device are gone, and
+    /// [`AudioEvent::AppsChanged`] says so.
+    ///
+    /// The sessions get their level back when the boost of the app ends and
+    /// when the engine is dropped, but not when the process ends without
+    /// dropping it; then the apps stay silent until an engine puts them
+    /// right.
     ///
     /// That happens here as well: from the first call on, whether it allows or
     /// forbids, the engine gives every session its level back that it finds
-    /// silenced without a booster of its own playing it. An engine that was
-    /// never told leaves such a session alone and reports its level as nearly
-    /// zero, because it may belong to another process that is boosting right
-    /// now. So the one program that manages the boost calls this once when it
-    /// starts, and a program that only looks never does.
+    /// at such a level without a booster of its own playing it. An engine
+    /// that was never told leaves such a session alone and reports its level
+    /// as nearly zero, because it may belong to another process that is
+    /// boosting right now. So the one program that manages the boost calls
+    /// this once when it starts, and a program that only looks never does.
     ///
     /// Only one engine per logon session manages the boost. While another one
     /// does, in a process that has called this before, the call is noted and
     /// takes effect when that engine is gone; until then this one stops at 1.0
-    /// and leaves silenced sessions alone, and the events named below tell
+    /// and leaves such sessions alone, and the events named below tell
     /// when that is over.
     ///
     /// When a booster cannot be started, stops by itself or does not answer,
@@ -327,7 +336,7 @@ struct Engine {
     /// Whether a thread is waiting to have us ask for the boost again.
     ownership_retry: bool,
     /// By the id of a device that was removed: the levels of the apps it left
-    /// silenced, for the day it comes back.
+    /// at a marker, for the day it comes back.
     returning: HashMap<String, AppLevels>,
     /// On which device each process plays, for the boost.
     whereabouts: Whereabouts,
@@ -1218,7 +1227,10 @@ impl Device {
     /// that is no marker.
     fn carry_out(&mut self) -> Result<bool> {
         if self.boost.sources.planned().is_empty() {
-            // Dropped, the booster has been waited for: it plays nothing.
+            // Dropping the booster tells its thread to stop and waits for
+            // it. One that does not end in that time is left behind; it
+            // takes nothing from a capture and hands nothing to the device
+            // once it has seen that it was told, see `Booster`.
             self.boost.running = None;
             self.boost.sources.take_retired();
         } else {
@@ -1234,7 +1246,7 @@ impl Device {
         // What is left with a marker is carried by no source that has
         // started, so by none that plays.
         let Self { sessions, boost, .. } = self;
-        Self::give_back(sessions, &boost.context, |session| !boost.sources.silences(session.pid));
+        Self::give_back(sessions, &boost.context, |session| !boost.sources.marks(session.pid));
         Ok(gave_up)
     }
 
@@ -1377,7 +1389,10 @@ impl Device {
     fn end_boost(&mut self) -> bool {
         // The booster goes first, and dropping it waits for its thread: a
         // session that got its level back while a booster still played it
-        // would be played a million times too loud.
+        // would be played a million times too loud. The wait has an end. A
+        // thread that outlasts it is not known to have stopped, only to
+        // look whether it was told to before every packet it takes and
+        // before it writes to the device, see `Booster`.
         self.boost.running = None;
         self.boost.sources.clear();
         let changed = self.boost.levels.end_boost() | (self.boost.factor != 1.0);
@@ -1501,8 +1516,8 @@ impl Device {
     /// What to keep for the return of this device when it is removed, see
     /// [`AppLevels::for_return`].
     fn levels_for_return(&self) -> AppLevels {
-        let silenced = self.sessions.iter().filter(|s| s.marked);
-        self.boost.levels.for_return(silenced.map(|s| (s.key.clone(), self.app_level(&s.key))))
+        let marked = self.sessions.iter().filter(|s| s.marked);
+        self.boost.levels.for_return(marked.map(|s| (s.key.clone(), self.app_level(&s.key))))
     }
 
     /// Re-reads volume and mute from Windows; returns whether either changed.
@@ -1666,8 +1681,8 @@ impl Drop for Device {
         // Every session that a booster stood in for gets its level back while
         // it can still be reached: when the device is removed and when the
         // engine shuts down. A process that ends without dropping the engine,
-        // or a panic where panics abort, never gets here: what is silenced
-        // then stays so until an engine finds the marker.
+        // or a panic where panics abort, never gets here: what is at a marker
+        // then stays there until an engine finds it.
         self.end_boost();
         // Sessions unregister their own callbacks first.
         self.sessions.clear();

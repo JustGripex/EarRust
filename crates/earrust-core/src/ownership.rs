@@ -1,11 +1,15 @@
-//! Which engine may silence sessions and put silenced ones right.
+//! Which engine may hold sessions at a marker and put right those that were
+//! left at one.
 //!
-//! An engine that manages the boost gives every session its level back that it
-//! finds at the marker without playing it. A second such engine in another
-//! process would take the sessions that the first one has silenced for left
-//! behind and make them loud; the first would silence them again, and so on
-//! without end, at full level. That is not far-fetched: during an update the
-//! old and the new EarRust run side by side for a moment.
+//! An engine that manages the boost holds the sessions of a boosted app at a
+//! marker, a level nobody hears, while its booster plays them a million times
+//! as loud. And it gives every session its level back that it finds at a
+//! marker without playing it. A second such engine in another process would
+//! take the sessions that the first one holds there for left behind and give
+//! them their level, under a booster that still multiplies by a million; the
+//! first would turn them down again, and so on without end. That is not
+//! far-fetched: during an update the old and the new EarRust run side by side
+//! for a moment.
 //!
 //! So only one engine per logon session does any of it, the one that holds a
 //! mutex with a fixed name. The others wait and work like an engine that was

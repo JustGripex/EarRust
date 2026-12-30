@@ -284,7 +284,7 @@ pub(crate) fn repair_level(known: Option<f32>, marker: f32) -> f32 {
 pub(crate) enum ReadBack {
     /// What we know already.
     Known,
-    /// The marker, though we do not silence this session: left behind by a
+    /// The marker, though we do not hold this session at one: left behind by a
     /// crash or by an earlier session of the app, and to be put right.
     StrayMarker,
     /// A level that somebody else has set, in another mixer.
@@ -346,8 +346,8 @@ impl AppLevels {
         self.0.remove(key);
     }
 
-    /// The last session of an app went while it was silenced. Its level is
-    /// kept for the session that finds the marker.
+    /// The last session of an app went while it was held at a marker. Its
+    /// level is kept for the session that finds the marker.
     pub(crate) fn park(&mut self, key: &str, level: f32) {
         self.0.insert(key.to_owned(), level);
     }
@@ -370,12 +370,12 @@ impl AppLevels {
     }
 
     /// What is worth keeping when the device goes away, for its return: the
-    /// levels of the apps that wait, and of those that are `silenced` now and
+    /// levels of the apps that wait, and of those that are `marked` now and
     /// may not get their level back in time. For the device the boost is over.
-    pub(crate) fn for_return(&self, silenced: impl IntoIterator<Item = (String, f32)>) -> Self {
+    pub(crate) fn for_return(&self, marked: impl IntoIterator<Item = (String, f32)>) -> Self {
         let mut kept = self.clone();
         kept.end_boost();
-        kept.0.extend(silenced.into_iter().map(|(key, level)| (key, level.min(1.0))));
+        kept.0.extend(marked.into_iter().map(|(key, level)| (key, level.min(1.0))));
         kept
     }
 }
@@ -868,7 +868,7 @@ impl Sources {
 
     /// Whether the sessions of `pid` are to be at a marker: exactly while a
     /// source that covers it has started.
-    pub(crate) fn silences(&self, pid: u32) -> bool {
+    pub(crate) fn marks(&self, pid: u32) -> bool {
         let started = |source: &Planned| self.started.iter().any(|start| start.pid == source.pid);
         self.planned.iter().any(|source| source.covers.contains(&pid) && started(source))
     }
@@ -1185,13 +1185,13 @@ mod tests {
     }
 
     #[test]
-    fn a_family_that_differs_only_in_who_is_muted_is_played_as_one() {
-        // A launcher (10) that was muted and its game (20), both at 150 %.
-        // The capture is taken behind the mute: the launcher is silent in it
-        // without anybody turning the copy down, and the game is not.
+    fn a_launcher_and_its_game_at_one_level_are_played_as_one_source() {
+        // A launcher (10) and its game (20), both at 150 %. Whether one of
+        // them is muted is asked nowhere on the way here: a gain has no mute
+        // in it and a candidate has none either, so a mute cannot part a
+        // family. That is how the code is built, and not what this shows.
         let parents = [(20, 10)];
-        let (muted, heard) = (gain(1.5, 1.0), gain(1.5, 1.0));
-        let planned = plan(&[wanted(10, muted), wanted(20, heard)], family(&parents));
+        let planned = plan(&[wanted(10, gain(1.5, 1.0)), wanted(20, gain(1.5, 1.0))], family(&parents));
         assert_eq!(planned, [source(10, 1.5, &[10, 20])]);
     }
 
@@ -1214,7 +1214,7 @@ mod tests {
     #[test]
     fn a_stray_marker_nobody_remembers_is_repaired_to_the_level_it_carries() {
         // The device at 150 % and a chat app at 10 %, so that the app was
-        // captured and its session silenced. EarRust was killed. The next
+        // captured and its session held at a marker. EarRust was killed. The next
         // one finds the marker and knows nothing of the app.
         let left_behind = marker(0.1);
         assert_eq!(repair_level(None, left_behind), 0.1, "not at full level");
@@ -1235,7 +1235,7 @@ mod tests {
 
     #[test]
     fn a_marker_read_back_never_becomes_a_level() {
-        // While we silence the session it is what we expect.
+        // While we hold the session at a marker it is what we expect.
         assert_eq!(read_back(MARKER, true, 0.7, true), ReadBack::Known);
         assert_eq!(read_back(MARKER * 1.01, true, 0.7, true), ReadBack::Known);
         // Otherwise it was left behind and is put right.
@@ -1247,7 +1247,7 @@ mod tests {
     fn a_marker_is_ours_whatever_level_it_carries() {
         for percent in 0..=100 {
             let marker = marker(percent as f32 / 100.0);
-            // The level of a silenced session was set to 70 % a moment ago,
+            // The level of a marked session was set to 70 % a moment ago,
             // and the marker for it is written or still on its way.
             assert_eq!(read_back(marker, true, 0.7, true), ReadBack::Known, "{percent}");
             assert_eq!(read_back(marker, false, 0.7, true), ReadBack::StrayMarker, "{percent}");
@@ -1261,7 +1261,7 @@ mod tests {
         assert_eq!(read_back(0.7, false, 0.7, true), ReadBack::Known);
         assert_eq!(read_back(0.3, false, 0.7, true), ReadBack::Taken(0.3));
         assert_eq!(read_back(0.0, false, 0.7, true), ReadBack::Taken(0.0));
-        // A silenced session that holds a level again was set in another
+        // A marked session that holds a level again was set in another
         // mixer, even to the very level it has for us.
         assert_eq!(read_back(0.3, true, 0.7, true), ReadBack::Taken(0.3));
         assert_eq!(read_back(0.7, true, 0.7, true), ReadBack::Taken(0.7));
@@ -1303,7 +1303,7 @@ mod tests {
     }
 
     #[test]
-    fn an_app_that_left_while_silenced_finds_its_level_again() {
+    fn an_app_that_left_while_marked_finds_its_level_again() {
         let mut levels = AppLevels::default();
         levels.park("quiet", 0.4);
         assert_eq!(levels.get("quiet"), Some(0.4));
@@ -1318,7 +1318,7 @@ mod tests {
     fn an_app_that_was_above_full_is_boosted_again_when_it_returns() {
         let mut levels = AppLevels::default();
         levels.choose("loud", Some(1.5));
-        // Its last session ends, silenced or not, and a new one comes.
+        // Its last session ends, marked or not, and a new one comes.
         levels.park("loud", 1.5);
         assert_eq!(repair_level(levels.get("loud"), marker(1.0)), 1.0);
         levels.unpark("loud");
@@ -1344,13 +1344,13 @@ mod tests {
     }
 
     #[test]
-    fn a_device_that_goes_keeps_the_levels_of_what_it_silenced() {
+    fn a_device_that_goes_keeps_the_levels_of_what_it_marked() {
         let mut levels = AppLevels::default();
         levels.choose("loud", Some(1.5));
         levels.park("gone", 0.4);
         levels.park("gone and loud", 1.5);
-        let silenced = [("loud".to_owned(), 1.5), ("quiet".to_owned(), 0.25)];
-        let kept = levels.for_return(silenced);
+        let marked = [("loud".to_owned(), 1.5), ("quiet".to_owned(), 0.25)];
+        let kept = levels.for_return(marked);
         assert_eq!(kept.get("loud"), Some(1.0), "no boost waits for the device");
         assert_eq!(kept.get("quiet"), Some(0.25));
         assert_eq!(kept.get("gone"), Some(0.4));
@@ -1360,7 +1360,7 @@ mod tests {
         assert!(AppLevels::default().for_return([]).is_empty());
         let mut only_loud = AppLevels::default();
         only_loud.choose("loud", Some(1.5));
-        assert!(only_loud.for_return([]).is_empty(), "nothing was silenced");
+        assert!(only_loud.for_return([]).is_empty(), "nothing was marked");
     }
 
     fn wanted(pid: u32, gain: f32) -> Candidate {
@@ -1527,7 +1527,7 @@ mod tests {
         let parents = [(20, 10)];
         assert_eq!(plan(&[wanted(10, 1.5), bystander(20, 0.6)], family(&parents)), []);
         assert_eq!(plan(&[wanted(10, 0.0), bystander(20, 0.6)], family(&parents)), [], "a launcher at nothing");
-        // A game that asks for the same is covered, and silenced with it.
+        // A game that asks for the same is covered, and marked with it.
         let planned = plan(&[wanted(10, 0.0), bystander(20, 0.0)], family(&parents));
         assert_eq!(planned, [source(10, 0.0, &[10, 20])]);
     }
@@ -1618,15 +1618,15 @@ mod tests {
     #[test]
     fn a_session_is_marked_only_when_the_capture_of_its_source_is_heard() {
         let mut sources = sources(&[wanted(10, 1.5), wanted(20, 1.5)], &[]);
-        assert!(!sources.silences(10), "named, but the capture has delivered nothing");
+        assert!(!sources.marks(10), "named, but the capture has delivered nothing");
         assert_eq!(sources.started(), []);
         assert!(sources.start(10));
         // At once: the booster plays nothing of it before it is armed, and
         // it is armed with the marker that is written now.
-        assert!(sources.silences(10));
+        assert!(sources.marks(10));
         assert_eq!(sources.started(), [live(10, &[10], None)]);
-        assert!(!sources.silences(20), "another source");
-        assert!(!sources.silences(99), "no candidate");
+        assert!(!sources.marks(20), "another source");
+        assert!(!sources.marks(99), "no candidate");
     }
 
     #[test]
@@ -1659,7 +1659,7 @@ mod tests {
         sources.disarm(10);
         assert_eq!(sources.armed(10), None);
         assert_eq!(sources.armed_over(20), None);
-        assert!(sources.silences(10) && sources.silences(20), "started still: armed again at the next step");
+        assert!(sources.marks(10) && sources.marks(20), "started still: armed again at the next step");
         sources.rekey(10, k);
         assert_eq!(sources.armed(10), None);
     }
@@ -1674,7 +1674,7 @@ mod tests {
         assert!(sources.trip(10, 2));
         assert_eq!(sources.armed(10), None);
         assert_eq!(sources.armed(20), Some(k), "another source");
-        assert!(sources.silences(10), "its sessions stay where they are until somebody has looked");
+        assert!(sources.marks(10), "its sessions stay where they are until somebody has looked");
         assert!(!sources.trip(10, 2), "reported twice");
         assert!(!sources.trip(99, 2), "never planned");
 
@@ -1877,7 +1877,7 @@ mod tests {
         // sessions are about to get their level back. 20 never was played.
         assert_eq!(sources.take_retired(), [10]);
         assert_eq!(sources.take_retired(), [], "handed out once");
-        assert!(!sources.silences(10) && !sources.silences(20));
+        assert!(!sources.marks(10) && !sources.marks(20));
         assert_eq!(sources.armed(10), None);
     }
 
@@ -1896,7 +1896,7 @@ mod tests {
         assert_eq!(sources.take_retired(), [10]);
         // Planned and heard still: it is armed again at the next step.
         assert_eq!(sources.started(), [live(10, &[10, 20], None)]);
-        assert!(sources.silences(10) && sources.silences(20));
+        assert!(sources.marks(10) && sources.marks(20));
     }
 
     #[test]
@@ -1967,27 +1967,27 @@ mod tests {
         assert_eq!(sources.take_retired(), []);
         assert_eq!(sources.started(), []);
         assert_eq!(sources.armed(20), None);
-        assert!(!sources.silences(20) && !sources.covers(20));
+        assert!(!sources.marks(20) && !sources.covers(20));
     }
 
     #[test]
-    fn a_source_that_fails_silences_nothing() {
+    fn a_source_that_fails_marks_nothing() {
         let mut sources = sources(&[wanted(10, 1.5)], &[]);
         assert!(sources.fail(10), "before it started");
-        assert!(!sources.silences(10));
+        assert!(!sources.marks(10));
 
         play(&mut sources, 10);
         assert!(sources.fail(10), "while it played");
-        assert!(!sources.silences(10));
+        assert!(!sources.marks(10));
         assert!(!sources.fail(99), "never planned");
     }
 
     #[test]
-    fn a_whole_family_is_silenced_with_its_source() {
+    fn a_whole_family_is_marked_with_its_source() {
         let mut sources = sources(&[wanted(10, 1.5), wanted(20, 1.5), wanted(30, 1.5)], &[(20, 10)]);
         play(&mut sources, 10);
-        assert!(sources.silences(10) && sources.silences(20));
-        assert!(!sources.silences(30));
+        assert!(sources.marks(10) && sources.marks(20));
+        assert!(!sources.marks(30));
         // Never one for itself: it is not named to the booster.
         assert!(!sources.start(20));
     }
@@ -2014,15 +2014,15 @@ mod tests {
 
         // The app of 10 leaves the boost and comes back.
         sources.regroup(&[bystander(10, 0.8), wanted(20, 1.5)], family(&[]));
-        assert!(!sources.silences(10));
+        assert!(!sources.marks(10));
         sources.regroup(&[wanted(10, 1.5), wanted(20, 1.5)], family(&[]));
-        assert!(sources.silences(20), "20 played on all the time");
+        assert!(sources.marks(20), "20 played on all the time");
         assert_eq!(sources.armed(20), Some(k));
 
         // The booster opens a new capture for it. That the old one was
         // heard, and armed, says nothing about the new one: the app must
         // not be turned down before the new capture hears it.
-        assert!(!sources.silences(10));
+        assert!(!sources.marks(10));
         assert_eq!(sources.armed(10), None);
         // A trip that the booster still had to report about the old one
         // counts for nothing: the new one is not armed. That the old one
@@ -2030,7 +2030,7 @@ mod tests {
         // from news of the new one by the number of its list, see below.
         assert!(!sources.trip(10, 2));
         play(&mut sources, 10);
-        assert!(sources.silences(10));
+        assert!(sources.marks(10));
         assert_eq!(sources.armed(10), None, "heard, not played yet");
     }
 
@@ -2060,24 +2060,24 @@ mod tests {
         let parents = [(20, 10)];
         let mut sources = sources(&[wanted(20, 1.5)], &parents);
         play(&mut sources, 20);
-        assert!(sources.silences(20));
+        assert!(sources.marks(20));
 
         // The launcher opens a session of its own: now it is the one named.
         sources.regroup(&[wanted(20, 1.5), wanted(10, 1.5)], family(&parents));
         assert_eq!(sources.planned(), [source(10, 1.5, &[20, 10])]);
-        assert!(!sources.silences(20), "audible by itself until the new capture hears it");
+        assert!(!sources.marks(20), "audible by itself until the new capture hears it");
         play(&mut sources, 10);
-        assert!(sources.silences(20) && sources.silences(10));
+        assert!(sources.marks(20) && sources.marks(10));
     }
 
     #[test]
-    fn a_process_that_joins_a_playing_family_is_silenced_at_once() {
+    fn a_process_that_joins_a_playing_family_is_marked_at_once() {
         let parents = [(20, 10)];
         let mut sources = sources(&[wanted(10, 1.5)], &parents);
         play(&mut sources, 10);
-        assert!(!sources.silences(20));
+        assert!(!sources.marks(20));
         sources.regroup(&[wanted(10, 1.5), wanted(20, 1.5)], family(&parents));
-        assert!(sources.silences(20), "the capture of 10 carries it already");
+        assert!(sources.marks(20), "the capture of 10 carries it already");
     }
 
     #[test]
@@ -2089,15 +2089,15 @@ mod tests {
         // The game opens a session, and it was turned down.
         sources.regroup(&[wanted(10, 1.5), bystander(20, 0.4), wanted(30, 1.5)], family(&parents));
         assert_eq!(sources.planned(), [source(30, 1.5, &[30])]);
-        assert!(!sources.silences(10) && !sources.silences(20), "both play by themselves");
+        assert!(!sources.marks(10) && !sources.marks(20), "both play by themselves");
         assert!(!sources.covers(10) && !sources.covers(20));
-        assert!(sources.silences(30), "another family");
+        assert!(sources.marks(30), "another family");
         // It goes again.
         sources.regroup(&[wanted(10, 1.5), wanted(30, 1.5)], family(&parents));
         assert!(sources.covers(10));
-        assert!(!sources.silences(10), "until the new capture hears it");
+        assert!(!sources.marks(10), "until the new capture hears it");
         play(&mut sources, 10);
-        assert!(sources.silences(10));
+        assert!(sources.marks(10));
     }
 
     #[test]
@@ -2217,10 +2217,10 @@ mod tests {
         // The level of the device goes down, and 30 is set anew.
         sources.regain(&[wanted(10, 1.1), wanted(20, 1.1), wanted(30, 2.0)]);
         assert_eq!(sources.planned(), [source(10, 1.1, &[10, 20]), source(30, 2.0, &[30])]);
-        assert!(sources.silences(20));
+        assert!(sources.marks(20));
         sources.regain(&[wanted(10, 0.0), wanted(20, 0.0), wanted(30, 0.0)]);
         assert_eq!(sources.planned(), [source(10, 0.0, &[10, 20]), source(30, 0.0, &[30])], "all at nothing");
-        assert!(sources.silences(10) && sources.silences(20), "played on all the time");
+        assert!(sources.marks(10) && sources.marks(20), "played on all the time");
     }
 
     #[test]
@@ -2230,7 +2230,7 @@ mod tests {
         let k = marker(1.0);
         arm(&mut sources, 10, k, 1);
         arm(&mut sources, 30, k, 2);
-        assert!(sources.silences(10) && sources.silences(20));
+        assert!(sources.marks(10) && sources.marks(20));
 
         // The game is turned down. The capture of the launcher, which carried
         // both, is not named any more, and both get their level back once
@@ -2241,18 +2241,18 @@ mod tests {
         sources.regain(&apart);
         assert_eq!(sources.planned(), [source(20, 1.2, &[20]), source(30, 1.5, &[30])]);
         assert_eq!(sources.take_retired(), [10]);
-        assert!(!sources.silences(10) && !sources.silences(20));
-        assert!(sources.silences(30), "another family plays on");
+        assert!(!sources.marks(10) && !sources.marks(20));
+        assert!(sources.marks(30), "another family plays on");
         assert_eq!(sources.armed(30), Some(k));
         assert!(!sources.start(10), "what the booster still says of it is ignored");
         assert!(!sources.trip(10, 2));
         play(&mut sources, 20);
-        assert!(sources.silences(20) && !sources.silences(10));
+        assert!(sources.marks(20) && !sources.marks(10));
 
         // The launcher is turned down to nothing: for the game nothing changes.
         sources.regain(&[wanted(10, 0.0), wanted(20, 1.2), wanted(30, 1.5)]);
         assert_eq!(sources.planned(), [source(20, 1.2, &[20]), source(30, 1.5, &[30])]);
-        assert!(sources.silences(20), "it played on");
+        assert!(sources.marks(20), "it played on");
 
         // The launcher follows the game: its capture carries both again. That
         // of the game is not named any more, so the game is heard by itself
@@ -2262,10 +2262,10 @@ mod tests {
         assert_eq!(sources.planned(), [source(10, 1.2, &[10, 20]), source(30, 1.5, &[30])]);
         assert_eq!(sources.take_retired(), [20]);
         assert_eq!(sources.armed(10), None, "the arming of the capture that was given up");
-        assert!(!sources.silences(10) && !sources.silences(20));
+        assert!(!sources.marks(10) && !sources.marks(20));
         assert!(!sources.start(20), "what the booster still says of it is ignored");
         play(&mut sources, 10);
-        assert!(sources.silences(10) && sources.silences(20));
+        assert!(sources.marks(10) && sources.marks(20));
     }
 
     #[test]
@@ -2274,18 +2274,18 @@ mod tests {
         let parents = [(20, 10), (30, 20)];
         let mut sources = sources(&[wanted(10, 1.2), wanted(20, 1.5), wanted(30, 1.5)], &parents);
         play(&mut sources, 20);
-        assert!(sources.silences(20) && sources.silences(30) && !sources.silences(10));
+        assert!(sources.marks(20) && sources.marks(30) && !sources.marks(10));
         // A is set to this and that: B is named all the time.
         for level in [1.0, 1.4, 0.0, 1.6] {
             sources.regain(&[wanted(10, level), wanted(20, 1.5), wanted(30, 1.5)]);
             assert_eq!(sources.planned(), [source(20, 1.5, &[20, 30])]);
-            assert!(sources.silences(20) && sources.silences(30), "{level}");
+            assert!(sources.marks(20) && sources.marks(30), "{level}");
         }
         // C parts from B: the capture that carried both goes, and that of C
         // has yet to start.
         sources.regain(&[wanted(10, 1.6), wanted(20, 1.5), wanted(30, 1.0)]);
         assert_eq!(sources.planned(), [source(30, 1.0, &[30])]);
-        assert!(!sources.silences(20) && !sources.silences(30));
+        assert!(!sources.marks(20) && !sources.marks(30));
     }
 
     #[test]
@@ -2295,7 +2295,7 @@ mod tests {
         arm(&mut sources, 10, marker(1.0), 1);
         sources.clear();
         assert_eq!(sources.planned(), []);
-        assert!(!sources.silences(10));
+        assert!(!sources.marks(10));
         assert_eq!(sources.armed(10), None);
         assert!(sources.needs_lineage(&candidates), "the next booster is planned from scratch");
 
