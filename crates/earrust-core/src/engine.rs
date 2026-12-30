@@ -71,6 +71,11 @@ pub(crate) enum Msg {
     BoostOwnership,
 }
 
+/// The name of the thread that every COM object of an engine lives on. A host
+/// that has to know whether it is on that thread, as a panic hook does that
+/// must not wait for the engine from inside it, compares with this.
+pub const ENGINE_THREAD: &str = "earrust-audio";
+
 /// How long the engine waits before it asks again for a boost that another
 /// engine owns. That one is an EarRust about to be replaced by an update, so it
 /// is a matter of seconds.
@@ -103,7 +108,7 @@ impl AudioEngine {
 
         let engine_tx = tx.clone();
         let thread = std::thread::Builder::new()
-            .name("earrust-audio".into())
+            .name(ENGINE_THREAD.into())
             .spawn(move || run(rx, engine_tx, event_tx, ready_tx))
             .map_err(|_| Error::EngineStopped)?;
 

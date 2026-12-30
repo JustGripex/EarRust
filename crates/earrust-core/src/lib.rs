@@ -21,6 +21,6 @@ mod ownership;
 mod policy;
 pub mod volume;
 
-pub use engine::AudioEngine;
+pub use engine::{AudioEngine, ENGINE_THREAD};
 pub use error::{Error, Result};
 pub use model::{AppInfo, AppPeak, AudioEvent, DeviceInfo, DevicePeak, Flow, FormFactor, SessionState, Snapshot};

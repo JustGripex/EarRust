@@ -25,8 +25,8 @@ const MAX_RETRY_DELAY: Duration = Duration::from_secs(30);
 const QUIT_PATIENCE: Duration = Duration::from_secs(1);
 /// The name of the worker thread.
 const WORKER: &str = "earrust-bridge";
-/// The name of the thread that `earrust-core` gives its engine.
-const ENGINE: &str = "earrust-audio";
+/// The thread of the engine.
+const ENGINE: &str = earrust_core::ENGINE_THREAD;
 
 /// Where audio data comes from.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -193,6 +193,11 @@ impl Bridge {
     ///
     /// This is for the whole process and for good, so only the app calls it.
     pub fn stop_on_panic(&self) {
+        // Where a panic only ends its thread, as in a development build, the
+        // program lives on and still needs its engine.
+        if !cfg!(panic = "abort") {
+            return;
+        }
         let bridge = self.clone();
         let earlier = std::panic::take_hook();
         std::panic::set_hook(Box::new(move |info| {
