@@ -150,7 +150,7 @@ pencerenin bulunduğu monitörde açıp kapatır, çerçevesiz tam ekran oyunlar
 cihazlarının ve bu cihazlardaki uygulamaların sesi %200'e kadar yükseltilebilir; mikrofonlar %100'de
 kalır. Windows'un kendisinde %100'ün üzerinde bir düzey yoktur; bu yüzden EarRust böyle bir uygulamanın
 sesini yakalar, güçlendirir ve kendisi çalar. Bir sınırlayıcı, yüksek sesli bölümlerin bozulmasını önler.
-Bu ses bir an gecikmeli ve stereo olarak duyulur.
+Bu ses bir an gecikmeli duyulur.
 
 ## 🔄 Güncelleme
 

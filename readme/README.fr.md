@@ -152,7 +152,7 @@ plein écran sans bordure.
 paramètres). Lorsqu’il est activé, le volume des périphériques de sortie et de leurs applications peut
 être monté jusqu’à 200 % ; les microphones restent à 100 %. Windows lui-même n’a aucun niveau au-delà de
 100 %, si bien qu’EarRust capture le son d’une telle application, l’amplifie et le lit lui-même, avec un
-limiteur qui évite la distorsion des passages forts. Ce son arrive un instant plus tard et en stéréo.
+limiteur qui évite la distorsion des passages forts. Ce son arrive un instant plus tard.
 
 ## 🔄 Mises à jour
 

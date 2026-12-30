@@ -151,7 +151,7 @@ giochi a schermo intero senza bordi.
 impostazioni). Quando è attivo, i dispositivi di output e le app che li usano si possono alzare fino al
 200%; i microfoni restano al 100%. Windows di suo non ha livelli oltre il 100%, perciò EarRust cattura
 l'audio di un'app del genere, lo amplifica e lo riproduce da sé, con un limitatore che evita la
-distorsione dei passaggi più forti. Quell'audio arriva un istante dopo e in stereo.
+distorsione dei passaggi più forti. Quell'audio arriva un istante dopo.
 
 ## 🔄 Aggiornamenti
 

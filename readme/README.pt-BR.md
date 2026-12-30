@@ -150,7 +150,7 @@ fecha o painel no monitor da janela ativa, inclusive sobre jogos em tela cheia s
 ele ativado, os dispositivos de saída e os aplicativos que tocam neles podem ser aumentados até 200%; os
 microfones continuam em 100%. O próprio Windows não tem nível acima de 100%, então o EarRust captura o
 som de um aplicativo assim, o amplifica e o reproduz por conta própria, com um limitador que evita que
-os trechos altos distorçam. Esse som chega um instante depois e em estéreo.
+os trechos altos distorçam. Esse som chega um instante depois.
 
 ## 🔄 Atualizações
 

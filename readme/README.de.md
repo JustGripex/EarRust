@@ -152,7 +152,7 @@ auch über Spielen im randlosen Vollbildmodus.
 an, lassen sich Ausgabegeräte und die Apps darauf bis auf 200 % aufdrehen; Mikrofone bleiben bei 100 %.
 Windows selbst kennt keinen Pegel über 100 %, deshalb greift EarRust den Ton einer solchen App ab,
 verstärkt ihn und gibt ihn selbst wieder, mit einem Limiter, der verhindert, dass laute Stellen
-verzerren. Dieser Ton kommt einen Moment später und in Stereo an.
+verzerren. Dieser Ton kommt einen Moment später an.
 
 ## 🔄 Updates
 

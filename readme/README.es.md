@@ -151,8 +151,7 @@ y cierra el panel en el monitor de la ventana activa, también sobre juegos a pa
 Con él activado, los dispositivos de salida y las aplicaciones que suenan en ellos pueden subirse hasta
 el 200 %; los micrófonos se quedan en el 100 %. Windows no tiene ningún nivel por encima del 100 %, por
 lo que EarRust captura el sonido de una aplicación así, lo amplifica y lo reproduce él mismo, con un
-limitador que evita que los pasajes fuertes se distorsionen. Ese sonido llega un instante más tarde y en
-estéreo.
+limitador que evita que los pasajes fuertes se distorsionen. Ese sonido llega un instante más tarde.
 
 ## 🔄 Actualizaciones
 

@@ -150,7 +150,7 @@ Ustawienie `boost` jest domyślnie wyłączone; włącza się je opcją „Wzmoc
 ustawień. Po włączeniu głośność urządzeń wyjściowych i odtwarzających na nich aplikacji można zwiększyć
 do 200%; mikrofony pozostają przy 100%. Sam system Windows nie ma poziomu powyżej 100%, dlatego EarRust
 przechwytuje dźwięk takiej aplikacji, wzmacnia go i odtwarza samodzielnie, z limiterem, który chroni
-głośne fragmenty przed zniekształceniem. Taki dźwięk dociera chwilę później i w stereo.
+głośne fragmenty przed zniekształceniem. Taki dźwięk dociera chwilę później.
 
 ## 🔄 Aktualizacje
 
