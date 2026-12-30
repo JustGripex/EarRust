@@ -323,7 +323,13 @@ impl Booster {
     /// whose channel mask has fewer or more speakers than the format has
     /// channels, and so every device with more than 32 channels. A format
     /// without a mask, or with an empty one, is taken as mono with one
-    /// channel and as stereo with two, and is refused with more.
+    /// channel and as stereo with two, and is refused with more. A format
+    /// with more than 1 536 000 frames a second is refused in the same way:
+    /// no device plays at such a rate.
+    ///
+    /// A stream whose buffer Windows reports as more than a second long
+    /// does not start either, with the error of Windows for what was not
+    /// expected.
     ///
     /// `on_event` is called on the booster's thread; it must not block, or the
     /// sound stops for as long as it does.
