@@ -1454,11 +1454,8 @@ impl Device {
         if !self.boost.sources.trip(pid, arming) {
             return false;
         }
-        let covers = |sources: &Sources| {
-            let source = sources.started().into_iter().find(|source| source.pid == pid);
-            source.map(|source| source.covers).unwrap_or_default()
-        };
-        let covered = covers(&self.boost.sources);
+        let source = self.boost.sources.started().into_iter().find(|source| source.pid == pid);
+        let covered = source.map(|source| source.covers).unwrap_or_default();
         // Read anew: what somebody else did to one of the sessions may not
         // have arrived here yet.
         let owns_markers = self.owns_markers();
@@ -1475,14 +1472,20 @@ impl Device {
             // A session that Windows did not announce, or that could not be
             // taken in when it was, plays at its own level into the capture.
             let found = self.find_sessions();
-            if !found.is_empty() {
-                // Its process may be new to the family, so the families are
-                // sorted first. Whether that brings an app down is told with
-                // the trip, as if it had happened in the sync that follows.
-                self.plan();
-                let covered = covers(&self.boost.sources);
-                let loud = |session: &Session| !session.marked && covered.contains(&session.pid);
-                explained = self.sessions.iter().any(|session| found.contains(&session.token) && loud(session));
+            let loud = |session: &&Session| {
+                let is_process = boost::is_process(session.pid, session.is_system_sounds);
+                is_process && !session.marked && found.contains(&session.token)
+            };
+            let processes: Vec<u32> = self.sessions.iter().filter(loud).map(|session| session.pid).collect();
+            if !processes.is_empty() {
+                // Decided here, on what was found and on who started whom.
+                // The sync that follows plans with these sessions, and its
+                // plan may not name this source any more: asked of that
+                // plan, a trip with its explanation at hand would count as
+                // one that nothing explains, see `boost::explains`.
+                let table = ProcessTable::read().ok();
+                let lineage = |process| table.as_ref().map_or_else(|| vec![process], |table| table.ancestors(process));
+                explained = boost::explains(pid, &covered, processes, lineage);
             }
         }
         if self.boost.sources.gives_up_tripped(pid, explained, settled, Instant::now()) {

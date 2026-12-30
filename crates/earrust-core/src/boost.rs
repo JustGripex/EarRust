@@ -555,6 +555,31 @@ pub(crate) fn plan(candidates: &[Candidate], lineage: impl Fn(u32) -> Vec<u32>) 
     }
 }
 
+/// Whether sessions that were found at a level of their own explain that
+/// the source `source` tripped. `found` names the process of each.
+///
+/// A capture takes a process together with everything it started. So such
+/// a session was in the capture of the source, and explains the trip, if
+/// its process is one that the source was known to carry, which `covered`
+/// lists, or one that descends from the source: `lineage` returns a process
+/// and its ancestors as for [`plan`]. The second is for a process that is
+/// new here, of which nothing was known when the source was planned.
+///
+/// It asks what was found and who started whom, not what is planned. A
+/// session that is found changes the plan: its process may ask for another
+/// gain than the family it joins, and then the source is left out of the
+/// plan that follows. A plan that does not name the source has nothing to
+/// say about what its capture carried, and the trip would count as one that
+/// nothing explains, with the session that explains it at hand.
+pub(crate) fn explains(
+    source: u32,
+    covered: &[u32],
+    found: impl IntoIterator<Item = u32>,
+    lineage: impl Fn(u32) -> Vec<u32>,
+) -> bool {
+    found.into_iter().any(|process| covered.contains(&process) || lineage(process).contains(&source))
+}
+
 /// Which list of sources named each process to a booster, by the numbers
 /// that the booster counts its lists with.
 ///
@@ -1901,6 +1926,57 @@ mod tests {
         assert!(sources.gives_up_tripped(20, false, true, now));
         // And what came from outside did not count towards it.
         assert!(!sources.gives_up_tripped(10, false, true, now));
+    }
+
+    #[test]
+    fn a_session_that_was_found_explains_a_trip_if_the_capture_carried_its_process() {
+        // 5 started a launcher (10), which started a game (20), which
+        // started a helper (30); 40 has nothing to do with them.
+        let parents = [(10, 5), (20, 10), (30, 20), (40, 1)];
+        let lineage = family(&parents);
+        // The source of the launcher was known to carry it and the game.
+        let covered = [10, 20];
+        assert!(explains(10, &covered, [20], &lineage), "a process it was known to carry");
+        assert!(explains(10, &covered, [10], &lineage));
+        assert!(explains(10, &covered, [30], &lineage), "new here, and started by one that it carries");
+        assert!(!explains(10, &covered, [40], &lineage), "another app");
+        assert!(!explains(10, &covered, [5], &lineage), "what started the source is not in its capture");
+        assert!(!explains(10, &covered, [], &lineage), "nothing was found");
+        assert!(explains(10, &covered, [40, 5, 30], &lineage), "one is enough");
+        // A source further down carries what is below it, and nothing above.
+        assert!(explains(20, &[20], [30], &lineage));
+        assert!(!explains(20, &[20], [10], &lineage));
+        // Should the table of processes not be readable, every process
+        // stands for itself, and only what was known counts.
+        let alone = |pid: u32| vec![pid];
+        assert!(explains(10, &covered, [20], alone));
+        assert!(!explains(10, &covered, [30], alone));
+        assert!(explains(10, &[], [10], alone));
+    }
+
+    #[test]
+    fn whether_a_trip_is_explained_does_not_depend_on_the_plan_that_follows_it() {
+        let parents = [(20, 10), (30, 20)];
+        let mut sources = sources(&[wanted(10, 1.5), wanted(20, 1.5)], &parents);
+        arm(&mut sources, 10, marker(1.0), 1);
+        // The helper (30) plays through a session that nobody here knew of,
+        // at 40 %: the source trips, and the session is found.
+        assert!(sources.trip(10, 1));
+        let covered = sources.started()[0].covers.clone();
+        assert!(explains(10, &covered, [30], family(&parents)));
+
+        // Its level is not that of the family, so the plan that takes it in
+        // leaves the launcher and the game out, and has nothing to say
+        // about the source that tripped. Asked of that plan, the trip would
+        // have had no explanation, and the second like it would have given
+        // the launcher up.
+        let joined = [wanted(10, 1.5), wanted(20, 1.5), bystander(30, 0.4)];
+        sources.regroup(&joined, family(&parents));
+        assert_eq!(sources.planned(), []);
+        assert!(!sources.covers(10) && !sources.covers(30));
+        assert_eq!(sources.started(), []);
+        // What was found is as it was.
+        assert!(explains(10, &covered, [30], family(&parents)));
     }
 
     #[test]
