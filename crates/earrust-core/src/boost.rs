@@ -540,6 +540,21 @@ pub(crate) struct Candidate {
     pub(crate) blocked: bool,
 }
 
+impl Candidate {
+    /// The candidate that a process with a session on the device is.
+    /// `level` is that of its app, see [`app_level`], and `factor` what the
+    /// booster adds to the device. `allowed` says whether anything may be
+    /// boosted, `capturable` whether a booster can be asked for the
+    /// process, see [`can_capture`], and `blocked` is as in the candidate.
+    ///
+    /// Whether the app is muted is not asked, see [`gain`]: processes of
+    /// one family that differ only in that ask for the same, and are played
+    /// as one source.
+    pub(crate) fn new(pid: u32, level: f32, factor: f32, allowed: bool, capturable: bool, blocked: bool) -> Self {
+        Self { pid, gain: gain(level, factor), wanted: is_boosted(allowed, capturable, level, factor), blocked }
+    }
+}
+
 /// One source of a booster and the candidates whose sound it carries.
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) struct Planned {
@@ -644,6 +659,20 @@ pub(crate) fn plan(candidates: &[Candidate], lineage: impl Fn(u32) -> Vec<u32>) 
             return families.iter().filter_map(|family| family.source(candidates)).collect();
         }
     }
+}
+
+/// Whether a session that was found only when a source tripped plays at a
+/// level of its own into a capture, so that it may explain the trip, see
+/// [`explains`].
+///
+/// Not one that was found at a marker, which `marked` says: it is as quiet
+/// in the capture as the sessions that are held there, and what tripped the
+/// source was loud. Taken for an explanation, it would have a source armed
+/// again and again whose capture carries sound that nobody here can hold.
+/// And not one that belongs to no process, see [`is_process`]: no capture
+/// carries it.
+pub(crate) fn plays_at_own_level(pid: u32, is_system_sounds: bool, marked: bool) -> bool {
+    is_process(pid, is_system_sounds) && !marked
 }
 
 /// Whether sessions that were found at a level of their own explain that
@@ -1682,13 +1711,23 @@ mod tests {
         // their shape, and does not build any more when one of them gets a
         // mute: a gain is made of a level and a factor, whether an app is
         // boosted of those and of what is allowed and possible, and a
-        // candidate of what is named here.
+        // candidate of what is named here, by the function that the engine
+        // makes its candidates with.
+        //
+        // What it does not show is what the engine hands that function. The
+        // level it passes is that of the app, which has no mute in it
+        // either, but that is `Device::candidates` and `Device::app_level`
+        // in the engine, where the sessions are objects of Windows: no test
+        // reaches them.
         let gain: fn(f32, f32) -> f32 = gain;
         let is_boosted: fn(bool, bool, f32, f32) -> bool = is_boosted;
+        let new: fn(u32, f32, f32, bool, bool, bool) -> Candidate = Candidate::new;
         let candidate = |pid: u32, level: f32| {
+            let made = new(pid, level, 1.0, true, true, false);
+            let Candidate { pid: _, gain: _, wanted: _, blocked: _ } = made;
             let (gain, wanted) = (gain(level, 1.0), is_boosted(true, true, level, 1.0));
-            let Candidate { pid: _, gain: _, wanted: _, blocked: _ } = Candidate { pid, gain, wanted, blocked: false };
-            Candidate { pid, gain, wanted, blocked: false }
+            assert_eq!(made, Candidate { pid, gain, wanted, blocked: false });
+            made
         };
         // A launcher (10) that is muted and its game (20) that is not, both
         // at 150 %: the same level, so the same gain, so one source.
@@ -1700,6 +1739,36 @@ mod tests {
         // for nothing and the family would have come apart like this one.
         let apart = plan(&[candidate(10, 0.0), candidate(20, 1.5)], family(&parents));
         assert_eq!(apart, [source(20, 1.5, &[20])]);
+    }
+
+    #[test]
+    fn a_candidate_is_wanted_only_where_its_app_is_boosted_and_its_process_can_be_asked_for() {
+        let candidate = |allowed, capturable, blocked| Candidate::new(10, 1.5, 1.0, allowed, capturable, blocked);
+        assert_eq!(candidate(true, true, false), wanted(10, 1.5));
+        // Not allowed, or refused: it is still there, for the family that
+        // may carry its sound, and asks for the same gain.
+        for (allowed, capturable) in [(false, true), (true, false), (false, false)] {
+            let unwanted = Candidate { pid: 10, gain: 1.5, wanted: false, blocked: false };
+            assert_eq!(candidate(allowed, capturable, false), unwanted);
+        }
+        // What is blocked is said as it is, and decides nothing else here.
+        assert_eq!(candidate(true, true, true), Candidate { blocked: true, ..wanted(10, 1.5) });
+        // An app at 80 % under a device at 150 % is boosted by the device.
+        assert_eq!(Candidate::new(10, 0.8, 1.5, true, true, false), wanted(10, 0.8 * 1.5));
+        assert_eq!(Candidate::new(10, 0.8, 1.0, true, true, false), bystander(10, 0.8));
+    }
+
+    #[test]
+    fn only_a_session_at_a_level_of_its_own_can_explain_a_trip() {
+        // A session of a process that nobody knew of, at whatever level it
+        // was left: that is loud in the capture.
+        assert!(plays_at_own_level(10, false, false));
+        // One that turned up at a marker is not: it explains nothing, and
+        // a source must not be armed again on its account.
+        assert!(!plays_at_own_level(10, false, true));
+        // System sounds and what has no process are in no capture.
+        assert!(!plays_at_own_level(10, true, false));
+        assert!(!plays_at_own_level(0, false, false));
     }
 
     #[test]
@@ -2691,8 +2760,8 @@ mod tests {
     /// The candidates as the engine makes them of processes that all ask
     /// for 150 %: wanted unless refused.
     fn asking(sources: &Sources, pids: &[u32]) -> Vec<Candidate> {
-        let wanted = |pid: &u32| is_boosted(true, can_capture(*pid, false, &sources.refused()), 1.5, 1.0);
-        pids.iter().map(|pid| Candidate { pid: *pid, gain: 1.5, wanted: wanted(pid), blocked: false }).collect()
+        let capturable = |pid: u32| can_capture(pid, false, &sources.refused());
+        pids.iter().map(|&pid| Candidate::new(pid, 1.5, 1.0, true, capturable(pid), false)).collect()
     }
 
     #[test]

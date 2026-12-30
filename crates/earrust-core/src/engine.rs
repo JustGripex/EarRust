@@ -1123,14 +1123,11 @@ impl Device {
                 continue;
             }
             let level = self.app_level(&session.key);
-            candidates.push(Candidate {
-                pid: session.pid,
-                gain: boost::gain(level, factor),
-                // A process that was refused is still part of the capture of
-                // the one that started it, and is held at its marker with it.
-                wanted: boost::is_boosted(allowed, self.can_capture(session), level, factor),
-                blocked: self.boost.elsewhere.contains(&session.pid),
-            });
+            // A process that was refused is not wanted, but a candidate all
+            // the same: it is still part of the capture of the one that
+            // started it, and is held at its marker with it.
+            let (capturable, blocked) = (self.can_capture(session), self.boost.elsewhere.contains(&session.pid));
+            candidates.push(Candidate::new(session.pid, level, factor, allowed, capturable, blocked));
         }
         // Those without a session here count too: a family they belong to
         // would bring their sound over.
@@ -1513,8 +1510,8 @@ impl Device {
             // taken in when it was, plays at its own level into the capture.
             let found = self.find_sessions();
             let loud = |session: &&Session| {
-                let is_process = boost::is_process(session.pid, session.is_system_sounds);
-                is_process && !session.marked && found.contains(&session.token)
+                let unheld = boost::plays_at_own_level(session.pid, session.is_system_sounds, session.marked);
+                unheld && found.contains(&session.token)
             };
             let processes: Vec<u32> = self.sessions.iter().filter(loud).map(|session| session.pid).collect();
             if !processes.is_empty() {
