@@ -417,7 +417,7 @@ impl Booster {
     /// gone a moment later. It reads from the sound where `level` arrives:
     /// 2 ms within the bounds that follow sound beyond them, and are as loud
     /// as the two levels predict from the 50 ms before, to 60 dB below and
-    /// 18 dB above. From the first of those it plays at the gain over
+    /// 6 dB above. From the first of those it plays at the gain over
     /// `level` without a further wait, rising to it over 1 ms. What it had
     /// played of them by the time it had seen all of them is a hole: the
     /// part that arrived in an earlier packet, so less than 2 ms, and
@@ -430,6 +430,11 @@ impl Booster {
     /// bounds is played at the gain over `level` at any time. So a source is
     /// tripped when it would be without `from`, and [`Event::Tripped`] says
     /// the same of it.
+    ///
+    /// Until that wait is over, 2 ms are all that says that `level` has
+    /// arrived, so nothing is played louder than twice the loudest sample
+    /// of the 50 ms before them, times the gain: a packet that would be is
+    /// turned down as a whole.
     ///
     /// Give it only when all of this holds, and `None` in every other case:
     ///
@@ -448,11 +453,15 @@ impl Booster {
     ///
     /// - Sound at `from` that stops hard into a noise floor above zero is
     ///   taken for `level` arriving, and that floor is played at the gain
-    ///   over `level` until the level really arrives: at most 18 dB louder
-    ///   than the loudest sample of the 50 ms before, which after loud
-    ///   sound is as loud as the booster lets anything be, and the limiter
-    ///   above that. If the app gets loud again before then, that is played
-    ///   at the gain over `from` again.
+    ///   over `level` until the level really arrives: at most 6 dB louder
+    ///   than the loudest sample of the 50 ms before, until the wait is
+    ///   over. If the app gets loud again before then, that is played at
+    ///   the gain over `from` again.
+    /// - Sound that gets more than twice as loud as it was in the 50 ms
+    ///   before `level` arrived is held to twice of that until the wait is
+    ///   over, so for up to 100 ms. Where it gets that loud in the 2 ms in
+    ///   which `level` arrives, the booster does not see the level arrive,
+    ///   and nothing of the source is heard until the wait is over.
     /// - A session that never arrives at `level` is played next to itself
     ///   until the source trips, half a second of captured time after this
     ///   call. Without `from` it was heard on its own for that long.
