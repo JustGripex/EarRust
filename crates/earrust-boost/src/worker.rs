@@ -6,10 +6,10 @@ use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Mutex, MutexGuard, PoisonError, mpsc};
 use std::time::Instant;
 
-use windows::Win32::Foundation::{HANDLE, WAIT_FAILED};
+use windows::Win32::Foundation::{E_UNEXPECTED, HANDLE, WAIT_FAILED};
 use windows::Win32::System::Threading::{SetEvent, WaitForMultipleObjects};
 
-use crate::capture::{self, Capture, Opening, Packet};
+use crate::capture::{self, Capture, Drained, Opening, Packet};
 use crate::intake::{Intake, Taken};
 use crate::mix::Mixer;
 use crate::output::{ComGuard, Output};
@@ -20,6 +20,13 @@ use crate::{Event, Result, Source, lineage};
 /// plays; this is for a device that has stopped doing so, so that its end is
 /// noticed and the captures do not run full.
 const IDLE_CHECK_MS: u32 = 100;
+/// Goes at a capture after which it has to be empty when a source is armed
+/// on it, see [`arm_open`]. One go takes more packets than a capture holds,
+/// so the second is there for what arrived during the first, and the rest
+/// for a thread that was held up in between. A capture that is not empty
+/// after all of them fills faster than it can be emptied, which no capture
+/// of sound does.
+const ARM_ROUNDS: usize = 8;
 
 /// One thing the owner of a booster tells its thread.
 #[derive(Debug)]
@@ -318,9 +325,13 @@ impl Feed {
 /// What the sound of a source is taken from: its capture, or what stands in
 /// for one in a test.
 pub(crate) trait Tap {
-    /// Hands everything that waits to `take`, see [`Capture::drain`].
-    fn drain(&mut self, scratch: &mut [f32], take: impl FnMut(Packet))
-    -> windows::core::Result<()>;
+    /// Hands what waits to `take`, as much as one go takes, and says
+    /// whether that was all of it, see [`Capture::drain`].
+    fn drain(
+        &mut self,
+        scratch: &mut [f32],
+        take: impl FnMut(Packet),
+    ) -> windows::core::Result<Drained>;
 }
 
 impl Tap for Capture {
@@ -328,13 +339,14 @@ impl Tap for Capture {
         &mut self,
         scratch: &mut [f32],
         take: impl FnMut(Packet),
-    ) -> windows::core::Result<()> {
+    ) -> windows::core::Result<Drained> {
         Capture::drain(self, scratch, take)
     }
 }
 
 /// Arms a source whose capture is open, see [`Feed::arm`]. An error is that
-/// of the capture, of which nothing can be said any more.
+/// of the capture, of which nothing can be said any more, or says that the
+/// capture could not be emptied. Either way the source is not armed.
 ///
 /// What waits in the capture at this moment is thrown away first. It was
 /// captured before the thread heard of the arming, and how long before
@@ -351,10 +363,18 @@ fn arm_open(
     mixer: &mut Mixer,
     scratch: &mut [f32],
 ) -> windows::core::Result<()> {
-    // One go empties it: a capture holds far fewer packets than one go takes.
-    tap.drain(scratch, |_| {})?;
-    feed.arm(level, mixer);
-    Ok(())
+    // Until the capture says that it is empty. One go is expected to do it,
+    // since a capture holds far fewer packets than a go takes, but a go that
+    // ended at its limit has not shown that, and what it left behind would
+    // be taken for sound from after the arming.
+    for _ in 0..ARM_ROUNDS {
+        if tap.drain(scratch, |_| {})? == Drained::Empty {
+            feed.arm(level, mixer);
+            return Ok(());
+        }
+    }
+    // Never seen empty: as good as broken, and treated like that.
+    Err(E_UNEXPECTED.into())
 }
 
 /// Hands what a capture has delivered to its source, for as long as
@@ -385,6 +405,7 @@ fn drain_into(
             Packet::Silence(frames) => feed.silence(frames, mixer),
         }
     })?;
+    // What a go left behind is taken in the next turn.
     Ok(news)
 }
 
@@ -1304,6 +1325,13 @@ mod tests {
     struct Backlog {
         waiting: Vec<Vec<f32>>,
         broken: bool,
+        /// Packets that one go takes at the most; without it, all of them.
+        per_go: Option<usize>,
+        /// Whether a packet like the last arrives for every one that is
+        /// taken, so that it never runs empty.
+        endless: bool,
+        /// Goes that were made at it.
+        goes: usize,
     }
 
     impl Backlog {
@@ -1319,14 +1347,24 @@ mod tests {
             &mut self,
             _scratch: &mut [f32],
             mut take: impl FnMut(Packet),
-        ) -> windows::core::Result<()> {
+        ) -> windows::core::Result<Drained> {
             if self.broken {
                 return Err(windows::core::Error::from(E_UNEXPECTED));
             }
-            for mut packet in self.waiting.drain(..) {
+            self.goes += 1;
+            // Like a capture: it is asked whether something waits before
+            // each packet, and not any more once the go is at its limit.
+            for _ in 0..self.per_go.unwrap_or(usize::MAX) {
+                if self.waiting.is_empty() {
+                    return Ok(Drained::Empty);
+                }
+                let mut packet = self.waiting.remove(0);
+                if self.endless {
+                    self.waiting.push(packet.clone());
+                }
                 take(Packet::Sound(&mut packet));
             }
-            Ok(())
+            Ok(Drained::More)
         }
     }
 
@@ -1402,6 +1440,58 @@ mod tests {
         }
         assert!(!news.tripped, "nothing in it is beyond the gate");
         assert!(heard.iter().any(|sample| *sample > 0.9));
+    }
+
+    #[test]
+    fn a_capture_is_emptied_at_arming_however_many_goes_that_takes() {
+        // More waits than one go takes: a quiet passage of the app at its
+        // own level, which nothing but throwing it away keeps from being
+        // played.
+        let (mut stage, mut tap) = (Stage::new(1.5), Backlog::default());
+        tap.per_go = Some(4);
+        tap.arrive(4 * (ARM_ROUNDS - 1), 3.0e-6);
+        arm_open(&mut stage.feed, &mut tap, LEVEL, &mut stage.mixer, &mut []).unwrap();
+        // All of it is gone, and it was seen to be: one more go than it
+        // took to take the packets, which found nothing.
+        assert!(tap.waiting.is_empty());
+        assert_eq!(tap.goes, ARM_ROUNDS);
+        let (tripped, heard) = stage.turns(&mut tap, SETTLE, 0.2 * LEVEL);
+        assert!(!tripped && silent(&heard));
+        let (_, heard) = stage.turns(&mut tap, WARM + 4, 0.2 * LEVEL);
+        assert!(heard.iter().all(|sample| (0.0..=0.3001).contains(sample)));
+        assert!(close(heard[heard.len() - 1], 0.3));
+
+        // A go that ends at its limit with nothing left has not seen that
+        // either, and another one follows it.
+        let (mut stage, mut tap) = (Stage::new(1.5), Backlog::default());
+        tap.per_go = Some(4);
+        tap.arrive(4, 3.0e-6);
+        arm_open(&mut stage.feed, &mut tap, LEVEL, &mut stage.mixer, &mut []).unwrap();
+        assert_eq!(tap.goes, 2);
+    }
+
+    #[test]
+    fn a_capture_that_is_never_seen_empty_arms_nothing() {
+        let (mut stage, mut tap) = (Stage::new(1.5), Backlog::default());
+        tap.per_go = Some(4);
+        tap.endless = true;
+        tap.arrive(4, 3.0e-6);
+        // It gives up after a number of goes instead of going on for ever,
+        // and what it could not throw away is not played on trust.
+        assert!(arm_open(&mut stage.feed, &mut tap, LEVEL, &mut stage.mixer, &mut []).is_err());
+        assert_eq!(tap.goes, ARM_ROUNDS);
+        tap.endless = false;
+        tap.waiting.clear();
+        let (tripped, heard) = stage.turns(&mut tap, SETTLE + WARM + 4, 0.2 * LEVEL);
+        assert!(!tripped && silent(&heard));
+
+        // One packet too many for the goes there are is the same.
+        let (mut stage, mut tap) = (Stage::new(1.5), Backlog::default());
+        tap.per_go = Some(4);
+        tap.arrive(4 * ARM_ROUNDS, 3.0e-6);
+        assert!(arm_open(&mut stage.feed, &mut tap, LEVEL, &mut stage.mixer, &mut []).is_err());
+        let (tripped, heard) = stage.turns(&mut tap, SETTLE + WARM + 4, 0.2 * LEVEL);
+        assert!(!tripped && silent(&heard));
     }
 
     #[test]

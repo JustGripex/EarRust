@@ -406,6 +406,16 @@ impl Opening {
     }
 }
 
+/// How a go at a capture ended.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Drained {
+    /// Windows said that nothing waits in it any more.
+    Empty,
+    /// As many packets were taken as one go takes. Whether more wait was
+    /// not asked.
+    More,
+}
+
 /// What a capture delivered.
 pub(crate) enum Packet<'a> {
     /// One packet of interleaved frames in the layout of the device, all of
@@ -438,19 +448,19 @@ impl Capture {
     /// Hands everything that has arrived since the last call to `take`,
     /// packet by packet, each of them whole. `scratch` has to have room for
     /// the largest, see [`Self::room`]. Returns at once when there is
-    /// nothing.
+    /// nothing, and says whether it went on until there was nothing.
     pub(crate) fn drain(
         &self,
         scratch: &mut [f32],
         mut take: impl FnMut(Packet),
-    ) -> windows::core::Result<()> {
+    ) -> windows::core::Result<Drained> {
         for _ in 0..MAX_PACKETS {
             // SAFETY: the buffer is only read between GetBuffer and
             // ReleaseBuffer, and it holds `frames` frames of the format the
             // capture was opened with.
             unsafe {
                 if self.capture.GetNextPacketSize()? == 0 {
-                    break;
+                    return Ok(Drained::Empty);
                 }
                 let (mut data, mut frames, mut flags) = (std::ptr::null_mut::<u8>(), 0, 0);
                 self.capture
@@ -463,7 +473,7 @@ impl Capture {
                 delivered?;
             }
         }
-        Ok(())
+        Ok(Drained::More)
     }
 }
 
