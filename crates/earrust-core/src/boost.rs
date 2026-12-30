@@ -2,12 +2,25 @@
 //!
 //! Windows knows no level above 1.0. What lies above is played by a
 //! [`Booster`](earrust_boost::Booster): it captures an app, amplifies the copy
-//! and plays it, while the engine turns the app's own sessions down to a level
-//! nobody hears, a [`marker`]. This module decides who is played that way,
-//! how loud, and what a level that Windows reports means. The engine only
-//! carries it out.
+//! and plays it, while the engine holds the app's own sessions at a level
+//! nobody hears, a [`marker`].
+//!
+//! The capture is taken behind the level of the sessions, so the copy
+//! arrives as quiet as the marker makes the app, and the booster multiplies
+//! it with its gain over the marker. That is a factor of a million and
+//! more, and it is only right while every session the capture carries is at
+//! exactly the marker the booster was told. So the order in which levels
+//! are written and the booster is told counts for more than anything else
+//! here, see [`step`]: a booster is armed after the marker is written, told
+//! a new marker before it is written, and stopped, and waited for, before a
+//! session gets a level that is no marker.
+//!
+//! This module decides who is played that way, how loud, at which marker,
+//! in which order, and what a level that Windows reports means. The engine
+//! only carries it out.
 
 use std::collections::HashMap;
+use std::time::{Duration, Instant};
 
 use earrust_boost::MAX_GAIN;
 
@@ -16,7 +29,9 @@ use crate::volume::MAX_BOOST;
 /// The lowest level of a session while a booster plays its app, about
 /// -120 dB.
 ///
-/// Neither zero nor mute, on purpose: Windows remembers the level of an app
+/// Neither zero nor mute, on purpose, for two reasons. A booster captures
+/// the app behind this level and multiplies what arrives with one over it:
+/// of zero nothing would arrive. And Windows remembers the level of an app
 /// beyond the life of its session and of this program. A marker can be told
 /// from every level a person chose, so an engine that finds it later knows
 /// that it has to be put right.
@@ -38,8 +53,10 @@ pub(crate) fn is_marker(volume: f32) -> bool {
     volume > 0.0 && volume < MARKER_LIMIT
 }
 
-/// The level that silences a session whose level for the user is `level`: at
-/// most about -114 dB, which nobody hears.
+/// The level that the sessions of a source are held at while a booster
+/// plays it, when the level they have for the user is `level`: from one to
+/// two millionths, at most about -114 dB, which nobody hears. The booster is
+/// told this very number and divides by it.
 ///
 /// It carries the level it stands in for. This program may be killed while
 /// it boosts, and then all that is left of the level of an app is what
@@ -47,8 +64,9 @@ pub(crate) fn is_marker(volume: f32) -> bool {
 /// reads the level out of it, see [`carried_level`], and does not have to
 /// guess one that may be far louder than what was set.
 ///
-/// A level above 1.0 is carried as 1.0: after a crash no app is louder than
-/// Windows allows.
+/// A source has one marker for all its sessions, so `level` is the lowest
+/// among them, see [`lowest_level`]. A level above 1.0 is carried as 1.0:
+/// after a crash no app is louder than Windows allows.
 pub(crate) fn marker(level: f32) -> f32 {
     // A level that is none is carried as silence, the one that is never too
     // loud.
@@ -59,20 +77,81 @@ pub(crate) fn marker(level: f32) -> f32 {
 /// The level that a marker carries, see [`marker`], in whole hundredths, so
 /// that what the arithmetic is off by does not show as 9.99 %.
 ///
-/// Whether Windows hands a marker back as it was written has not been seen.
-/// So this takes whatever comes: it gives a level from 0.0 to 1.0 for every
+/// Windows was seen to hand a marker back as it was written. This takes
+/// whatever comes all the same: it gives a level from 0.0 to 1.0 for every
 /// number, and silence for what is none.
 pub(crate) fn carried_level(marker: f32) -> f32 {
     let level = marker / MARKER - 1.0;
     if level.is_finite() { (level.clamp(0.0, 1.0) * 100.0).round() / 100.0 } else { 0.0 }
 }
 
-/// The level as it is written to a session that is not silenced. One that
-/// would read as the marker is as good as silence and written as that, so
-/// that a level somebody chose is never taken for one that needs repair.
+/// The level that the sessions of one source share in their marker: the
+/// lowest that any of them has for the user, each taken as [`marker`] takes
+/// it, and nothing for a source without sessions.
+///
+/// A capture carries every session of a process and of what it started, and
+/// the booster divides all of it by one number, so all of them are held at
+/// one marker, which can carry one level. After a crash each of them is
+/// given that level back. With the lowest, none comes back louder than it
+/// was set.
+pub(crate) fn lowest_level(levels: impl IntoIterator<Item = f32>) -> f32 {
+    // Taken one by one: `f32::min` would skip a level that is none, and that
+    // one counts as silence.
+    let carried = |level: f32| if level.is_finite() { level.clamp(0.0, 1.0) } else { 0.0 };
+    levels.into_iter().map(carried).reduce(f32::min).unwrap_or(0.0)
+}
+
+/// The level as it is written to a session that is not held at a marker. One
+/// that would read as the marker is as good as silence and written as that,
+/// so that a level somebody chose is never taken for one that needs repair.
 pub(crate) fn written(volume: f32) -> f32 {
     if is_marker(volume) { 0.0 } else { volume }
 }
+
+/// What has to be done about the sessions of a source that has started, in
+/// this order. The order is the point: at any moment a booster may only
+/// play a source whose sessions all hold the marker it was told.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) enum Step {
+    /// The booster plays the source at the marker that every session holds.
+    Keep,
+    /// The booster plays nothing of the source. Write the marker to every
+    /// session, and only when all of them have it, tell the booster that
+    /// the source is armed at it.
+    Arm(f32),
+    /// The booster plays the source, every session holds the marker it was
+    /// told, and the level they share has changed. Tell the booster the new
+    /// marker first, then write it: from the moment it is told, the booster
+    /// counts on the larger of the two, and is at worst too quiet.
+    Rekey(f32),
+    /// The booster plays the source, but a session is not at the marker it
+    /// was told: a new one, or one that somebody else has set. Stop the
+    /// booster playing the source and wait until it has; then as for
+    /// [`Step::Arm`].
+    Rearm(f32),
+}
+
+/// Decides the [`Step`] for a source: `armed` is the marker that the booster
+/// was told, if it plays the source; `marker` the one that the sessions are
+/// to hold; `held` what was written to each of them, `None` for a session
+/// that holds anything else as far as we know.
+pub(crate) fn step(armed: Option<f32>, marker: f32, held: impl IntoIterator<Item = Option<f32>>) -> Step {
+    let Some(armed) = armed else { return Step::Arm(marker) };
+    if !held.into_iter().all(|held| held == Some(armed)) {
+        Step::Rearm(marker)
+    } else if armed == marker {
+        Step::Keep
+    } else {
+        Step::Rekey(marker)
+    }
+}
+
+/// How often within [`STRIKE_WINDOW`] a source may go wrong before it is
+/// given up, see [`Sources::strike`].
+const STRIKES: usize = 3;
+
+/// The time in which [`STRIKES`] count.
+const STRIKE_WINDOW: Duration = Duration::from_secs(10);
 
 /// What the host of the engine has said about the boost.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -200,9 +279,9 @@ pub(crate) enum ReadBack {
 pub(crate) fn read_back(reported: f32, marked: bool, logical: f32, owns_markers: bool) -> ReadBack {
     if owns_markers && is_marker(reported) {
         // Whatever level it carries, a marker is never taken for the level
-        // itself. Which marker it is does not count either: we write a new
-        // one whenever the level of a silenced session changes, and that is
-        // no change from outside.
+        // itself. Which marker it is does not count here either: we write a
+        // new one whenever the level that a source carries changes, and that
+        // is no change from outside.
         return if marked { ReadBack::Known } else { ReadBack::StrayMarker };
     }
     if marked || (reported != logical && reported != written(logical)) {
@@ -460,11 +539,13 @@ pub(crate) fn plan(candidates: &[Candidate], lineage: impl Fn(u32) -> Vec<u32>) 
 
 /// The sources of one booster: which are planned, and how far each has come.
 ///
-/// A source goes through three steps. It is planned and named to the booster;
-/// the booster reports that it has started; and a moment later, when its copy
-/// can be heard, the sessions it covers are silenced. Before that last step
-/// the app plays by itself, so that a capture which never starts, or never
-/// delivers a sound, costs it nothing.
+/// A source goes through three steps. It is planned and named to the
+/// booster, which captures it and plays nothing of it. The booster reports
+/// that it has started, which is to say that it hears the process. Then the
+/// sessions the source covers are set to one marker and the booster is
+/// armed with it, see [`step`]; from there on the booster plays the source.
+/// Before that last step the app plays by itself, so that a capture which
+/// never starts, or never delivers a sound, costs it nothing.
 #[derive(Debug, Default)]
 pub(crate) struct Sources {
     /// The candidates the lines were looked up for, sorted.
@@ -475,15 +556,37 @@ pub(crate) struct Sources {
     lines: Vec<(u32, Vec<u32>)>,
     planned: Vec<Planned>,
     started: Vec<Started>,
-    tickets: u64,
+    /// Sources that the booster may still be playing though the plan has
+    /// changed under them: they are not planned any more, or carry less
+    /// than they did. Each has to be stopped, and waited for, before a
+    /// session that it carried gets its own level back.
+    retired: Vec<u32>,
 }
 
 #[derive(Debug)]
 struct Started {
     pid: u32,
-    /// Tells this start from an earlier one of the same process.
-    ticket: u64,
-    audible: bool,
+    /// The marker that the booster was armed with or told last, while it
+    /// plays the source as far as we know.
+    armed: Option<f32>,
+    /// The number of the arming that `armed` goes back to, which tells what
+    /// the booster reports about it from what it still had to say about an
+    /// earlier one.
+    arming: u64,
+    /// When the source went wrong lately, see [`Sources::strike`].
+    strikes: Vec<Instant>,
+}
+
+/// A source that has started, as [`Sources::started`] gives it.
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) struct Live {
+    /// The process that is named to the booster.
+    pub(crate) pid: u32,
+    /// The candidates in its process tree, itself included: the processes
+    /// whose sessions are held at its marker.
+    pub(crate) covers: Vec<u32>,
+    /// The marker that the booster plays it at, if it does.
+    pub(crate) armed: Option<f32>,
 }
 
 impl Sources {
@@ -508,12 +611,27 @@ impl Sources {
     /// change which processes are named.
     ///
     /// A source that is not planned any more has not started either: named
-    /// again later, it starts again. One that stays goes on playing, also
-    /// when it carries more or less than before.
+    /// again later, it starts again. One that stays has started still.
+    ///
+    /// A source that the booster plays and that is planned no more, or does
+    /// not carry all it carried, is retired, see [`Self::take_retired`]:
+    /// sessions that it carried are about to get their own level back. One
+    /// that carries more than before stays armed here; [`step`] finds the
+    /// sessions that are new to it.
     pub(crate) fn regain(&mut self, candidates: &[Candidate]) {
-        let Self { lines, planned, started, .. } = self;
+        let Self { lines, planned, started, retired, .. } = self;
         let line = |pid: u32| lines.iter().find(|(process, _)| *process == pid).map(|(_, line)| line.clone());
-        *planned = plan(candidates, |pid| line(pid).unwrap_or_default());
+        let before = std::mem::replace(planned, plan(candidates, |pid| line(pid).unwrap_or_default()));
+        let covers = |plan: &[Planned], pid: u32| plan.iter().find(|source| source.pid == pid).map(|s| s.covers.clone());
+        for start in started.iter_mut().filter(|start| start.armed.is_some()) {
+            let (was, is) = (covers(&before, start.pid).unwrap_or_default(), covers(planned, start.pid));
+            if !is.is_some_and(|is| was.iter().all(|pid| is.contains(pid))) {
+                start.armed = None;
+                if !retired.contains(&start.pid) {
+                    retired.push(start.pid);
+                }
+            }
+        }
         started.retain(|start| planned.iter().any(|source| source.pid == start.pid));
     }
 
@@ -526,47 +644,139 @@ impl Sources {
         self.planned.iter().any(|source| source.covers.contains(&pid))
     }
 
-    /// The booster reports that the capture of `pid` plays. Returns the ticket
-    /// to hand to [`audible`](Self::audible) once the copy can be heard, or
-    /// `None` if the source is not planned any more or has started already.
-    pub(crate) fn start(&mut self, pid: u32) -> Option<u64> {
+    /// The booster reports that it hears the capture of `pid`. Returns
+    /// whether that is news: not if the source is not planned any more or
+    /// has started already. From here on its sessions are to be marked and
+    /// the booster armed, see [`step`].
+    pub(crate) fn start(&mut self, pid: u32) -> bool {
         let planned = self.planned.iter().any(|source| source.pid == pid);
         if !planned || self.started.iter().any(|start| start.pid == pid) {
-            return None;
+            return false;
         }
-        self.tickets += 1;
-        self.started.push(Started { pid, ticket: self.tickets, audible: false });
-        Some(self.tickets)
+        self.started.push(Started { pid, armed: None, arming: 0, strikes: Vec::new() });
+        true
     }
 
-    /// The copy of the source can be heard by now. Returns whether that is
-    /// news: a ticket of a start that has been given up meanwhile is not.
-    pub(crate) fn audible(&mut self, pid: u32, ticket: u64) -> bool {
-        let start = self.started.iter_mut().find(|start| start.pid == pid && start.ticket == ticket);
-        start.is_some_and(|start| !std::mem::replace(&mut start.audible, true))
+    /// The sources that have started, each with what it covers now.
+    pub(crate) fn started(&self) -> Vec<Live> {
+        let live = |source: &Planned| {
+            let start = self.started.iter().find(|start| start.pid == source.pid)?;
+            Some(Live { pid: source.pid, covers: source.covers.clone(), armed: start.armed })
+        };
+        self.planned.iter().filter_map(live).collect()
     }
 
-    /// The booster reports that the capture of `pid` failed. Returns whether
-    /// the source was planned; if so, nothing it covers is silenced any more.
+    /// The marker that the booster plays the source `pid` at, if it does.
+    pub(crate) fn armed(&self, pid: u32) -> Option<f32> {
+        self.started.iter().find(|start| start.pid == pid).and_then(|start| start.armed)
+    }
+
+    /// The source that the booster plays and whose capture carries the
+    /// process `pid`: the one to stop before a session of `pid` gets a
+    /// level that is not its marker.
+    pub(crate) fn armed_over(&self, pid: u32) -> Option<u32> {
+        let carries = |source: &&Planned| source.covers.contains(&pid) && self.armed(source.pid).is_some();
+        self.planned.iter().find(carries).map(|source| source.pid)
+    }
+
+    /// The booster is being told that the source `pid` is armed at `marker`,
+    /// which every session it covers holds. `arming` numbers this arming:
+    /// larger than that of every arming before it.
+    pub(crate) fn arm(&mut self, pid: u32, marker: f32, arming: u64) {
+        if let Some(start) = self.started.iter_mut().find(|start| start.pid == pid) {
+            (start.armed, start.arming) = (Some(marker), arming);
+        }
+    }
+
+    /// The booster was told that the sessions of the source `pid`, which it
+    /// plays, move to `marker`. It is the same arming as before.
+    pub(crate) fn rekey(&mut self, pid: u32, marker: f32) {
+        if let Some(start) = self.started.iter_mut().find(|start| start.pid == pid && start.armed.is_some()) {
+            start.armed = Some(marker);
+        }
+    }
+
+    /// The booster was made to stop playing the source `pid`. It has started
+    /// still, and is armed again with the next [`step`].
+    pub(crate) fn disarm(&mut self, pid: u32) {
+        if let Some(start) = self.started.iter_mut().find(|start| start.pid == pid) {
+            start.armed = None;
+        }
+        self.retired.retain(|retired| *retired != pid);
+    }
+
+    /// The booster reports that the source `pid` tripped: it found it louder
+    /// than its marker allows and plays nothing of it any more. `arming` is
+    /// the number of the newest arming at the time the booster said so.
+    ///
+    /// Returns whether that is about the arming that plays now. A booster
+    /// that was stopped and armed again may still have had to say that the
+    /// arming before tripped; taken at its word, the source would be armed
+    /// once more for nothing, and counted as one that keeps tripping.
+    pub(crate) fn trip(&mut self, pid: u32, arming: u64) -> bool {
+        let playing = |start: &&mut Started| start.pid == pid && start.armed.is_some() && arming >= start.arming;
+        let Some(start) = self.started.iter_mut().find(playing) else { return false };
+        start.armed = None;
+        true
+    }
+
+    /// Notes that the source `pid` went wrong at `now`: it tripped although
+    /// every session was at its marker, or its sessions could not all be
+    /// marked. Returns whether that was once too often, [`STRIKES`] times
+    /// within [`STRIKE_WINDOW`]. Then the source is to be given up as one
+    /// whose capture failed, or it would be armed and lost again without end,
+    /// with a gap in the sound of its app each time.
+    pub(crate) fn strike(&mut self, pid: u32, now: Instant) -> bool {
+        let Some(start) = self.started.iter_mut().find(|start| start.pid == pid) else { return false };
+        start.strikes.retain(|at| now.saturating_duration_since(*at) < STRIKE_WINDOW);
+        start.strikes.push(now);
+        start.strikes.len() >= STRIKES
+    }
+
+    /// Whether a source that tripped is to be given up. `taken` says that a
+    /// session it carries was found at a level from outside. That is what
+    /// tripping is there for, and the source is armed again once the session
+    /// is back at its marker. A source that trips with every session at its
+    /// marker has sound that nobody can turn down, and gets a [strike]
+    /// (Self::strike) for it.
+    pub(crate) fn gives_up_tripped(&mut self, pid: u32, taken: bool, now: Instant) -> bool {
+        !taken && self.strike(pid, now)
+    }
+
+    /// The booster reports that the capture of `pid` failed, or the source
+    /// is given up. Returns whether the source was planned; if so, nothing
+    /// it covers is to be at its marker any more. If the booster may still
+    /// play it, it is retired, see [`Self::take_retired`].
     pub(crate) fn fail(&mut self, pid: u32) -> bool {
+        if self.armed(pid).is_some() && !self.retired.contains(&pid) {
+            self.retired.push(pid);
+        }
         self.started.retain(|start| start.pid != pid);
         self.planned.iter().any(|source| source.pid == pid)
     }
 
-    /// Whether the sessions of `pid` are to be at the marker: exactly while a
-    /// source that covers it can be heard.
-    pub(crate) fn silences(&self, pid: u32) -> bool {
-        let audible = |source: &Planned| self.started.iter().any(|start| start.pid == source.pid && start.audible);
-        self.planned.iter().any(|source| source.covers.contains(&pid) && audible(source))
+    /// The sources that have to be stopped before any session gets its own
+    /// level back, see [`Self::regain`]. Each is handed out once.
+    pub(crate) fn take_retired(&mut self) -> Vec<u32> {
+        std::mem::take(&mut self.retired)
     }
 
-    /// The booster is gone: nothing is planned and nothing has started.
+    /// Whether the sessions of `pid` are to be at a marker: exactly while a
+    /// source that covers it has started.
+    pub(crate) fn silences(&self, pid: u32) -> bool {
+        let started = |source: &Planned| self.started.iter().any(|start| start.pid == source.pid);
+        self.planned.iter().any(|source| source.covers.contains(&pid) && started(source))
+    }
+
+    /// The booster is gone: nothing is planned, nothing has started and
+    /// nothing is left to stop.
     pub(crate) fn clear(&mut self) {
         self.grouped.clear();
         self.looked_up = false;
         self.lines.clear();
         self.planned.clear();
         self.started.clear();
+        self.retired.clear();
     }
 }
 
@@ -669,6 +879,84 @@ mod tests {
         for level in (0..=2000).map(|step| step as f32 / 1.0e6) {
             assert!(!is_marker(written(level)), "{level}");
         }
+    }
+
+    #[test]
+    fn the_sessions_of_a_source_share_the_lowest_of_their_levels() {
+        assert_eq!(lowest_level([0.8, 0.25, 1.0]), 0.25);
+        assert_eq!(lowest_level([0.6]), 0.6);
+        // Whichever comes first.
+        assert_eq!(lowest_level([0.25, 0.8]), lowest_level([0.8, 0.25]));
+        // None is read back louder than it was set after a crash.
+        for levels in [[0.8, 0.25, 1.0], [1.0, 1.0, 1.0], [0.0, 0.5, 0.01], [0.33, 0.34, 0.35]] {
+            let carried = carried_level(marker(lowest_level(levels)));
+            assert!(levels.iter().all(|level| carried <= *level), "{levels:?}");
+            assert!(levels.contains(&carried), "{levels:?}: the level of one of them");
+        }
+    }
+
+    #[test]
+    fn a_level_that_is_none_counts_as_what_its_marker_carries() {
+        // Each is taken as `marker` takes it, so that the lowest is the one
+        // that is carried.
+        assert_eq!(lowest_level([1.5, 2.0]), 1.0, "a session holds no more than full level");
+        assert_eq!(lowest_level([-0.5, 0.4]), 0.0);
+        assert_eq!(lowest_level([0.4, f32::NAN]), 0.0, "not skipped: it counts as silence");
+        assert_eq!(lowest_level([f32::NAN, 0.4]), 0.0);
+        assert_eq!(lowest_level([f32::INFINITY, 0.4]), 0.0);
+        assert_eq!(lowest_level([f32::NEG_INFINITY, 0.4]), 0.0);
+        assert_eq!(lowest_level([]), 0.0, "a source without a session");
+        for levels in [[1.5, 0.3], [f32::NAN, 0.3], [0.3, -1.0], [f32::INFINITY, f32::NAN]] {
+            let lowest = lowest_level(levels);
+            assert!((0.0..=1.0).contains(&lowest), "{levels:?}");
+            assert!((MARKER..=MARKER_TOP).contains(&marker(lowest)), "{levels:?}");
+        }
+    }
+
+    #[test]
+    fn a_source_is_armed_only_after_its_marker_is_written() {
+        let k = marker(0.5);
+        // Nothing of it is played yet: write first, then tell the booster.
+        // Whatever the sessions hold by now.
+        assert_eq!(step(None, k, [None, None]), Step::Arm(k));
+        assert_eq!(step(None, k, [Some(k), Some(k)]), Step::Arm(k), "armed again after it tripped");
+        assert_eq!(step(None, k, [Some(marker(1.0)), None]), Step::Arm(k));
+        assert_eq!(step(None, k, []), Step::Arm(k));
+    }
+
+    #[test]
+    fn a_source_that_plays_is_left_alone_while_every_session_holds_its_marker() {
+        let k = marker(0.5);
+        assert_eq!(step(Some(k), k, [Some(k)]), Step::Keep);
+        assert_eq!(step(Some(k), k, [Some(k), Some(k), Some(k)]), Step::Keep);
+    }
+
+    #[test]
+    fn a_marker_that_changes_is_told_before_it_is_written() {
+        // An app at 50 % is set to 80 %: all its sessions hold the marker
+        // that the booster plays at, and get another one.
+        let (old, new) = (marker(0.5), marker(0.8));
+        assert_eq!(step(Some(old), new, [Some(old), Some(old)]), Step::Rekey(new));
+        assert_eq!(step(Some(new), old, [Some(new)]), Step::Rekey(old), "down as well as up");
+        // The booster gets by with being told because no marker is more
+        // than twice another: it plays at the larger one for a moment.
+        assert!(marker(1.0) / marker(0.0) <= 2.0);
+    }
+
+    #[test]
+    fn a_session_that_is_not_at_the_marker_stops_the_booster_first() {
+        let k = marker(0.5);
+        // A session that is new to the family, or that somebody else has set.
+        assert_eq!(step(Some(k), k, [Some(k), None]), Step::Rearm(k));
+        assert_eq!(step(Some(k), k, [None]), Step::Rearm(k));
+        // One that holds another marker than the booster was told, however
+        // close: the booster divides by exactly one number.
+        assert_eq!(step(Some(k), k, [Some(k), Some(marker(0.51))]), Step::Rearm(k));
+        // Also when the marker is to change anyway: told a new one, the
+        // booster would go on playing the session that is somewhere else.
+        let new = marker(0.8);
+        assert_eq!(step(Some(k), new, [Some(k), None]), Step::Rearm(new));
+        assert_eq!(step(Some(k), new, [Some(new), Some(new)]), Step::Rearm(new), "written before it was told");
     }
 
     #[test]
@@ -1190,22 +1478,282 @@ mod tests {
         sources
     }
 
-    /// Lets the source of `pid` start and its copy become audible.
+    /// Lets the booster hear the source of `pid`.
     fn play(sources: &mut Sources, pid: u32) {
-        let ticket = sources.start(pid).expect("planned and not started");
-        assert!(sources.audible(pid, ticket));
+        assert!(sources.start(pid), "planned and not started");
+    }
+
+    /// Lets the booster hear the source of `pid` and play it at `marker`.
+    fn arm(sources: &mut Sources, pid: u32, marker: f32, arming: u64) {
+        play(sources, pid);
+        sources.arm(pid, marker, arming);
+    }
+
+    fn live(pid: u32, covers: &[u32], armed: Option<f32>) -> Live {
+        Live { pid, covers: covers.to_vec(), armed }
     }
 
     #[test]
-    fn a_session_is_silenced_only_when_its_copy_can_be_heard() {
+    fn a_session_is_marked_only_when_the_capture_of_its_source_is_heard() {
         let mut sources = sources(&[wanted(10, 1.5), wanted(20, 1.5)], &[]);
-        assert!(!sources.silences(10), "named, but the capture is not open");
-        let ticket = sources.start(10).unwrap();
-        assert!(!sources.silences(10), "started, but the copy is still on its way");
-        assert!(sources.audible(10, ticket));
+        assert!(!sources.silences(10), "named, but the capture has delivered nothing");
+        assert_eq!(sources.started(), []);
+        assert!(sources.start(10));
+        // At once: the booster plays nothing of it before it is armed, and
+        // it is armed with the marker that is written now.
         assert!(sources.silences(10));
+        assert_eq!(sources.started(), [live(10, &[10], None)]);
         assert!(!sources.silences(20), "another source");
         assert!(!sources.silences(99), "no candidate");
+    }
+
+    #[test]
+    fn a_source_is_played_from_its_arming_until_it_is_disarmed() {
+        let k = marker(0.5);
+        let mut sources = sources(&[wanted(10, 1.5), wanted(20, 1.5), wanted(30, 1.5)], &[(20, 10)]);
+        sources.arm(10, k, 1);
+        assert_eq!(sources.armed(10), None, "not before the booster hears it");
+        play(&mut sources, 10);
+        assert_eq!(sources.armed(10), None, "heard, and nothing of it is played");
+        assert_eq!(sources.armed_over(10), None);
+
+        sources.arm(10, k, 1);
+        assert_eq!(sources.armed(10), Some(k));
+        assert_eq!(sources.started(), [live(10, &[10, 20], Some(k))]);
+        // Whoever is about to write to a session of the family finds the
+        // source to stop.
+        assert_eq!(sources.armed_over(10), Some(10));
+        assert_eq!(sources.armed_over(20), Some(10));
+        assert_eq!(sources.armed_over(30), None, "planned, not played");
+        assert_eq!(sources.armed_over(99), None);
+
+        // The marker of the sessions changes: the same arming, another level.
+        let new = marker(0.8);
+        sources.rekey(10, new);
+        assert_eq!(sources.armed(10), Some(new));
+        sources.rekey(30, new);
+        assert_eq!(sources.armed(30), None, "a source that is not played has no level to change");
+
+        sources.disarm(10);
+        assert_eq!(sources.armed(10), None);
+        assert_eq!(sources.armed_over(20), None);
+        assert!(sources.silences(10) && sources.silences(20), "started still: armed again at the next step");
+        sources.rekey(10, k);
+        assert_eq!(sources.armed(10), None);
+    }
+
+    #[test]
+    fn a_source_that_trips_is_not_played_until_it_is_armed_again() {
+        let k = marker(1.0);
+        let mut sources = sources(&[wanted(10, 1.5), wanted(20, 1.5)], &[]);
+        arm(&mut sources, 10, k, 1);
+        arm(&mut sources, 20, k, 2);
+        // The booster had been armed twice when it said so.
+        assert!(sources.trip(10, 2));
+        assert_eq!(sources.armed(10), None);
+        assert_eq!(sources.armed(20), Some(k), "another source");
+        assert!(sources.silences(10), "its sessions stay where they are until somebody has looked");
+        assert!(!sources.trip(10, 2), "reported twice");
+        assert!(!sources.trip(99, 2), "never planned");
+
+        sources.arm(10, k, 3);
+        assert_eq!(sources.armed(10), Some(k));
+        assert!(sources.trip(10, 3));
+    }
+
+    #[test]
+    fn what_a_booster_still_had_to_say_about_an_earlier_arming_trips_nothing() {
+        let k = marker(1.0);
+        let mut sources = sources(&[wanted(10, 1.5)], &[]);
+        arm(&mut sources, 10, k, 1);
+        // A session of the family was set from outside. The booster trips,
+        // and before the engine hears of it, it has stopped the source for
+        // the notification of that session and armed it again.
+        sources.disarm(10);
+        sources.arm(10, k, 2);
+        // Said when the booster had been armed once: it is about the first.
+        assert!(!sources.trip(10, 1));
+        assert_eq!(sources.armed(10), Some(k), "played on");
+        // A source that never was armed has nothing to trip either.
+        let mut sources = self::sources(&[wanted(10, 1.5)], &[]);
+        play(&mut sources, 10);
+        assert!(!sources.trip(10, 0));
+        assert!(!sources.trip(10, 5));
+    }
+
+    #[test]
+    fn a_source_that_goes_wrong_three_times_in_ten_seconds_is_given_up() {
+        let mut sources = sources(&[wanted(10, 1.5), wanted(20, 1.5)], &[]);
+        play(&mut sources, 10);
+        play(&mut sources, 20);
+        let start = Instant::now();
+        let after = |millis| start + Duration::from_millis(millis);
+        assert!(!sources.strike(10, after(0)));
+        assert!(!sources.strike(10, after(200)));
+        assert!(!sources.strike(20, after(300)), "each source for itself");
+        assert!(sources.strike(10, after(400)), "the third within the window");
+
+        // Now and then is no reason: only what is close together counts.
+        let mut sources = self::sources(&[wanted(10, 1.5)], &[]);
+        play(&mut sources, 10);
+        for seconds in [0, 6, 12, 18, 24, 30] {
+            assert!(!sources.strike(10, after(seconds * 1000)), "{seconds} s");
+        }
+        // Ten seconds later one counts no more.
+        assert!(!sources.strike(10, after(39_999)), "the second with the one at 30 s");
+        assert!(!sources.strike(10, after(40_000)), "the one at 30 s is out");
+        assert!(sources.strike(10, after(40_001)));
+
+        // A source that is not there has nothing to give up.
+        assert!(!sources.strike(99, after(0)));
+        assert!(!sources.strike(99, after(1)));
+        assert!(!sources.strike(99, after(2)));
+        // And a time that runs backwards does not break anything.
+        let mut sources = self::sources(&[wanted(10, 1.5)], &[]);
+        play(&mut sources, 10);
+        assert!(!sources.strike(10, after(5000)));
+        assert!(!sources.strike(10, after(0)));
+        assert!(sources.strike(10, after(1)));
+    }
+
+    #[test]
+    fn a_source_that_trips_over_a_level_from_outside_is_not_given_up_for_it() {
+        let mut sources = sources(&[wanted(10, 1.5), wanted(20, 1.5)], &[]);
+        play(&mut sources, 10);
+        play(&mut sources, 20);
+        let now = Instant::now();
+        // Somebody keeps setting a session in another mixer. Each time the
+        // booster trips, as it should, and is armed again.
+        for _ in 0..10 {
+            assert!(!sources.gives_up_tripped(10, true, now));
+        }
+        // With every session at its marker, the third time is the last.
+        assert!(!sources.gives_up_tripped(20, false, now));
+        assert!(!sources.gives_up_tripped(20, false, now));
+        assert!(sources.gives_up_tripped(20, false, now));
+        // And what came from outside did not count towards it.
+        assert!(!sources.gives_up_tripped(10, false, now));
+    }
+
+    #[test]
+    fn a_source_that_starts_again_has_gone_wrong_no_times() {
+        let mut sources = sources(&[wanted(10, 1.5)], &[]);
+        play(&mut sources, 10);
+        let now = Instant::now();
+        assert!(!sources.strike(10, now));
+        assert!(!sources.strike(10, now));
+        // Its app leaves the boost and comes back with a new capture.
+        sources.regain(&[bystander(10, 0.8)]);
+        sources.regain(&[wanted(10, 1.5)]);
+        play(&mut sources, 10);
+        assert!(!sources.strike(10, now), "the first of the new one");
+    }
+
+    #[test]
+    fn a_source_that_the_plan_drops_while_it_plays_has_to_be_stopped() {
+        let k = marker(1.0);
+        let mut sources = sources(&[wanted(10, 1.5), wanted(20, 1.5)], &[]);
+        arm(&mut sources, 10, k, 1);
+        play(&mut sources, 20);
+        assert_eq!(sources.take_retired(), [], "nothing has changed");
+
+        // The app of 10 is set to 80 %, the one of 20 as well.
+        sources.regain(&[bystander(10, 0.8), bystander(20, 0.8)]);
+        // 10 is played by a booster that knows nothing of it yet, and its
+        // sessions are about to get their level back. 20 never was played.
+        assert_eq!(sources.take_retired(), [10]);
+        assert_eq!(sources.take_retired(), [], "handed out once");
+        assert!(!sources.silences(10) && !sources.silences(20));
+        assert_eq!(sources.armed(10), None);
+    }
+
+    #[test]
+    fn a_source_that_carries_less_than_it_did_has_to_be_stopped() {
+        let k = marker(1.0);
+        let parents = [(20, 10), (30, 10)];
+        let family = [wanted(10, 1.5), wanted(20, 1.5), wanted(30, 1.5)];
+        let mut sources = sources(&family, &parents);
+        arm(&mut sources, 10, k, 1);
+
+        // 30 has no session left on the device. What it had is given its
+        // level back, and the capture of 10 still carries the process.
+        sources.regroup(&[wanted(10, 1.5), wanted(20, 1.5)], self::family(&parents));
+        assert_eq!(sources.planned(), [source(10, 1.5, &[10, 20])]);
+        assert_eq!(sources.take_retired(), [10]);
+        // Planned and heard still: it is armed again at the next step.
+        assert_eq!(sources.started(), [live(10, &[10, 20], None)]);
+        assert!(sources.silences(10) && sources.silences(20));
+    }
+
+    #[test]
+    fn a_source_that_carries_more_than_it_did_plays_on() {
+        let k = marker(1.0);
+        let parents = [(20, 10)];
+        let mut sources = sources(&[wanted(10, 1.5)], &parents);
+        arm(&mut sources, 10, k, 1);
+        // A process of the family opens a session. No session loses its
+        // marker by that; the new one is found by the step that follows,
+        // which stops the booster before it writes.
+        sources.regroup(&[wanted(10, 1.5), wanted(20, 1.5)], self::family(&parents));
+        assert_eq!(sources.take_retired(), []);
+        assert_eq!(sources.started(), [live(10, &[10, 20], Some(k))]);
+        // Nor by a gain that changes.
+        sources.regain(&[wanted(10, 2.0), wanted(20, 2.0)]);
+        assert_eq!(sources.take_retired(), []);
+        assert_eq!(sources.armed(10), Some(k));
+    }
+
+    #[test]
+    fn a_source_that_was_stopped_already_is_not_stopped_again() {
+        let k = marker(1.0);
+        let mut sources = sources(&[wanted(10, 1.5), wanted(20, 1.5)], &[]);
+        arm(&mut sources, 10, k, 1);
+        arm(&mut sources, 20, k, 2);
+        // The booster was made to stop 10 for a session that ended, and
+        // then the plan drops both.
+        sources.disarm(10);
+        sources.regain(&[bystander(10, 0.8), bystander(20, 0.8)]);
+        assert_eq!(sources.take_retired(), [20]);
+
+        // One that is stopped after the plan dropped it needs no second time.
+        let mut sources = self::sources(&[wanted(10, 1.5)], &[]);
+        arm(&mut sources, 10, k, 1);
+        sources.regain(&[bystander(10, 0.8)]);
+        sources.disarm(10);
+        assert_eq!(sources.take_retired(), []);
+    }
+
+    #[test]
+    fn a_source_that_is_given_up_while_it_plays_has_to_be_stopped() {
+        let k = marker(1.0);
+        let mut sources = sources(&[wanted(10, 1.5), wanted(20, 1.5)], &[]);
+        arm(&mut sources, 10, k, 1);
+        play(&mut sources, 20);
+        assert!(sources.fail(10));
+        assert!(sources.fail(20));
+        assert_eq!(sources.take_retired(), [10], "20 was not played");
+        assert_eq!(sources.started(), []);
+
+        // One that tripped is silent in the booster already.
+        let mut sources = self::sources(&[wanted(10, 1.5)], &[]);
+        arm(&mut sources, 10, k, 1);
+        assert!(sources.trip(10, 1));
+        assert!(sources.fail(10));
+        assert_eq!(sources.take_retired(), []);
+    }
+
+    #[test]
+    fn a_booster_that_is_gone_leaves_nothing_to_stop() {
+        let k = marker(1.0);
+        let mut sources = sources(&[wanted(10, 1.5), wanted(20, 1.5)], &[]);
+        arm(&mut sources, 10, k, 1);
+        arm(&mut sources, 20, k, 2);
+        sources.regain(&[bystander(10, 0.8), wanted(20, 1.5)]);
+        sources.clear();
+        assert_eq!(sources.take_retired(), []);
+        assert_eq!(sources.started(), []);
+        assert_eq!(sources.armed(20), None);
+        assert!(!sources.silences(20) && !sources.covers(20));
     }
 
     #[test]
@@ -1227,39 +1775,47 @@ mod tests {
         assert!(sources.silences(10) && sources.silences(20));
         assert!(!sources.silences(30));
         // Never one for itself: it is not named to the booster.
-        assert_eq!(sources.start(20), None);
+        assert!(!sources.start(20));
     }
 
     #[test]
     fn events_for_sources_that_are_not_planned_are_ignored() {
         let mut sources = sources(&[wanted(10, 1.5)], &[]);
-        assert_eq!(sources.start(99), None);
-        let ticket = sources.start(10).unwrap();
-        assert_eq!(sources.start(10), None, "reported twice");
-        assert!(!sources.audible(10, ticket + 1));
-        assert!(!sources.audible(99, ticket));
-        assert!(sources.audible(10, ticket));
-        assert!(!sources.audible(10, ticket), "no news the second time");
+        assert!(!sources.start(99));
+        assert!(sources.start(10));
+        assert!(!sources.start(10), "reported twice");
+        // Nor is a process armed that the booster was not asked for.
+        sources.arm(99, marker(1.0), 1);
+        assert_eq!(sources.armed(99), None);
+        assert!(!sources.trip(99, 1));
+        assert_eq!(sources.started(), [live(10, &[10], None)]);
     }
 
     #[test]
     fn a_source_that_is_dropped_and_named_again_starts_again() {
+        let k = marker(1.0);
         let mut sources = sources(&[wanted(10, 1.5), wanted(20, 1.5)], &[]);
-        let old_ticket = sources.start(10).unwrap();
-        play(&mut sources, 20);
+        arm(&mut sources, 10, k, 1);
+        arm(&mut sources, 20, k, 2);
 
         // The app of 10 leaves the boost and comes back.
         sources.regroup(&[bystander(10, 0.8), wanted(20, 1.5)], family(&[]));
         assert!(!sources.silences(10));
         sources.regroup(&[wanted(10, 1.5), wanted(20, 1.5)], family(&[]));
         assert!(sources.silences(20), "20 played on all the time");
+        assert_eq!(sources.armed(20), Some(k));
 
-        // The moment of the first start passes: it must not silence the app
-        // before the new capture plays.
-        assert!(!sources.audible(10, old_ticket));
+        // The booster opens a new capture for it. That the old one was
+        // heard, and armed, says nothing about the new one: the app must
+        // not be turned down before the new capture hears it.
         assert!(!sources.silences(10));
+        assert_eq!(sources.armed(10), None);
+        // And what the booster still had to say about the old one counts
+        // for nothing.
+        assert!(!sources.trip(10, 2));
         play(&mut sources, 10);
         assert!(sources.silences(10));
+        assert_eq!(sources.armed(10), None, "heard, not played yet");
     }
 
     #[test]
@@ -1272,7 +1828,7 @@ mod tests {
         // The launcher opens a session of its own: now it is the one named.
         sources.regroup(&[wanted(20, 1.5), wanted(10, 1.5)], family(&parents));
         assert_eq!(sources.planned(), [source(10, 1.5, &[20, 10])]);
-        assert!(!sources.silences(20), "audible by itself until the new capture plays");
+        assert!(!sources.silences(20), "audible by itself until the new capture hears it");
         play(&mut sources, 10);
         assert!(sources.silences(20) && sources.silences(10));
     }
@@ -1284,7 +1840,7 @@ mod tests {
         play(&mut sources, 10);
         assert!(!sources.silences(20));
         sources.regroup(&[wanted(10, 1.5), wanted(20, 1.5)], family(&parents));
-        assert!(sources.silences(20), "the capture of 10 plays it already");
+        assert!(sources.silences(20), "the capture of 10 carries it already");
     }
 
     #[test]
@@ -1302,7 +1858,7 @@ mod tests {
         // It goes again.
         sources.regroup(&[wanted(10, 1.5), wanted(30, 1.5)], family(&parents));
         assert!(sources.covers(10));
-        assert!(!sources.silences(10), "until the new capture plays");
+        assert!(!sources.silences(10), "until the new capture hears it");
         play(&mut sources, 10);
         assert!(sources.silences(10));
     }
@@ -1434,21 +1990,25 @@ mod tests {
     fn gains_that_part_and_meet_change_who_carries_a_process() {
         let parents = [(20, 10)];
         let mut sources = sources(&[wanted(10, 1.5), wanted(20, 1.5), wanted(30, 1.5)], &parents);
-        let old_ticket = sources.start(10).unwrap();
-        assert!(sources.audible(10, old_ticket));
-        play(&mut sources, 30);
+        let k = marker(1.0);
+        arm(&mut sources, 10, k, 1);
+        arm(&mut sources, 30, k, 2);
         assert!(sources.silences(10) && sources.silences(20));
 
         // The game is turned down. The capture of the launcher, which carried
-        // both, is not named any more, and both are heard by themselves at
-        // once. The game gets a capture of its own, which has not started.
+        // both, is not named any more, and both get their level back once
+        // the booster has let go of it. The game gets a capture of its own,
+        // which has not started.
         let apart = [wanted(10, 1.5), wanted(20, 1.2), wanted(30, 1.5)];
         assert!(!sources.needs_lineage(&apart), "the families are as they were");
         sources.regain(&apart);
         assert_eq!(sources.planned(), [source(20, 1.2, &[20]), source(30, 1.5, &[30])]);
+        assert_eq!(sources.take_retired(), [10]);
         assert!(!sources.silences(10) && !sources.silences(20));
         assert!(sources.silences(30), "another family plays on");
-        assert_eq!(sources.start(10), None, "what the booster still says of it is ignored");
+        assert_eq!(sources.armed(30), Some(k));
+        assert!(!sources.start(10), "what the booster still says of it is ignored");
+        assert!(!sources.trip(10, 2));
         play(&mut sources, 20);
         assert!(sources.silences(20) && !sources.silences(10));
 
@@ -1459,12 +2019,14 @@ mod tests {
 
         // The launcher follows the game: its capture carries both again. That
         // of the game is not named any more, so the game is heard by itself
-        // until the new one plays, and never from both.
+        // until the new one hears it, and never from both.
+        sources.arm(20, k, 3);
         sources.regain(&[wanted(10, 1.2), wanted(20, 1.2), wanted(30, 1.5)]);
         assert_eq!(sources.planned(), [source(10, 1.2, &[10, 20]), source(30, 1.5, &[30])]);
-        assert!(!sources.audible(10, old_ticket), "the start of the capture that was given up");
+        assert_eq!(sources.take_retired(), [20]);
+        assert_eq!(sources.armed(10), None, "the arming of the capture that was given up");
         assert!(!sources.silences(10) && !sources.silences(20));
-        assert_eq!(sources.start(20), None, "what the booster still says of it is ignored");
+        assert!(!sources.start(20), "what the booster still says of it is ignored");
         play(&mut sources, 10);
         assert!(sources.silences(10) && sources.silences(20));
     }
@@ -1493,14 +2055,17 @@ mod tests {
     fn nothing_plays_after_the_booster_is_gone() {
         let candidates = [wanted(10, 1.5)];
         let mut sources = sources(&candidates, &[]);
-        let ticket = sources.start(10).unwrap();
+        arm(&mut sources, 10, marker(1.0), 1);
         sources.clear();
         assert_eq!(sources.planned(), []);
-        assert!(!sources.audible(10, ticket) && !sources.silences(10));
+        assert!(!sources.silences(10));
+        assert_eq!(sources.armed(10), None);
         assert!(sources.needs_lineage(&candidates), "the next booster is planned from scratch");
 
+        // And what the old one still had to say is about nothing.
         sources.regroup(&candidates, family(&[]));
-        let again = sources.start(10).unwrap();
-        assert_ne!(again, ticket);
+        assert!(!sources.trip(10, 1));
+        assert!(sources.start(10), "heard anew by the next booster");
+        assert_eq!(sources.armed(10), None);
     }
 }

@@ -3,15 +3,15 @@
 use std::collections::HashMap;
 use std::ops::ControlFlow;
 use std::path::{Path, PathBuf};
-use std::sync::LazyLock;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::mpsc::{self, Receiver, Sender};
+use std::sync::{Arc, LazyLock};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
 use earrust_boost::{Booster, ProcessTable, Source};
 use windows::Win32::Devices::FunctionDiscovery::PKEY_Device_FriendlyName;
-use windows::Win32::Foundation::{E_INVALIDARG, PROPERTYKEY, S_OK};
+use windows::Win32::Foundation::{E_INVALIDARG, ERROR_TIMEOUT, PROPERTYKEY, S_OK};
 use windows::Win32::Media::Audio::Endpoints::{
     IAudioEndpointVolume, IAudioEndpointVolumeCallback, IAudioMeterInformation,
 };
@@ -29,7 +29,7 @@ use windows::Win32::System::Com::{CLSCTX_ALL, CoCreateInstance, STGM_READ};
 use windows::core::{AgileReference, GUID, HSTRING, Interface};
 
 use crate::app_info::{choose_display_name, process_image_path, resolve_indirect_string};
-use crate::boost::{self, AppLevels, Candidate, Mode, Presence, ReadBack, Sources, Whereabouts};
+use crate::boost::{self, AppLevels, Candidate, Live, Mode, Presence, ReadBack, Sources, Step, Whereabouts};
 use crate::com::{ComGuard, take_pwstr};
 use crate::error::{Error, Result};
 use crate::model::{AppInfo, AppPeak, AudioEvent, DeviceInfo, DevicePeak, Flow, FormFactor, SessionState, Snapshot};
@@ -63,10 +63,9 @@ pub(crate) enum Msg {
     DeviceVolumeChanged { device_id: String, context: Option<GUID> },
     SessionCreated { device_id: String, session: AgileReference<IAudioSessionControl> },
     SessionChanged { device_id: String, token: u64, change: SessionChange },
-    /// What the booster of a device reports, from its own thread.
-    Boost { device_id: String, generation: u64, event: earrust_boost::Event },
-    /// The copy of a source that has started can be heard by now.
-    BoostAudible { device_id: String, generation: u64, pid: u32, ticket: u64 },
+    /// What the booster of a device reports, from its own thread. `arming`
+    /// is how many times it had been armed when it said so.
+    Boost { device_id: String, generation: u64, arming: u64, event: earrust_boost::Event },
     /// Time to ask again whether the boost is ours to manage.
     BoostOwnership,
 }
@@ -81,11 +80,12 @@ pub const ENGINE_THREAD: &str = "earrust-audio";
 /// is a matter of seconds.
 const OWNERSHIP_RETRY: Duration = Duration::from_secs(1);
 
-/// How long a booster's copy of an app takes to be heard after the booster has
-/// reported the first sound of its capture, a little short of what
-/// `earrust-boost` gives as its delay. For that long the app still plays by
-/// itself; silenced earlier, it would have a gap.
-const SILENCE_AFTER: Duration = Duration::from_millis(40);
+/// How long the engine waits for a booster to say that it has stopped playing
+/// a source, before a session of that source gets a level that is not its
+/// marker. The booster looks at what it is told every few milliseconds while
+/// it plays, and every tenth of a second at the latest. One that takes longer
+/// is stuck, and is ended as a whole instead.
+const DISARM_PATIENCE: Duration = Duration::from_millis(200);
 
 /// Handle to the audio engine. Cheap to call from any thread; dropping it stops
 /// the engine thread.
@@ -168,10 +168,11 @@ impl AudioEngine {
     /// back to 1.0 and [`AudioEvent::AppsChanged`] says so; that also happens
     /// to an app that was boosted when it cannot be any more. This concerns
     /// the system sounds, an app whose capture failed, an app that started
-    /// others which do not ask for the same, and an app that plays on several
+    /// others which do not ask for the same, an app that plays on several
     /// devices, or started one that does, because a capture would bring all
-    /// of that to this device. If the booster cannot be started, this fails
-    /// and the app is at 1.0.
+    /// of that to this device, and an app that the booster keeps finding
+    /// louder than its sessions were set. If the booster cannot be started,
+    /// this fails and the app is at 1.0.
     ///
     /// Recording devices are refused with [`Error::InputAppControl`]: there
     /// Windows would move the level of the device itself, and with it that of
@@ -223,11 +224,15 @@ impl AudioEngine {
     /// above 1.0 back to 1.0.
     ///
     /// What lies above 1.0 is played by a booster: it captures the app and
-    /// plays it again, amplified. Meanwhile the app's own sessions are set to
-    /// a level nobody hears. They get their level back when the boost of the
-    /// app ends and when the engine is dropped, but not when the process ends
-    /// without dropping it; then the apps stay silent until an engine puts
-    /// them right.
+    /// plays it again, amplified. Meanwhile the app's own sessions are held
+    /// at a level nobody hears, about a millionth, and the booster makes up
+    /// for it: Windows hands out the sound of an app behind the level of its
+    /// sessions. Whenever a booster takes an app over, also again after a
+    /// session of the app came or went or was set by another program, the
+    /// app is silent for about a sixth of a second. The sessions get their
+    /// level back when the boost of the app ends and when the engine is
+    /// dropped, but not when the process ends without dropping it; then the
+    /// apps stay silent until an engine puts them right.
     ///
     /// That happens here as well: from the first call on, whether it allows or
     /// forbids, the engine gives every session its level back that it finds
@@ -243,8 +248,8 @@ impl AudioEngine {
     /// and leaves silenced sessions alone, and the events named below tell
     /// when that is over.
     ///
-    /// When a booster cannot be started or stops by itself, its device and the
-    /// apps on it go back to at most 1.0, and
+    /// When a booster cannot be started, stops by itself or does not answer,
+    /// its device and the apps on it go back to at most 1.0, and
     /// [`AudioEvent::DeviceVolumeChanged`] and [`AudioEvent::AppsChanged`] say
     /// so. It is not started again before a level above 1.0 is set again.
     pub fn set_boost(&self, enabled: bool) -> Result<()> {
@@ -489,11 +494,8 @@ impl Engine {
                     self.emit(AudioEvent::AppsChanged { device_id });
                 }
             }
-            Msg::Boost { device_id, generation, event } => self.on_boost_event(&device_id, generation, event),
-            Msg::BoostAudible { device_id, generation, pid, ticket } => {
-                if let Ok(device) = self.device_mut(&device_id) {
-                    device.on_source_audible(generation, pid, ticket);
-                }
+            Msg::Boost { device_id, generation, arming, event } => {
+                self.on_boost_event(&device_id, generation, arming, event);
             }
         }
         ControlFlow::Continue(())
@@ -564,7 +566,10 @@ impl Engine {
         let mut ended = Vec::new();
         for (device, elsewhere) in self.devices.iter_mut().filter(|d| d.flow == Flow::Output).zip(elsewhere) {
             device.boost.elsewhere = elsewhere;
+            // A boost that ended on the way here, see `Device::drop_session`.
+            let broke = std::mem::take(&mut device.boost.broke);
             match device.sync_boost() {
+                Ok(_) if broke => ended.push(device.id.clone()),
                 Ok(false) => {}
                 Ok(true) => capped.push(device.id.clone()),
                 Err(error) => {
@@ -584,18 +589,29 @@ impl Engine {
         outcome
     }
 
-    fn on_boost_event(&mut self, device_id: &str, generation: u64, event: earrust_boost::Event) {
+    fn on_boost_event(&mut self, device_id: &str, generation: u64, arming: u64, event: earrust_boost::Event) {
         let Ok(device) = self.device_mut(device_id) else { return };
         // A booster that was dropped may still have had something to say.
         if !device.is_boosted_by(generation) {
             return;
         }
         match event {
-            earrust_boost::Event::Started { pid } => device.on_source_started(pid),
-            // Only an armed source trips, and none is armed yet. Should one
-            // trip all the same, it plays nothing any more, as one that
-            // failed.
-            earrust_boost::Event::Failed { pid } | earrust_boost::Event::Tripped { pid } => {
+            earrust_boost::Event::Started { pid } => {
+                if device.on_source_started(pid) {
+                    // Marks its sessions and arms the booster. No level that
+                    // is reported changes with that.
+                    let _ = self.sync_boost(device_id);
+                }
+            }
+            earrust_boost::Event::Tripped { pid } => {
+                if device.on_source_tripped(pid, arming) {
+                    let _ = self.sync_boost(device_id);
+                    // What tripped it may have been a level from outside,
+                    // and it may have been given up.
+                    self.emit(AudioEvent::AppsChanged { device_id: device_id.to_owned() });
+                }
+            }
+            earrust_boost::Event::Failed { pid } => {
                 if device.on_source_failed(pid) {
                     let _ = self.sync_boost(device_id);
                     self.emit(AudioEvent::AppsChanged { device_id: device_id.to_owned() });
@@ -603,7 +619,7 @@ impl Engine {
             }
             earrust_boost::Event::Stopped => {
                 // Not tried again: a stream that ended once would end again,
-                // and each try would silence the apps for a moment.
+                // and each try would leave the apps silent for a moment.
                 device.end_boost();
                 self.emit_levels(device_id);
             }
@@ -812,6 +828,9 @@ struct DeviceBoost {
     sources: Sources,
     /// Only there while it has something to play.
     running: Option<Running>,
+    /// Whether the boost was ended where nobody could say so, because a
+    /// booster did not answer. Whoever syncs next tells the UI.
+    broke: bool,
 }
 
 /// The booster of a device.
@@ -819,6 +838,10 @@ struct Running {
     booster: Booster,
     /// Tells what this booster reports from what one before it still had to say.
     generation: u64,
+    /// How many times a source of this booster was armed. The booster hands
+    /// the number back with what it reports, which tells a source that
+    /// tripped from what it still had to say about an earlier arming.
+    armings: Arc<AtomicU64>,
     /// What it was told last, so that it is not woken for nothing.
     sent: Vec<Source>,
 }
@@ -828,14 +851,19 @@ impl Running {
         static NEXT_GENERATION: AtomicU64 = AtomicU64::new(0);
 
         let generation = NEXT_GENERATION.fetch_add(1, Ordering::Relaxed);
-        let (tx, id) = (tx.clone(), device_id.to_owned());
+        let armings = Arc::new(AtomicU64::new(0));
+        let (tx, id, counted) = (tx.clone(), device_id.to_owned(), Arc::clone(&armings));
         // Called on the thread of the booster, which must not be held up: the
         // news is only passed on to the thread of the engine.
         let report = move |event| {
-            let _ = tx.send(Msg::Boost { device_id: id.clone(), generation, event });
+            // Read on the thread of the booster. It hears of an arming
+            // through a lock that is taken after the arming was counted, so
+            // what it reports about one carries at least its number.
+            let arming = counted.load(Ordering::Relaxed);
+            let _ = tx.send(Msg::Boost { device_id: id.clone(), generation, arming, event });
         };
         let booster = Booster::start(device_id, report).map_err(|error| boost_error(error, device_id))?;
-        Ok(Self { booster, generation, sent: Vec::new() })
+        Ok(Self { booster, generation, armings, sent: Vec::new() })
     }
 }
 
@@ -898,6 +926,7 @@ impl Device {
                     elsewhere: Vec::new(),
                     sources: Sources::default(),
                     running: None,
+                    broke: false,
                 },
             };
 
@@ -916,7 +945,7 @@ impl Device {
                 }
             }
             // Gives the sessions their level back that an earlier run left
-            // silenced. No booster starts here: no level is above 1.0 yet.
+            // at a marker. No booster starts here: no level is above 1.0 yet.
             let _ = this.sync_boost();
             Ok(this)
         }
@@ -951,6 +980,19 @@ impl Device {
 
     /// Takes out a session that has ended.
     fn drop_session(&mut self, index: usize) {
+        let ending = &self.sessions[index];
+        // It gets its own level back below. Ended or not, what is written to
+        // it may be the level of a session that still plays: an app that
+        // opens its sound again gets the same session, and we hear of the
+        // end of the old one later. So the booster stops playing the source
+        // first. One that does not answer may go on, and is ended as a
+        // whole: that gives every session its level back, this one included.
+        if let Some(source) = ending.marked.then(|| self.boost.sources.armed_over(ending.pid)).flatten()
+            && self.stand_down(source).is_err()
+        {
+            self.end_boost();
+            self.boost.broke = true;
+        }
         let level = self.app_level(&self.sessions[index].key);
         let session = self.sessions.remove(index);
         if session.marked {
@@ -1020,7 +1062,7 @@ impl Device {
                 pid: session.pid,
                 gain: boost::gain(level, factor),
                 // A process that was refused is still part of the capture of
-                // the one that started it, and has to be silenced with that.
+                // the one that started it, and is held at its marker with it.
                 wanted: boost::is_boosted(allowed, self.can_capture(session), level, factor),
                 blocked: self.boost.elsewhere.contains(&session.pid),
             });
@@ -1080,27 +1122,48 @@ impl Device {
         changed | self.sync_boost().unwrap_or(true)
     }
 
-    /// Makes the booster play what the levels ask for, and silences exactly
-    /// the sessions that it plays. To be called after everything that changes
-    /// a level or the sessions of this device, or where the processes on it
-    /// play.
+    /// Makes the booster play what the levels ask for, and holds exactly the
+    /// sessions at a marker that it plays or is about to. To be called after
+    /// everything that changes a level or the sessions of this device, or
+    /// where the processes on it play.
     ///
     /// Returns whether an app lost a level above 1.0 because it cannot be
-    /// boosted. Fails only when a booster was needed and could not be
-    /// started. Then the boost of this device has ended, see
-    /// [`Self::end_boost`].
+    /// boosted. Fails when a booster was needed and could not be started, or
+    /// did not say in time that it has stopped playing a source. Then the
+    /// boost of this device has ended, see [`Self::end_boost`].
     fn sync_boost(&mut self) -> Result<bool> {
         if !self.owns_markers() {
             return Ok(false);
         }
         let mut capped = false;
         loop {
+            capped |= self.plan();
+            match self.carry_out() {
+                Ok(false) => return Ok(capped),
+                // A source was given up, so its process is planned no more
+                // and its app may have to come down. It ends: each round
+                // refuses one more process.
+                Ok(true) => capped = true,
+                Err(error) => {
+                    self.end_boost();
+                    return Err(error);
+                }
+            }
+        }
+    }
+
+    /// Decides anew which processes the booster is to play. Returns whether
+    /// an app lost a level above 1.0 because it cannot be boosted.
+    fn plan(&mut self) -> bool {
+        let mut capped = false;
+        loop {
             let candidates = self.candidates();
             if self.boost.sources.needs_lineage(&candidates) {
                 // Only read when somebody is to be boosted. Should the table
-                // not be readable, every process stands for itself: a child
-                // may then be heard twice, but each is silenced by a capture
-                // of its own only.
+                // not be readable, every process stands for itself. A capture
+                // carries what its process started all the same: a child
+                // that is boosted too is then heard twice, and one that is
+                // not trips the booster until its parent is given up.
                 let wanted = candidates.iter().any(|c| c.wanted);
                 let table = wanted.then(ProcessTable::read).and_then(|table| table.ok());
                 let lineage = |pid| table.as_ref().map_or_else(|| vec![pid], |table| table.ancestors(pid));
@@ -1112,17 +1175,141 @@ impl Device {
             // those which its process started ask for. It ends: each round
             // takes away at least one level above 1.0.
             if !self.cap_unboosted() {
-                break;
+                return capped;
             }
             capped = true;
         }
-        let told = self.tell_booster();
-        if told.is_ok() {
-            self.silence();
+    }
+
+    /// Makes the booster play what is planned, and brings every session to
+    /// what it has to hold: the marker of its source while one that has
+    /// started carries its process, and its own level otherwise. Returns
+    /// whether a source was given up on the way; then the plan is another
+    /// one.
+    ///
+    /// No session is marked anywhere else, so none is for a capture that
+    /// hears nothing. And no session gets its own level back anywhere else
+    /// but in [`Self::drop_session`]. The booster multiplies by a million
+    /// and more, so the order counts, see [`boost::step`]: whatever played a
+    /// session has stopped, and said so, before the session gets a level
+    /// that is no marker.
+    fn carry_out(&mut self) -> Result<bool> {
+        if self.boost.sources.planned().is_empty() {
+            // Dropped, the booster has been waited for: it plays nothing.
+            self.boost.running = None;
+            self.boost.sources.take_retired();
         } else {
-            self.end_boost();
+            for pid in self.boost.sources.take_retired() {
+                self.stand_down(pid)?;
+            }
+            self.tell_booster()?;
         }
-        told.map(|()| capped)
+        let mut gave_up = false;
+        for source in self.boost.sources.started() {
+            gave_up |= self.mark(&source)?;
+        }
+        // What is left with a marker is carried by no source that has
+        // started, so by none that plays.
+        let Self { sessions, boost, .. } = self;
+        Self::give_back(sessions, &boost.context, |session| !boost.sources.silences(session.pid));
+        Ok(gave_up)
+    }
+
+    /// Makes the booster stop playing the source `pid` and waits until it
+    /// says that it has. Fails when it does not say so in time: then nobody
+    /// knows what it plays, and it has to go before a level is written.
+    fn stand_down(&mut self, pid: u32) -> Result<()> {
+        self.boost.sources.disarm(pid);
+        let running = self.boost.running.as_ref();
+        if running.is_none_or(|running| running.booster.disarm(pid, DISARM_PATIENCE)) {
+            Ok(())
+        } else {
+            Err(unanswered())
+        }
+    }
+
+    /// Brings the sessions of a source that has started to the one marker
+    /// they share, and the booster to play the source at it, in the order of
+    /// [`boost::step`]. Returns whether the source was given up instead.
+    fn mark(&mut self, source: &Live) -> Result<bool> {
+        let covered = |session: &&Session| source.covers.contains(&session.pid);
+        let levels = self.sessions.iter().filter(covered).map(|session| session.level.volume());
+        let marker = boost::marker(boost::lowest_level(levels));
+        let held = self.sessions.iter().filter(covered).map(|session| session.holds);
+        let step = boost::step(source.armed, marker, held);
+        match step {
+            Step::Keep => return Ok(false),
+            Step::Arm(_) => {}
+            Step::Rearm(_) => self.stand_down(source.pid)?,
+            Step::Rekey(marker) => {
+                // Before the first session has it: from here on the booster
+                // takes what arrives as captured at the larger of the two.
+                if let Some(running) = &self.boost.running {
+                    running.booster.rekey(source.pid, marker);
+                }
+                self.boost.sources.rekey(source.pid, marker);
+            }
+        }
+        if self.write_marker(&source.covers, marker) {
+            if !matches!(step, Step::Rekey(_)) {
+                self.arm(source.pid, marker);
+            }
+            return Ok(false);
+        }
+        // A session refused its marker, so the booster cannot be told one
+        // level for all that the capture carries. The source is not played:
+        // what was written is taken back, after the booster has let go.
+        if self.boost.sources.armed(source.pid).is_some() {
+            self.stand_down(source.pid)?;
+        }
+        Self::give_back(&mut self.sessions, &self.boost.context, |session| source.covers.contains(&session.pid));
+        // Mostly it is a session that is about to end, and the next change
+        // tries again. A source that keeps failing is given up.
+        Ok(self.boost.sources.strike(source.pid, Instant::now()) && self.on_source_failed(source.pid))
+    }
+
+    /// Writes one marker to every session of the processes `covers`, up to
+    /// the first that refuses. Returns whether all of them hold it now.
+    fn write_marker(&mut self, covers: &[u32], marker: f32) -> bool {
+        let Self { sessions, boost, .. } = self;
+        for session in sessions.iter_mut().filter(|session| covers.contains(&session.pid)) {
+            if session.holds == Some(marker) {
+                continue;
+            }
+            // SAFETY: a call on a COM object that is alive and belongs to this
+            // thread; the GUID is only read during it.
+            if unsafe { session.simple.SetMasterVolume(marker, boost.context.guid()) }.is_err() {
+                return false;
+            }
+            (session.marked, session.holds) = (true, Some(marker));
+        }
+        true
+    }
+
+    /// Tells the booster that every session of the source `pid` holds
+    /// `marker`, so that it plays the source from here on.
+    fn arm(&mut self, pid: u32, marker: f32) {
+        let Some(running) = &self.boost.running else { return };
+        // Counted before the booster hears of it, see `Running::armings`.
+        let arming = running.armings.fetch_add(1, Ordering::Relaxed) + 1;
+        self.boost.sources.arm(pid, marker, arming);
+        running.booster.arm(pid, marker);
+    }
+
+    /// Gives every session its own level back that holds a marker and that
+    /// `which` names. Only for sessions that no booster plays any more.
+    fn give_back(sessions: &mut [Session], context: &EventContext, which: impl Fn(&Session) -> bool) {
+        for session in sessions.iter_mut().filter(|session| session.marked && which(session)) {
+            let volume = boost::written(session.level.volume());
+            // SAFETY: a call on a COM object that is alive and belongs to this
+            // thread; the GUID is only read during it.
+            let set = unsafe { session.simple.SetMasterVolume(volume, context.guid()) };
+            // A session that refuses stays as it is known and is tried again
+            // with the next change.
+            if set.is_ok() {
+                (session.marked, session.holds) = (false, None);
+            }
+        }
     }
 
     /// Hands the plan to the booster. It is started for the first source and
@@ -1150,48 +1337,18 @@ impl Device {
         Ok(())
     }
 
-    /// Sets every session to what it has to hold: the marker for its level
-    /// while a source that can be heard covers its process, and its own level
-    /// otherwise.
-    ///
-    /// No session is silenced anywhere else, so none is for a capture that
-    /// has not started. The booster is told first: what it stops playing is
-    /// cut at once, and only then heard from the app itself again.
-    fn silence(&mut self) {
-        let Self { sessions, boost, .. } = self;
-        for session in sessions {
-            let silenced = boost.sources.silences(session.pid);
-            let level = session.level.volume();
-            // A silenced session whose level was set meanwhile needs another
-            // marker: the one that Windows holds has to say the level that
-            // the session gets back, also if nobody is left to give it back.
-            let settled = if silenced { session.carries == Some(level) } else { !session.marked };
-            if settled {
-                continue;
-            }
-            let volume = if silenced { boost::marker(level) } else { boost::written(level) };
-            // SAFETY: a call on a COM object that is alive and belongs to this
-            // thread; the GUID is only read during it.
-            let set = unsafe { session.simple.SetMasterVolume(volume, boost.context.guid()) };
-            // A session that refuses stays as it is known and is tried again
-            // with the next change.
-            if set.is_ok() {
-                session.marked = silenced;
-                session.carries = silenced.then_some(level);
-            }
-        }
-    }
-
     /// Ends the boost of this device: no booster plays, every session has its
     /// own level and no level is above 1.0. Returns whether a level that is
     /// reported changed with it.
     fn end_boost(&mut self) -> bool {
-        // The booster goes first, so that nothing is heard twice.
+        // The booster goes first, and dropping it waits for its thread: a
+        // session that got its level back while a booster still played it
+        // would be played a million times too loud.
         self.boost.running = None;
         self.boost.sources.clear();
         let changed = self.boost.levels.end_boost() | (self.boost.factor != 1.0);
         self.boost.factor = 1.0;
-        self.silence();
+        Self::give_back(&mut self.sessions, &self.boost.context, |_| true);
         changed
     }
 
@@ -1200,34 +1357,50 @@ impl Device {
         self.boost.running.as_ref().is_some_and(|running| running.generation == generation)
     }
 
-    /// The capture of a source has delivered its first sound. Its sessions
-    /// are silenced once the copy can be heard, which a thread of its own
-    /// waits for: neither this thread nor that of the booster may sleep.
-    fn on_source_started(&mut self, pid: u32) {
-        let (Some(ticket), Some(running)) = (self.boost.sources.start(pid), &self.boost.running) else { return };
-        let generation = running.generation;
-        let audible = move |device_id| Msg::BoostAudible { device_id, generation, pid, ticket };
-        let (tx, id) = (self.boost.tx.clone(), self.id.clone());
-        let waiting = spawn_delayed(SILENCE_AFTER, move || {
-            let _ = tx.send(audible(id));
-        });
-        if !waiting {
-            // Silenced a moment early is a short gap. Never silenced would be
-            // an echo for as long as the boost lasts.
-            let _ = self.boost.tx.send(audible(self.id.clone()));
-        }
+    /// The booster hears the capture of a source. Returns whether that is
+    /// news; if so, [`Self::sync_boost`] has to follow. It sets the sessions
+    /// of the source to their marker and arms the booster with it. Nothing
+    /// is waited for in between: the booster plays nothing of the source
+    /// before it is armed, and lets the level settle by itself.
+    fn on_source_started(&mut self, pid: u32) -> bool {
+        self.boost.sources.start(pid)
     }
 
-    fn on_source_audible(&mut self, generation: u64, pid: u32, ticket: u64) {
-        if self.is_boosted_by(generation) && self.boost.sources.audible(pid, ticket) {
-            self.silence();
+    /// The booster found a source louder than its marker allows, and plays
+    /// nothing of it any more. Returns whether that is news; if so,
+    /// [`Self::sync_boost`] has to follow, which arms the source again when
+    /// its sessions are at their marker, again or still.
+    fn on_source_tripped(&mut self, pid: u32, arming: u64) -> bool {
+        if !self.boost.sources.trip(pid, arming) {
+            return false;
         }
+        let covers = self.boost.sources.started().into_iter().find(|source| source.pid == pid);
+        let covers = covers.map(|source| source.covers).unwrap_or_default();
+        // Read anew: what somebody else did to one of the sessions may not
+        // have arrived here yet.
+        let owns_markers = self.owns_markers();
+        let mut taken = false;
+        for session in self.sessions.iter_mut().filter(|session| covers.contains(&session.pid)) {
+            if session.refresh_levels(owns_markers).is_ok_and(|read| read.taken) {
+                // As when the notification says so: the level of the app is
+                // what its sessions hold again.
+                self.boost.levels.forget(&session.key);
+                taken = true;
+            }
+        }
+        // Given up, it would otherwise trip again and again, with a gap in
+        // the sound of its app each time.
+        if self.boost.sources.gives_up_tripped(pid, taken, Instant::now()) {
+            self.on_source_failed(pid);
+        }
+        true
     }
 
-    /// The capture of a source failed. Returns whether that is news; if so,
-    /// [`Self::sync_boost`] has to follow. It makes the sessions of the
-    /// source audible again, plans what it covered without it, and brings an
-    /// app down to 1.0 that has no other process to be boosted by.
+    /// The capture of a source failed, or the source is given up. Returns
+    /// whether that is news; if so, [`Self::sync_boost`] has to follow. It
+    /// gives the sessions of the source their level back, plans what it
+    /// covered without it, and brings an app down to 1.0 that has no other
+    /// process to be boosted by.
     fn on_source_failed(&mut self, pid: u32) -> bool {
         if !self.boost.sources.fail(pid) {
             return false;
@@ -1273,7 +1446,9 @@ impl Device {
                     // app is what its sessions hold, and at most 1.0, again.
                     self.boost.levels.forget(&session.key);
                 }
-                return read.changed;
+                // A marker that moved is no news for the UI, but the booster
+                // has to be armed anew, which the sync that follows does.
+                return read.changed || read.moved;
             }
             SessionChange::DisplayName(name) => {
                 session.display_name = if session.is_system_sounds {
@@ -1314,8 +1489,9 @@ impl Device {
         let levels: Vec<SessionLevel> = sessions.iter().map(|s| s.level).collect();
         let scaled = move_group(&levels, target).ok_or_else(invalid_volume)?;
         let results = sessions.iter_mut().zip(scaled).map(|(session, level)| {
-            // A silenced session only takes note of its level: Windows keeps
-            // a marker for it, which `silence` writes anew for this level.
+            // A session at a marker only takes note of its level: Windows
+            // keeps the marker, which `mark` writes anew if the level that
+            // its source carries has changed.
             if !session.marked {
                 unsafe { session.simple.SetMasterVolume(boost::written(level.volume()), context.guid())? };
             }
@@ -1433,9 +1609,11 @@ struct Session {
     /// Whether Windows holds a marker instead, see [`boost::marker`]:
     /// because a booster plays the app, or because it was found like that.
     marked: bool,
-    /// The level that the marker carries which we wrote for this session.
-    /// `None` while it is not marked, and for a marker that was found.
-    carries: Option<f32>,
+    /// The marker that we wrote to this session, and that Windows holds as
+    /// far as we know. `None` while it is not marked, and for a marker that
+    /// was found: a booster is only told a marker that every session of its
+    /// source holds here.
+    holds: Option<f32>,
     muted: bool,
     state: SessionState,
     control: IAudioSessionControl,
@@ -1484,7 +1662,7 @@ impl Session {
                 exe_path,
                 level: SessionLevel::default(),
                 marked: false,
-                carries: None,
+                holds: None,
                 muted: false,
                 state: SessionState::Inactive,
                 control,
@@ -1517,19 +1695,24 @@ impl Session {
     fn refresh_levels(&mut self, owns_markers: bool) -> Result<Refreshed> {
         let (volume, muted) = unsafe { (self.simple.GetMasterVolume()?, self.simple.GetMute()?.as_bool()) };
         let read = boost::read_back(volume, self.marked, self.level.volume(), owns_markers);
+        let mut moved = false;
         match read {
+            // A marker, as expected, but another one than we wrote. Nobody
+            // is known to do that; a booster divides by the marker all the
+            // same, so it is not taken on trust.
+            ReadBack::Known if self.holds.is_some_and(|held| held != volume) => (self.holds, moved) = (None, true),
             ReadBack::Known => {}
             // The level stays what it is for the user. The device gives it
-            // back to the session, or silences the session on purpose.
-            ReadBack::StrayMarker => (self.marked, self.carries) = (true, None),
+            // back to the session, or holds the session there on purpose.
+            ReadBack::StrayMarker => (self.marked, self.holds) = (true, None),
             ReadBack::Taken(volume) => {
-                (self.marked, self.carries) = (false, None);
+                (self.marked, self.holds) = (false, None);
                 self.level.observe(volume);
             }
         }
         let changed = read != ReadBack::Known || muted != self.muted;
         self.muted = muted;
-        Ok(Refreshed { changed, taken: matches!(read, ReadBack::Taken(_)) })
+        Ok(Refreshed { changed, taken: matches!(read, ReadBack::Taken(_)), moved })
     }
 
     /// Whether the session holds the marker without anybody knowing why: its
@@ -1541,11 +1724,11 @@ impl Session {
     /// Gives a stray session the level it has for the user from now on: the
     /// one that is `known` for its app, or else the one that the marker
     /// carries, see [`boost::repair_level`]. Windows still holds the marker,
-    /// until [`Device::silence`] has run.
+    /// until [`Device::sync_boost`] has run.
     fn repair(&mut self, known: Option<f32>) {
         // A stray session has the marker for its level, as it was read.
         let level = boost::repair_level(known, self.level.volume());
-        (self.marked, self.carries) = (true, None);
+        (self.marked, self.holds) = (true, None);
         self.level = SessionLevel::default();
         self.level.observe(level);
     }
@@ -1569,6 +1752,8 @@ struct Refreshed {
     changed: bool,
     /// Whether somebody else has set the volume.
     taken: bool,
+    /// Whether the session holds another marker than the one we wrote.
+    moved: bool,
 }
 
 fn to_flow(flow: EDataFlow) -> Flow {
@@ -1684,6 +1869,11 @@ fn check_app_control(flow: Flow) -> Result<()> {
 
 fn invalid_volume() -> Error {
     windows::core::Error::from_hresult(E_INVALIDARG).into()
+}
+
+/// A booster did not say in time that it has stopped playing a source.
+fn unanswered() -> Error {
+    windows::core::Error::from_hresult(ERROR_TIMEOUT.to_hresult()).into()
 }
 
 /// Runs `then` after `delay` on a thread of its own, so that no thread that
