@@ -163,16 +163,21 @@ pub(crate) fn step(armed: Option<f32>, marker: f32, held: impl IntoIterator<Item
 /// level, see [`Booster::arm`](earrust_boost::Booster::arm).
 ///
 /// After a marker is written, the capture goes on delivering the app at the
-/// level before for a moment, about 42 ms where it was measured. The
+/// level before for a moment, 30 to 52 ms where it was measured. The
 /// booster can play that at its gain over that level instead of leaving a
 /// gap, but it multiplies everything the capture carries by one number, and
 /// takes that number from here on trust.
 ///
 /// `step` is what the arming came about by, and `first` whether no marker
 /// was written for this capture before, see [`Sources::unmarked`]. `before`
-/// has, for every session the capture carries, the level that Windows held
-/// for it as far as we know and whether that was a marker, both from before
-/// anything is written for this arming.
+/// has, for every session the capture carries, the level that Windows
+/// holds for it, read right before anything is written for this arming,
+/// and whether the session is known to hold a marker. A level that could
+/// not be read is `None`. It is read then, and not taken from what is
+/// remembered of the session, because that may be older than a change
+/// nobody has told us of yet. The sessions are only asked when the answer
+/// can matter: nothing is taken from `before` for an arming that is not
+/// the first.
 ///
 /// It is a level only when all of this holds, and each for a reason:
 ///
@@ -188,9 +193,10 @@ pub(crate) fn step(armed: Option<f32>, marker: f32, held: impl IntoIterator<Item
 ///   that do not hold it, see [`step`], so one that holds it has no sound
 ///   at another level on its way, and one that holds another marker has
 ///   sound on its way that is a million times quieter than `from` says.
-/// - **Every session was at the same level.** One factor cannot undo two
-///   levels: the session that was not at the level the booster is told
-///   would be played wrong by the ratio of the two.
+/// - **Every session was at the same level, and every level was read.**
+///   One factor cannot undo two levels: the session that was not at the
+///   level the booster is told would be played wrong by the ratio of the
+///   two. A session that does not say its level may be at any.
 /// - **That level is a number from [`MIN_FROM`] to 1.0.** The booster
 ///   multiplies with one over it, also the sound of a session that was not
 ///   at it after all: of one that somebody moved a moment ago, or that we
@@ -200,14 +206,20 @@ pub(crate) fn step(armed: Option<f32>, marker: f32, held: impl IntoIterator<Item
 ///   [`MIN_FROM`]. A level that reads as a marker is far below it, and so
 ///   is silence, of which nothing arrives that could be played.
 ///
-/// What Windows holds may have changed since we last heard of it. The level
-/// is what we know, and the booster bounds what a wrong one can do.
-pub(crate) fn bridged_from(step: Step, first: bool, before: impl IntoIterator<Item = (f32, bool)>) -> Option<f32> {
+/// Between the read and the write another program can still move a session.
+/// The booster bounds what a level can do that is wrong by that, and gives
+/// it up after a second, see [`Booster::arm`](earrust_boost::Booster::arm).
+pub(crate) fn bridged_from(
+    step: Step,
+    first: bool,
+    before: impl IntoIterator<Item = (Option<f32>, bool)>,
+) -> Option<f32> {
     if !first || !matches!(step, Step::Arm(_)) {
         return None;
     }
     let mut from = None;
     for (level, marked) in before {
+        let level = level?;
         let plain = !marked && level.is_finite() && (MIN_FROM..=1.0).contains(&level);
         if !plain || from.is_some_and(|from| from != level) {
             return None;
@@ -1269,24 +1281,24 @@ mod tests {
         let arm = Step::Arm(marker(1.0));
         // An app at full level that is taken above 100 %, with one session
         // or with several.
-        assert_eq!(bridged_from(arm, true, [(1.0, false)]), Some(1.0));
-        assert_eq!(bridged_from(arm, true, [(0.8, false), (0.8, false), (0.8, false)]), Some(0.8));
+        assert_eq!(bridged_from(arm, true, [(Some(1.0), false)]), Some(1.0));
+        assert_eq!(bridged_from(arm, true, [(Some(0.8), false), (Some(0.8), false), (Some(0.8), false)]), Some(0.8));
         // The lowest level that is told, and the highest there is.
-        assert_eq!(bridged_from(arm, true, [(MIN_FROM, false)]), Some(MIN_FROM));
+        assert_eq!(bridged_from(arm, true, [(Some(MIN_FROM), false)]), Some(MIN_FROM));
         assert_eq!(MIN_FROM, 0.5);
 
         // Sessions at different levels: no one factor is right for both,
         // however close they are and whichever comes first.
-        assert_eq!(bridged_from(arm, true, [(1.0, false), (0.5, false)]), None);
-        assert_eq!(bridged_from(arm, true, [(0.5, false), (1.0, false)]), None);
-        assert_eq!(bridged_from(arm, true, [(0.8, false), (0.8, false), (0.799, false)]), None);
+        assert_eq!(bridged_from(arm, true, [(Some(1.0), false), (Some(0.5), false)]), None);
+        assert_eq!(bridged_from(arm, true, [(Some(0.5), false), (Some(1.0), false)]), None);
+        assert_eq!(bridged_from(arm, true, [(Some(0.8), false), (Some(0.8), false), (Some(0.799), false)]), None);
 
         // A session that held a marker already, whatever its level is for
         // the user and wherever it stands: one that was adopted, or one
         // that Windows gave the level of the others.
-        assert_eq!(bridged_from(arm, true, [(1.0, true)]), None);
-        assert_eq!(bridged_from(arm, true, [(1.0, false), (1.0, true)]), None);
-        assert_eq!(bridged_from(arm, true, [(1.0, true), (1.0, false)]), None);
+        assert_eq!(bridged_from(arm, true, [(Some(1.0), true)]), None);
+        assert_eq!(bridged_from(arm, true, [(Some(1.0), false), (Some(1.0), true)]), None);
+        assert_eq!(bridged_from(arm, true, [(Some(1.0), true), (Some(1.0), false)]), None);
 
         // A level that is none to multiply back from.
         let wrong = [
@@ -1303,20 +1315,47 @@ mod tests {
             f32::NEG_INFINITY,
         ];
         for level in wrong {
-            assert_eq!(bridged_from(arm, true, [(level, false)]), None, "{level}");
-            assert_eq!(bridged_from(arm, true, [(1.0, false), (level, false)]), None, "{level}");
-            assert_eq!(bridged_from(arm, true, [(level, false), (level, false)]), None, "{level}");
+            assert_eq!(bridged_from(arm, true, [(Some(level), false)]), None, "{level}");
+            assert_eq!(bridged_from(arm, true, [(Some(1.0), false), (Some(level), false)]), None, "{level}");
+            assert_eq!(bridged_from(arm, true, [(Some(level), false), (Some(level), false)]), None, "{level}");
         }
 
         // Not the first time a marker is written for this capture.
-        assert_eq!(bridged_from(arm, false, [(1.0, false)]), None);
+        assert_eq!(bridged_from(arm, false, [(Some(1.0), false)]), None);
         // A source that the booster played until now, in whatever way its
         // sessions are brought to the marker.
         for step in [Step::Rearm(marker(1.0)), Step::Rekey(marker(1.0)), Step::Keep] {
-            assert_eq!(bridged_from(step, true, [(1.0, false)]), None, "{step:?}");
+            assert_eq!(bridged_from(step, true, [(Some(1.0), false)]), None, "{step:?}");
         }
         // A source without a session.
         assert_eq!(bridged_from(arm, true, []), None);
+
+        // A session whose level could not be read, alone or among others
+        // that could, wherever it stands.
+        assert_eq!(bridged_from(arm, true, [(None, false)]), None);
+        assert_eq!(bridged_from(arm, true, [(Some(1.0), false), (None, false)]), None);
+        assert_eq!(bridged_from(arm, true, [(None, false), (Some(1.0), false)]), None);
+    }
+
+    #[test]
+    fn the_sessions_are_asked_for_their_level_only_for_a_first_arming() {
+        // Asking is a call to Windows for every session, so it is left
+        // where the answer decides nothing.
+        let asked = std::cell::Cell::new(0);
+        let ask = || {
+            (0..3).map(|_| {
+                asked.set(asked.get() + 1);
+                (Some(1.0), false)
+            })
+        };
+        let arm = Step::Arm(marker(1.0));
+        assert_eq!(bridged_from(arm, false, ask()), None);
+        for step in [Step::Rearm(marker(1.0)), Step::Rekey(marker(1.0)), Step::Keep] {
+            assert_eq!(bridged_from(step, true, ask()), None);
+        }
+        assert_eq!(asked.get(), 0);
+        assert_eq!(bridged_from(arm, true, ask()), Some(1.0));
+        assert_eq!(asked.get(), 3);
     }
 
     #[test]

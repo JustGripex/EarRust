@@ -1296,10 +1296,13 @@ impl Device {
         let marker = boost::marker(boost::lowest_level(levels));
         let held = self.sessions.iter().filter(covered).map(|session| session.holds);
         let step = boost::step(source.armed, marker, held);
-        // Taken before anything is written: what Windows holds for a
-        // session that is not marked is its level, see `Session::level`,
-        // and after `write_marker` every one of them is marked.
-        let before = self.sessions.iter().filter(covered).map(|session| (session.level.volume(), session.marked));
+        // Read from Windows, and before anything is written: after
+        // `write_marker` every one of them holds the marker. What is
+        // remembered of a session, see `Session::level`, may be older than
+        // a change that Windows has not told us of yet, and the booster
+        // multiplies with one over this number. No session is asked unless
+        // this is a first arming.
+        let before = self.sessions.iter().filter(covered).map(|session| (session.read_level(), session.marked));
         let from = boost::bridged_from(step, self.boost.sources.unmarked(source.pid), before);
         match step {
             Step::Keep => return Ok(false),
@@ -1828,6 +1831,15 @@ impl Session {
             session.refresh_levels(false)?;
             Ok(Some(session))
         }
+    }
+
+    /// The level that Windows holds for the session at this moment, whatever
+    /// is remembered of it, and `None` if Windows does not say. It changes
+    /// nothing that is known of the session.
+    fn read_level(&self) -> Option<f32> {
+        // SAFETY: a call on a COM object that is alive and belongs to this
+        // thread.
+        unsafe { self.simple.GetMasterVolume() }.ok()
     }
 
     /// Re-reads volume and mute from Windows; see [`Device::refresh_levels`].
