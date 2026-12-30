@@ -1,9 +1,9 @@
 //! Plays the sound of chosen apps again, louder than Windows allows.
 //!
 //! Windows has no volume above 100 %. A [`Booster`] gets around that: it
-//! captures what a process plays with the process loopback of WASAPI,
-//! multiplies it with a gain and plays the result on the output device through
-//! a stream of its own.
+//! captures what a process plays with the process loopback of WASAPI, in the
+//! channels the output device mixes in, multiplies it with a gain and plays
+//! the result on that device through a stream of its own.
 //!
 //! The app itself must not be heard next to its copy, and it cannot simply be
 //! turned off. The capture is taken behind the volume that Windows keeps for
@@ -90,11 +90,13 @@
 //!   holds up to 20 ms. Sound that would be later than that is dropped, so the
 //!   delay stays where it is however long a boost runs. Next to a video this
 //!   is not seen; next to the same sound from another source it is heard.
-//! - **It is stereo.** Captures deliver two channels, into which Windows folds
-//!   whatever the app plays. On a device with more speakers they go to the
-//!   front left and right one and the others stay silent, so surround sound is
-//!   folded to stereo while an app is boosted. A device with one channel gets
-//!   the average of both.
+//! - **It is on the speakers the app chose.** A capture is asked for the
+//!   channels the device mixes in, and every one of them is played on the
+//!   speaker it was captured for: surround sound stays surround sound while
+//!   an app is boosted, and nothing is folded into fewer channels. No other
+//!   layout is ever asked for. A capture in stereo on a device with eight
+//!   channels was measured to deliver about a fifth of what the device
+//!   plays, and multiplied back that is an app at a fifth of its loudness.
 //! - **It never clips.** All sources are added up and pass a limiter, which
 //!   turns the mix down for a moment when it would go beyond full scale. A
 //!   sound that is already loud therefore gets denser instead of louder, and
@@ -190,6 +192,10 @@ pub enum Event {
     /// The capture of this process could not be opened, or stopped working. The
     /// source is dropped and not retried; naming the pid again in a later
     /// `set_sources` tries again. The caller must make the process audible again.
+    ///
+    /// A capture that Windows does not open in the channels of the device
+    /// counts as one that could not be opened. Nothing else is tried in its
+    /// place: in another layout Windows delivers the sound at another scale.
     Failed { pid: u32 },
     /// The render stream ended (device removed, format changed, ...). Nothing is
     /// played any more and no further event follows. The caller must make every
@@ -218,6 +224,11 @@ impl Booster {
     /// Opens a render stream on the playback device with this endpoint id, as
     /// returned by `IMMDevice::GetId`, and starts the thread. Returns when the
     /// stream is open, or with the error.
+    ///
+    /// The stream is opened in the format the device mixes in, and every
+    /// capture is asked for that format. A device that does not mix in
+    /// 32-bit float, or whose format does not say which speaker its channels
+    /// are for, is refused with [`Error::UnsupportedFormat`].
     ///
     /// `on_event` is called on the booster's thread; it must not block, or the
     /// sound stops for as long as it does.
