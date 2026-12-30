@@ -7,7 +7,9 @@ pub enum Error {
     DeviceNotFound,
     #[error("audio device is not an output; sound can only be played on outputs")]
     NotAnOutput,
-    #[error("audio device does not mix in 32-bit float, or does not say where its channels are")]
+    #[error(
+        "audio device does not mix in 32-bit float, or does not name a speaker for each channel"
+    )]
     UnsupportedFormat,
 }
 

@@ -235,8 +235,10 @@ impl Booster {
     ///
     /// The stream is opened in the format the device mixes in, and every
     /// capture is asked for that format. A device that does not mix in
-    /// 32-bit float, or whose format does not say which speaker its channels
-    /// are for, is refused with [`Error::UnsupportedFormat`].
+    /// 32-bit float, or whose format does not name a speaker for each of its
+    /// channels, is refused with [`Error::UnsupportedFormat`]: that is one
+    /// whose channel mask is empty or has fewer or more speakers than the
+    /// format has channels, and so every device with more than 32 channels.
     ///
     /// `on_event` is called on the booster's thread; it must not block, or the
     /// sound stops for as long as it does.

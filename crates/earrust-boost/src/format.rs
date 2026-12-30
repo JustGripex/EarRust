@@ -15,8 +15,8 @@ pub(crate) struct OutputFormat {
     pub(crate) sample_rate: u32,
     pub(crate) channels: usize,
     /// Which speaker each channel is for, one bit for each as Windows numbers
-    /// them, in the order of the channels. Zero is what a device says that
-    /// names no speakers.
+    /// them, in the order of the channels: always as many bits as there are
+    /// channels.
     pub(crate) mask: u32,
 }
 
@@ -25,14 +25,23 @@ impl OutputFormat {
     /// is what the audio engine of Windows mixes in: the samples are written
     /// as they are computed, without a conversion that could go wrong.
     ///
-    /// The format has to say where its channels are, because the captures are
-    /// asked for the same layout, see [`capture_format`]. The extensible way
-    /// of writing a format carries a mask for that, which is taken as it is.
-    /// The plain way carries none. With one or two channels it needs none:
-    /// such a format means one speaker in the middle, or a left and a right
-    /// one, by definition, and that mask is put in its place. With more
-    /// channels nothing says which is which, and the format is refused: what
-    /// a capture would deliver for a layout that nobody named, nobody knows.
+    /// The format has to name a speaker for each of its channels, because the
+    /// captures are asked for the same layout, see [`capture_format`], and
+    /// what a capture delivers for a layout that is not fully named, nobody
+    /// knows. So one rule holds for every format: its mask has as many bits
+    /// as it has channels, or it is refused.
+    ///
+    /// The extensible way of writing a format carries the mask, which is
+    /// taken as it is when it passes: also one that is not the usual for
+    /// its number of channels. A mask of nothing, or one with fewer or more
+    /// speakers than channels, does not pass. The plain way carries no
+    /// mask. With one or two channels it needs none: such a format means
+    /// one speaker in the middle, or a left and a right one, by definition,
+    /// and that mask is put in its place. With more channels nothing says
+    /// which is which, so there is no mask to pass.
+    ///
+    /// A mask has 32 bits, so no format with more channels is accepted, and
+    /// everything that is sized by the channels is bounded by that.
     ///
     /// # Safety
     /// `format` must point to a valid `WAVEFORMATEX` followed by the `cbSize`
@@ -47,12 +56,13 @@ impl OutputFormat {
             // SAFETY: cbSize confirms that the extensible part follows.
             let whole = unsafe { format.cast::<WAVEFORMATEXTENSIBLE>().read_unaligned() };
             let (subtype, mask) = (whole.SubFormat, whole.dwChannelMask);
-            (subtype == KSDATAFORMAT_SUBTYPE_IEEE_FLOAT, Some(mask))
+            (subtype == KSDATAFORMAT_SUBTYPE_IEEE_FLOAT, mask)
         } else {
             let mask = match channels {
-                1 => Some(SPEAKER_FRONT_CENTER),
-                2 => Some(SPEAKER_FRONT_LEFT | SPEAKER_FRONT_RIGHT),
-                _ => None,
+                1 => SPEAKER_FRONT_CENTER,
+                2 => SPEAKER_FRONT_LEFT | SPEAKER_FRONT_RIGHT,
+                // Names nothing, and is refused below for that.
+                _ => 0,
             };
             (tag == WAVE_FORMAT_IEEE_FLOAT, mask)
         };
@@ -61,13 +71,15 @@ impl OutputFormat {
             && channels > 0
             && base.nSamplesPerSec > 0
             && usize::from(base.nBlockAlign) == channels * size_of::<f32>();
-        match mask {
-            Some(mask) if plays => Ok(Self {
+        let named = mask.count_ones() as usize == channels;
+        if plays && named {
+            Ok(Self {
                 sample_rate: base.nSamplesPerSec,
                 channels,
                 mask,
-            }),
-            _ => Err(Error::UnsupportedFormat),
+            })
+        } else {
+            Err(Error::UnsupportedFormat)
         }
     }
 }
@@ -193,24 +205,48 @@ mod tests {
                 layout(usize::from(channels), mask)
             );
         }
-        // Also one that is not the usual for its number of channels, and one
-        // that names no speakers at all: nothing is put in its place.
-        assert_eq!(
-            parse_extensible(float, 32, 6, 0x60f).unwrap(),
-            layout(6, 0x60f)
-        );
-        assert_eq!(parse_extensible(float, 32, 4, 0).unwrap(), layout(4, 0));
-        assert_eq!(parse_extensible(float, 32, 2, MONO).unwrap().mask, MONO);
+        // Also one that is not the usual for its number of channels, as
+        // long as it names one speaker for each: front and side without a
+        // centre, one channel on the left, and all 32 bits there are.
+        for (channels, mask) in [(6, 0x60f), (1, 0x1), (2, 0x600), (32, u32::MAX)] {
+            assert_eq!(
+                parse_extensible(float, 32, channels, mask).unwrap(),
+                layout(usize::from(channels), mask)
+            );
+        }
     }
 
     #[test]
-    fn a_format_that_does_not_say_where_its_channels_are_is_refused() {
+    fn a_format_that_does_not_name_a_speaker_for_each_channel_is_refused() {
+        let refused =
+            |format: Result<OutputFormat>| matches!(format, Err(Error::UnsupportedFormat));
         // Written the plain way, only one and two channels mean something.
         for channels in [3, 4, 6, 8] {
-            assert!(matches!(
-                parse(plain(WAVE_FORMAT_IEEE_FLOAT, 32, channels)),
-                Err(Error::UnsupportedFormat)
-            ));
+            assert!(refused(parse(plain(WAVE_FORMAT_IEEE_FLOAT, 32, channels))));
+        }
+        let float = KSDATAFORMAT_SUBTYPE_IEEE_FLOAT;
+        for (channels, mask) in [
+            // A mask of nothing.
+            (1, 0),
+            (2, 0),
+            (4, 0),
+            (8, 0),
+            // Fewer speakers than channels.
+            (2, MONO),
+            (6, STEREO),
+            (8, FIVE_ONE),
+            // More speakers than channels.
+            (1, STEREO),
+            (2, FIVE_ONE),
+            (6, SEVEN_ONE),
+            // More channels than a mask can name.
+            (33, u32::MAX),
+            (64, u32::MAX),
+        ] {
+            assert!(
+                refused(parse_extensible(float, 32, channels, mask)),
+                "{channels} channels with the mask {mask:#x}"
+            );
         }
     }
 
@@ -248,7 +284,7 @@ mod tests {
             (2, STEREO),
             (6, FIVE_ONE),
             (8, SEVEN_ONE),
-            (4, 0),
+            (4, 0x33),
         ];
         for rate in [44_100, 48_000, 96_000, 192_000] {
             for (channels, mask) in layouts {
