@@ -19,9 +19,11 @@
 //!   an armed source is multiplied with one over its level before
 //!   [`SETTLE_MS`] of sound in a row have arrived that are no louder than
 //!   an app can be at its level, or the level was seen to arrive, see
-//!   [`Bridge`]. A packet that is louder than that [`SETTLE_LIMIT_MS`]
-//!   after the arming, or later, trips the source instead of putting it off
-//!   once more.
+//!   [`Bridge`]. In the second case nothing is played louder than twice
+//!   what was played before the level arrived, until the wait is over. A
+//!   packet that is louder than an app can be at the level
+//!   [`SETTLE_LIMIT_MS`] after the arming, or later, trips the source
+//!   instead of putting it off once more.
 //! - What arrives during that wait is thrown away, unless the owner said
 //!   which level the sessions had until it wrote them, see [`Intake::arm`].
 //!   Then it is taken for the app at that level and played, multiplied with
@@ -152,12 +154,13 @@ const FADE_MS: u64 = 20;
 /// How long a source takes to come in with the app at the level before, see
 /// [`Bridge`].
 ///
-/// Shorter than [`FADE_MS`], because of what is heard next to it. A source
-/// that comes in at its own level follows a pause, and nothing is lost by
-/// taking that in slowly. One that bridges starts while the app is still
-/// heard by itself, and the app is gone a moment later, when the level
-/// takes effect. Whatever the copy has not reached by then is missing from
-/// what is heard, so a long fade only makes the dip behind it deeper. It is
+/// Shorter than [`FADE_MS`], because of what it follows. A source that
+/// comes in at its own level follows its wait, and nothing is lost by
+/// taking that in slowly. One that bridges follows the app itself, which is
+/// gone from what the device plays as soon as its sessions are written.
+/// Where it was measured the copy set in 26 to 36 ms after that, see
+/// [`crate::capture`], and until it is there nothing of the app is heard:
+/// every millisecond of this fade is one more of that drop-out. It is
 /// still no step: 5 ms are five periods of 1 kHz.
 const BRIDGE_FADE_MS: u64 = 5;
 
@@ -296,12 +299,15 @@ struct Armed {
 /// to go back to that.
 ///
 /// The owner writes the level and arms the source, and for a moment after
-/// that the capture goes on delivering the app at the level before: 41 to
-/// 42 ms on the one computer where it was measured. Thrown away, that sound
-/// is a gap, because the app itself is heard no more once the level takes
-/// effect, and the copy only after the wait. A source that was told the
-/// level before plays it instead, multiplied with one over that level: the
-/// app as loud as it made itself, coming in over [`BRIDGE_FADE_MS`].
+/// that the capture goes on delivering the app at the level before: 30 to
+/// 52 ms on the one computer where it was measured. Thrown away, that sound
+/// is a gap, because the app itself is gone from what the device plays once
+/// its sessions are written, and the copy is heard only after the wait. A
+/// source that was told the level before plays it instead, multiplied with
+/// one over that level: the app as loud as it made itself, coming in over
+/// [`BRIDGE_FADE_MS`]. A gap is left all the same, as long as the way of
+/// the copy to the device: 26 to 36 ms on that computer, where it was 120
+/// to 160 ms without this, see [`crate::capture`].
 ///
 /// Where the level arrives, the source goes over to it, and that is read
 /// from the sound. Sound beyond the bounds of the gate is the app at the
@@ -384,12 +390,13 @@ struct Armed {
 ///   [`ARRIVAL_ABOVE`] times the loudest sample of the 50 ms before, and
 ///   the blend to less than that for the first of them. Where they are
 ///   louder than the band allows, the run is none, and the source waits the
-///   whole of [`SETTLE_MS`]: one frame at more than twice the level, among
-///   those within the bounds, is enough for that. What was measured is that
-///   the level changes within a millisecond, not in which shape, and that
-///   it was seen to arrive in all 14 take-overs that were measured on one
-///   computer. That was with a band that reached 18 dB up; with this one
-///   nothing was measured.
+///   whole of [`SETTLE_MS`]: one frame at more than twice what the levels
+///   predict, among those within the bounds, is enough for that, and a
+///   level that comes down over several frames may have such frames. What
+///   was measured is that the level changes within a millisecond, not in
+///   which shape, and that it was seen to arrive in all 14 take-overs that
+///   were measured on one computer. That was with a band that reached
+///   18 dB up; with this one nothing was measured.
 /// - **A session that was not at the level the owner said.** What it plays
 ///   is multiplied with one over that level all the same, so it is wrong by
 ///   the ratio of the two: too quiet for a session that was lower, too loud
@@ -410,10 +417,13 @@ struct Armed {
 ///   next to nothing of the sessions that are at the level. It ends with
 ///   that session, or with the trip at the limit.
 /// - **The copy is behind the app.** What is bridged is played later than
-///   the app played it, by the way through the mix and the device. Where
-///   that is shorter than the time the level takes to arrive, both are
-///   heard for the difference, and where it is longer, neither. Neither
-///   was measured with a bridge.
+///   the app played it, by how far the capture is behind the device and by
+///   the way through the mix and the device. Where it was measured, the app
+///   was gone from the device when its sessions were written, so the two
+///   were not heard at the same time, and for the length of that way
+///   neither was: 26 to 36 ms, see [`crate::capture`]. A device on which a
+///   level takes effect later than the copy needs would play both for the
+///   difference; none was seen.
 /// - **A level that arrives in a pause, or in a passage far quieter than
 ///   the 50 ms before it.** The run does not fit the band, and the source
 ///   waits the whole of [`SETTLE_MS`] as before, with what arrives in it

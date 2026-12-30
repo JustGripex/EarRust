@@ -22,33 +22,49 @@
 //! - **Where the level changes in the captured sound, it changes within a
 //!   millisecond.** The peaks changed from one millisecond to the next, and
 //!   no ramp was seen at that resolution. That is how steep the change is.
-//! - **A level is in the captured sound about 42 ms after it was written.**
-//!   Twelve changes of the level of a session, in both directions: the
-//!   capture of its process went on delivering sound at the level before
-//!   for 41 to 42 ms after the write, and once for 31. That is what was on
-//!   its way through Windows by then. It is as long as the app is still
-//!   heard by itself after its sessions were written to a marker, and as
-//!   long as a source goes on receiving the app at its old level after it
-//!   was armed.
+//! - **A capture goes on delivering the level before for 30 to 52 ms after
+//!   a level was written.** 36 changes of the level of a session, seen by
+//!   a recorder that read the level about 650 times a second and counted
+//!   the captured sound from where it saw the change. To a marker, sound at
+//!   the level before went on for 42 ms twelve times and for 52 ms six
+//!   times; back from it, for 31, 41 and 51 ms. The values are one packet
+//!   of 10 ms apart, so they say "between about 30 and 52 ms" and nothing
+//!   finer. That is how long a source goes on receiving the app at its old
+//!   level after it was armed.
+//! - **The app is gone from what the device plays when its sessions are
+//!   written, not when the capture shows it.** In the mix of the device, at
+//!   14 take-overs by a booster that plays what still arrives at the level
+//!   before, see [`crate::Booster::arm`]: the sound fell to the level of
+//!   the marker, stayed there for 26 to 36 ms, and then the copy came in
+//!   over about 5 ms. So the copy does not set in while the app is still
+//!   heard by itself. The 30 to 52 ms above are then mostly how far the
+//!   capture is behind the device, and not a time in which the app is
+//!   still heard at its old level. The 26 to 36 ms are the way of the copy
+//!   from the capture to the device: the first packet after the arming,
+//!   the queue of the source, the limiter and the buffer of the device.
 //! - **A copy that throws that sound away sets in 120 to 160 ms after the
-//!   app has gone.** In the mix of the device, with a booster that threw
-//!   away everything that arrived until 50 ms were within the bounds of
-//!   the level: after the sound of the app fell to the level of its
-//!   marker, the copy was not heard for more than 120 ms and less than
-//!   160 ms. Somebody who takes an app above 100 % hears that as the sound
-//!   dropping out. It is made of the packet in which the level is seen to
-//!   arrive, the 50 ms of that wait, the 20 ms over which a source comes
-//!   in, and the way through the queue of the source, the limiter and the
-//!   buffer of the device. The other way round, when the app went back to
-//!   100 %, the gap was about 42 ms: the copy stops when it is told, and
-//!   the level arrives that much later.
+//!   app has gone.** The same in the mix of the device, with a booster
+//!   that threw away everything that arrived until 50 ms were within the
+//!   bounds of the level, and let a source come in over 20 ms. Somebody
+//!   who takes an app above 100 % hears that as the sound dropping out.
+//!   The other way round, when the app went back to 100 %, the gap was
+//!   about 41 ms, with either booster. What that one is made of was not
+//!   measured.
+//! - **A boosted app is as loud as its gain says.** While its slider went
+//!   from 100 % to 200 %, the ratio of what the device played to what the
+//!   meter of the app read went from 1.0 to 2.0 times what it is without a
+//!   boost. The device never played above 0.69 of full scale in those
+//!   stretches, and no source tripped.
 //!
-//! The last two are why a source that is told the level its sessions had
-//! plays what arrives at that level, see [`crate::Booster::arm`]. What the
-//! take-over sounds like with that was not measured: how much of the 120 to
-//! 160 ms is left, and whether the app and its copy are heard at the same
-//! time for a moment. Both follow from how the 42 ms compare to the delay
-//! of the copy, and the 42 ms are from one computer.
+//! The second and the third are why a source that is told the level its
+//! sessions had plays what arrives at that level. What they do not show:
+//! they are from one computer and one layout, so nothing says how long any
+//! of these times is on a device in stereo at 48 000 Hz, or behind another
+//! driver. The times of the capture are a packet apart and no finer. And
+//! the take-overs were measured with a booster that waited for 50 ms, took
+//! a run for the level that was up to 18 dB above where the levels
+//! predict it, and did not hold back what follows such a run. With what a
+//! source does now, see the intake, no take-over was measured.
 //! - **A capture in another layout than that of the device is scaled.** Over
 //!   30 s of music the meter of the device read 0.3051 on its front left and
 //!   0.3050 on its front right channel. A capture that was asked for in

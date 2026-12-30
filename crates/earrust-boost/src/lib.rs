@@ -111,28 +111,33 @@
 //!
 //! # What a boosted app sounds like
 //!
-//! - **It sets in with a dip, or after a pause.** A level takes effect a
-//!   moment after it was written, 42 ms where that was measured, and from
-//!   then on the app is not heard by itself. A source that was told the
-//!   level before plays what arrives until then as the copy: it comes in
-//!   over 5 ms, late as said below, and goes on at the new level where
-//!   that arrives, over a millisecond in which it rises from next to
-//!   nothing. Where the level arrives in the last 2 ms of what the capture
-//!   delivers at a time, those are missing as well, as a hole in front of
-//!   that. Whether a moment is left in which neither is heard, or one in
-//!   which both are, depends on how the delay of the copy compares to that
-//!   of the level, and was not measured. A source that was told no level
-//!   before throws that sound away and waits for 100 ms at the level. Then
-//!   the app is not heard at all for about a fifth of a second, and the
-//!   same pause follows every time a source is armed like that again. That
-//!   figure is an estimate: with a wait of 50 ms it was measured as 120 to
-//!   160 ms, on one computer.
-//! - **It is about 40 ms late.** The captured sound waits 10 to 20 ms for the
-//!   device to ask for it, so that a packet which arrives a moment late is not
-//!   heard as a gap; 5 ms pass in the limiter; and the stream to the device
-//!   holds up to 20 ms. Sound that would be later than that is dropped, so the
-//!   delay stays where it is however long a boost runs. Next to a video this
-//!   is not seen; next to the same sound from another source it is heard.
+//! - **It sets in after a short drop-out, or after a pause.** An app is
+//!   gone from what the device plays as soon as its sessions are written,
+//!   and its copy is not there yet. A source that was told the level
+//!   before plays what its capture still delivers at that level, coming in
+//!   over 5 ms: where that was measured, on one computer, the copy set in
+//!   26 to 36 ms after the app had gone. It goes on at the new level where
+//!   that arrives in the capture, over a millisecond in which it rises
+//!   from next to nothing. Where the level arrives in the last 2 ms of
+//!   what the capture delivers at a time, those are missing as well, as a
+//!   hole in front of that. A source that was told no level before throws
+//!   that sound away and waits for 100 ms at the level. Then the app is
+//!   not heard at all for about a fifth of a second, and the same pause
+//!   follows every time a source is armed like that again. That figure is
+//!   an estimate: with a wait of 50 ms it was measured as 120 to 160 ms,
+//!   on the same computer.
+//! - **It is late.** By the way of the copy from its capture to the
+//!   device, and by how far the capture is behind the device. The first
+//!   is what a take-over shows, the 26 to 36 ms above: the captured sound
+//!   waits 10 to 20 ms for the device to ask for it, so that a packet
+//!   which arrives a moment late is not heard as a gap; 5 ms pass in the
+//!   limiter; and the stream to the device holds up to 20 ms. The second
+//!   was not measured by itself. A capture went on delivering a level for
+//!   30 to 52 ms after it was changed, and that is this delay if a level
+//!   takes effect on the device at once, which is what the take-overs
+//!   looked like. Sound that would be later than the queue of a source
+//!   holds is dropped, so the delay stays where it is however long a boost
+//!   runs. Next to the same sound from another source it is heard.
 //! - **It is on the speakers the app chose.** A capture is asked for the
 //!   channels the device mixes in, and every one of them is played on the
 //!   speaker it was captured for: surround sound stays surround sound while
@@ -408,13 +413,15 @@ impl Booster {
     ///
     /// With `None` for `from`, what arrives during that wait is thrown away,
     /// and the app is not heard for more than a tenth of a second: itself no
-    /// more once the level takes effect, and its copy not yet.
+    /// more once its sessions are written, and its copy not yet.
     ///
     /// `from` is the level the sessions had until they were written for this
     /// call. Given it, the booster takes what arrives beyond the bounds of
     /// `level` for the app at `from` and plays it at the gain over `from`,
-    /// coming in over 5 ms: the app is still heard by itself then, and is
-    /// gone a moment later. It reads from the sound where `level` arrives:
+    /// coming in over 5 ms. The app itself is gone from what the device
+    /// plays by then: where it was measured, the copy set in 26 to 36 ms
+    /// after the sessions were written. It reads from the sound where
+    /// `level` arrives:
     /// 2 ms within the bounds that follow sound beyond them, and are as loud
     /// as the two levels predict from the 50 ms before, to 60 dB below and
     /// 6 dB above. From the first of those it plays at the gain over
