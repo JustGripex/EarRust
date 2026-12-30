@@ -3,30 +3,78 @@
 //! Windows has no volume above 100 %. A [`Booster`] gets around that: it
 //! captures what a process plays with the process loopback of WASAPI,
 //! multiplies it with a gain and plays the result on the output device through
-//! a stream of its own. The capture hears the process before the volume that
-//! Windows keeps for the app is applied, so the caller turns that volume down
-//! to nothing once [`Event::Started`] has arrived, and only the amplified copy
-//! is heard. Turning it down, and up again after [`Event::Failed`] or
-//! [`Event::Stopped`], is the caller's part: this crate changes no volume.
+//! a stream of its own.
+//!
+//! The app itself must not be heard next to its copy, and it cannot simply be
+//! turned off. The capture is taken behind the volume that Windows keeps for
+//! the sessions of an app: an app at nothing is captured as nothing. So the
+//! caller turns the sessions down to a level that nobody hears but that is
+//! not nothing, about a millionth, and tells the booster which. The booster
+//! multiplies what it captures with the gain over that level, which is the
+//! sound of the app again, at the gain. Changing the levels of the sessions
+//! is the caller's part: this crate changes no volume.
+//!
+//! # What the caller owes a source
+//!
+//! One over a millionth is a factor of a million. A session that is not at
+//! the level the booster was told would be played that much too loud, so a
+//! booster plays nothing that the caller has not vouched for, and the caller
+//! keeps to an order:
+//!
+//! 1. [`Booster::set_sources`] names a process. Its capture is opened and
+//!    listened to, and nothing of it is played.
+//! 2. [`Event::Started`] says that the process is heard. The caller writes
+//!    one level to every session that the capture carries, those of the
+//!    process and of everything it started, and only then calls
+//!    [`Booster::arm`] with that level. Nothing that was captured before, or
+//!    in the moment Windows takes to apply the level, is ever played.
+//! 3. Before the caller writes another level to one of those sessions, it
+//!    calls [`Booster::disarm`] and waits for the answer. Only when the new
+//!    level is another one of the same kind, at most twice or half the old
+//!    one, [`Booster::rekey`] before writing it is enough.
+//! 4. [`Event::Tripped`] says that the booster found the source louder than
+//!    its level allows, which is what a session looks like that somebody
+//!    else has set. The source is silent from then on. The caller puts the
+//!    sessions right and arms it again, or gives it up.
+//!
+//! The booster checks every packet of an armed source before it amplifies
+//! it, and a limiter keeps whatever leaves below full scale. Both are there
+//! for the moments in which the caller cannot have known better. Neither
+//! replaces the order above.
 //!
 //! ```no_run
+//! use std::time::Duration;
+//!
 //! use earrust_boost::{Booster, Event, Source};
 //!
 //! # fn main() -> earrust_boost::Result<()> {
 //! let device_id = "{0.0.0.00000000}.{...}"; // IMMDevice::GetId
 //! let booster = Booster::start(device_id, |event| match event {
-//!     Event::Started { pid } => println!("{pid} is played by the booster now"),
+//!     Event::Started { pid } => println!("turn {pid} down, then arm it"),
+//!     Event::Tripped { pid } => println!("{pid} is not at its level"),
 //!     Event::Failed { pid } => println!("{pid} cannot be boosted"),
 //!     Event::Stopped => println!("the device is gone"),
 //! })?;
 //! // Twice as loud as the app alone can be.
 //! booster.set_sources(vec![Source { pid: 1234, gain: 2.0 }]);
+//! // After `Started`, and after every session of 1234 was set to it:
+//! booster.arm(1234, 2.0e-6);
+//! // Before the sessions get their own level back:
+//! if !booster.disarm(1234, Duration::from_millis(200)) {
+//!     // Nobody knows what it plays: it has to go before a level is written.
+//!     drop(booster);
+//! }
 //! # Ok(())
 //! # }
 //! ```
 //!
 //! # What a boosted app sounds like
 //!
+//! - **It sets in after a pause.** From the moment its sessions are turned
+//!   down until the copy has come in, the app is not heard at all: the
+//!   booster waits 150 ms for Windows to apply the level and then takes
+//!   20 ms to come in. The same pause follows every time a source is armed
+//!   again.
 //! - **It is about 40 ms late.** The captured sound waits 10 to 20 ms for the
 //!   device to ask for it, so that a packet which arrives a moment late is not
 //!   heard as a gap; 5 ms pass in the limiter; and the stream to the device
@@ -64,6 +112,7 @@ mod error;
 mod fifo;
 mod format;
 mod gain;
+mod intake;
 mod limiter;
 mod lineage;
 mod mix;
@@ -82,6 +131,7 @@ use windows::Win32::System::Threading::SetEvent;
 
 pub use error::{Error, Result};
 pub use lineage::ProcessTable;
+use worker::Command;
 
 /// The largest gain a source can be played with.
 pub const MAX_GAIN: f32 = 4.0;
@@ -90,29 +140,44 @@ pub const MAX_GAIN: f32 = 4.0;
 /// milliseconds of being told to; the limit is for one that cannot end.
 const STOP_PATIENCE: Duration = Duration::from_millis(500);
 
-/// One process whose audio is captured and played back amplified.
+/// One process whose audio is captured and, once it is armed, played back
+/// amplified.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Source {
     /// The process; its whole process tree is captured.
     pub pid: u32,
-    /// Linear gain, `0.0..=MAX_GAIN`. Clamped; a non-finite value counts as 0.
+    /// Linear gain, `0.0..=MAX_GAIN`, as a multiple of what the process
+    /// plays before Windows applies the level of its sessions. Clamped; a
+    /// non-finite value counts as 0.
     pub gain: f32,
 }
 
 /// What a [`Booster`] tells its owner.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Event {
-    /// The capture of this process has delivered sound for the first time, and
-    /// that sound is being played. Sent once per started source. Only after this
-    /// may the caller silence the process's own sound.
+    /// The capture of this process has delivered sound for the first time.
+    /// Sent once per started source. Nothing of it is played yet, and nothing
+    /// will be before [`Booster::arm`]: only after this event may the caller
+    /// turn the sessions of the process down, and only after that arm it.
     ///
-    /// A capture that is open is in the mix at once, but it is only reported
-    /// when something that can be heard arrives through it: a packet that is
-    /// not flagged as silent and holds a sample that is not zero. A process
-    /// that plays nothing yet is therefore not reported before it does, and one
-    /// whose capture stays silent, as that of protected content does, never is.
-    /// Until then the process is heard by itself, as it should be.
+    /// A capture is only reported when something that can be heard arrives
+    /// through it: a packet that is not flagged as silent and holds a sample
+    /// that is not zero. A process that plays nothing yet is therefore not
+    /// reported before it does, and one whose capture stays silent, as that
+    /// of protected content does, never is. Until then the process is heard
+    /// by itself, as it should be.
     Started { pid: u32 },
+    /// An armed source delivered a sample that is louder than an app can be
+    /// at the level the source was armed at, or one that is no number. The
+    /// packet was not played, and nothing of the source is until it is armed
+    /// again. Sent once per arming.
+    ///
+    /// It means that a session which the capture carries is not at that
+    /// level: somebody else has set it, a new session has appeared, or
+    /// Windows has not applied the level yet. The caller looks which, puts
+    /// it right and arms the source again, or makes the process audible
+    /// again and leaves it alone.
+    Tripped { pid: u32 },
     /// The capture of this process could not be opened, or stopped working. The
     /// source is dropped and not retried; naming the pid again in a later
     /// `set_sources` tries again. The caller must make the process audible again.
@@ -173,16 +238,76 @@ impl Booster {
 
     /// Replaces the set of sources. Returns at once; the thread applies it.
     ///
-    /// A pid that is new gets a capture, one that is gone loses it, one that
-    /// stays only changes its gain, without a gap in its sound. Of a pid that
-    /// is named more than once, the last entry counts.
+    /// A pid that is new gets a capture, of which nothing is played before
+    /// it is [armed](Self::arm). One that is gone loses its capture, and one
+    /// that stays only changes its gain, without a gap in its sound. Of a pid
+    /// that is named more than once, the last entry counts.
     ///
-    /// Every call is applied, in the order of the calls: a pid that one call
-    /// leaves out and the next one names is cut and captured anew, and
+    /// Every call is applied, in the order of the calls and of everything
+    /// else the booster is told: a pid that one call leaves out and the next
+    /// one names is ended and captured anew, not armed, and
     /// [`Event::Started`] is sent for it again once it is heard again.
+    ///
+    /// Leaving a pid out does not wait for the thread. A caller that is
+    /// about to give its sessions their level back [disarms](Self::disarm)
+    /// it first.
     pub fn set_sources(&self, sources: Vec<Source>) {
-        self.shared.want(sources);
+        self.shared.tell(Command::Sources(sources));
         self.wake();
+    }
+
+    /// Says that every session which the capture of `pid` carries is at
+    /// `level` now, a linear session volume as it was written, and lets the
+    /// booster play the source at its gain over that level. Returns at once.
+    ///
+    /// The booster drops what it holds of the source, throws away what
+    /// arrives in the next 150 ms of captured time, in which Windows is
+    /// still on its way to the level, and then lets the source come in over
+    /// 20 ms. A source that plays already starts over like that.
+    ///
+    /// The level is taken on trust, for a factor of about a million, so call
+    /// this only after the last of the sessions was written. A level that is
+    /// not a positive number arms nothing. A pid that is no source is
+    /// ignored; one whose capture is not open yet is armed when it opens.
+    pub fn arm(&self, pid: u32, level: f32) {
+        self.shared.tell(Command::Arm { pid, level });
+        self.wake();
+    }
+
+    /// Says that the sessions of an armed source are about to be moved to
+    /// `level`, and must be called before the first of them is written.
+    /// Returns at once.
+    ///
+    /// From the call on, and for 150 ms of captured time after the last such
+    /// call, the booster takes what arrives as captured at the larger of the
+    /// levels it was told: Windows needs a moment to apply a level, and
+    /// divided by too much the source is only too quiet. So this is for a
+    /// level close to the old one, where too quiet is little. For anything
+    /// else, [disarm](Self::disarm) the source and [arm](Self::arm) it again.
+    ///
+    /// A source that is not armed stays as it is.
+    pub fn rekey(&self, pid: u32, level: f32) {
+        self.shared.tell(Command::Rekey { pid, level });
+        self.wake();
+    }
+
+    /// Makes the booster stop playing a source and waits until its thread
+    /// says that it has, for `patience` at the most. Returns whether nothing
+    /// that is captured of the source from now on is played.
+    ///
+    /// To be called before a session of an armed source is given any level
+    /// but the one it was armed at. The source stays captured and silent
+    /// until it is [armed](Self::arm) again. What the booster had taken from
+    /// it before, a few milliseconds, still fades out.
+    ///
+    /// `false` means that the thread did not answer in time. It may still
+    /// play the source then, at a factor of a million: drop the booster
+    /// before a level is written.
+    pub fn disarm(&self, pid: u32, patience: Duration) -> bool {
+        let (done, answer) = mpsc::channel();
+        self.shared.tell(Command::Disarm { pid, done });
+        self.wake();
+        is_confirmed(&answer, patience)
     }
 
     /// The endpoint id this booster was started with.
@@ -216,6 +341,16 @@ impl Drop for Booster {
     }
 }
 
+/// Whether the thread has said within `patience` that it plays a source no
+/// more. A thread that has ended plays nothing either: it lets go of the
+/// other end instead of answering.
+fn is_confirmed(answer: &Receiver<()>, patience: Duration) -> bool {
+    !matches!(
+        answer.recv_timeout(patience),
+        Err(RecvTimeoutError::Timeout)
+    )
+}
+
 /// Whether the thread that holds the other end has ended within `patience`.
 fn has_ended(ended: &Receiver<()>, patience: Duration) -> bool {
     // Nothing is ever sent: the channel closes when the thread lets go of it.
@@ -237,6 +372,33 @@ mod tests {
         let thread = std::thread::spawn(move || drop(ending));
         assert!(has_ended(&ended, Duration::from_secs(10)));
         thread.join().unwrap();
+    }
+
+    #[test]
+    fn a_source_is_disarmed_when_the_thread_says_so_or_has_ended() {
+        let patience = Duration::from_secs(10);
+        let (done, answer) = mpsc::channel();
+        let thread = std::thread::spawn(move || done.send(()).unwrap());
+        assert!(is_confirmed(&answer, patience));
+        thread.join().unwrap();
+
+        // The thread ended before it got to the question, and with it
+        // everything it played.
+        let (done, answer) = mpsc::channel::<()>();
+        drop(done);
+        assert!(is_confirmed(&answer, patience));
+    }
+
+    #[test]
+    fn a_thread_that_does_not_answer_has_not_disarmed_anything() {
+        // Stands for a thread that is stuck: it holds the question and says
+        // nothing.
+        let (done, answer) = mpsc::channel::<()>();
+        let started = Instant::now();
+        let patience = Duration::from_millis(50);
+        assert!(!is_confirmed(&answer, patience));
+        assert!(started.elapsed() >= patience);
+        drop(done);
     }
 
     #[test]

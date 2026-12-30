@@ -1,8 +1,12 @@
 //! Captures what one process plays, with the process loopback of WASAPI.
 //!
 //! Such a capture hears the process and everything it started before their
-//! sound reaches the device, and before the volume that Windows keeps for the
-//! app is applied. It listens to programs only: no microphone is involved.
+//! sound reaches the device, but behind the volume and the mute that Windows
+//! keeps for each of their sessions: a session at a millionth of full level
+//! arrives a million times quieter, and a muted one as zeros. That was
+//! measured, on Windows 11 build 26300; the samples are floats, so what is
+//! turned down that far is still all there. It listens to programs only: no
+//! microphone is involved.
 
 use std::ffi::c_void;
 use std::os::windows::io::{AsRawHandle, OwnedHandle};
@@ -301,8 +305,8 @@ impl Opening {
 
 /// What a capture delivered.
 pub(crate) enum Packet<'a> {
-    /// Interleaved stereo frames.
-    Sound(&'a [f32]),
+    /// Interleaved stereo frames, which the taker may change in place.
+    Sound(&'a mut [f32]),
     /// This many frames in which the process played nothing.
     Silence(usize),
 }
@@ -351,7 +355,7 @@ impl Capture {
                             scratch.as_mut_ptr().cast::<u8>(),
                             count * size_of::<f32>(),
                         );
-                        take(Packet::Sound(&scratch[..count]));
+                        take(Packet::Sound(&mut scratch[..count]));
                         done += count;
                     }
                 }

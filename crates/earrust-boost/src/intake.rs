@@ -1,0 +1,695 @@
+//! What of the captured sound of one source is played, and how loud.
+//!
+//! A capture is taken behind the volume that Windows keeps for the sessions
+//! of an app. While a source is played, its owner holds those sessions at a
+//! tiny level, and the sound that arrives here is that much quieter than the
+//! app made it. Multiplied with one over that level it is the sound of the
+//! app again.
+//!
+//! That factor is about a million. A session that is not at the level the
+//! booster was told, for whatever reason, would be played a million times too
+//! loud, so nothing passes here that the owner has not vouched for:
+//!
+//! - A source plays nothing until it is armed, which is the owner saying
+//!   that the sessions are at this level now, and nothing that was captured
+//!   before that.
+//! - Windows does not apply a level at once. What arrives in the first
+//!   [`SETTLE_MS`] after arming is thrown away.
+//! - Every packet of an armed source is checked before it is amplified. One
+//!   that holds a sample louder than an app can be at that level trips the
+//!   source: the packet is dropped whole and the source stays silent until
+//!   it is armed again.
+//!
+//! All of it is arithmetic on samples and counting of frames, so it can be
+//! tested without a sound.
+
+/// How long after arming a source is not played yet, in captured time.
+///
+/// Windows moves a session to a new level over a few milliseconds, and what
+/// is captured on the way is louder than the level the booster was told. How
+/// long that takes has not been measured: this is a guess, and a generous
+/// one. The gate below catches what it misses.
+pub(crate) const SETTLE_MS: u64 = 150;
+
+/// How much louder than full scale at its level a sample of an armed source
+/// may be before the source is tripped.
+///
+/// An app may play samples beyond full scale, and a level may come back from
+/// Windows a little off. A session that somebody gave an audible level again
+/// is not a little off: at a hundredth of full level it is thousands of
+/// times louder than this allows.
+pub(crate) const HEADROOM: f32 = 4.0;
+
+/// How long a source takes to come in after it has settled. Starting at full
+/// gain in the middle of a sound would be a step in the signal.
+const FADE_MS: u64 = 20;
+
+/// What became of a packet.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Taken {
+    /// Nothing of it is played: the source is not armed, has not settled or
+    /// was tripped before.
+    Dropped,
+    /// It was multiplied in place and is to be played.
+    Played,
+    /// It tripped the source, see [`HEADROOM`], and nothing of it is played.
+    Tripped,
+}
+
+/// A source that is armed.
+struct Armed {
+    /// The level its sessions are held at, as it was told last.
+    level: f32,
+    /// The largest level that was told lately, never below `level`. A change
+    /// of the level is told before the sessions are written, and Windows
+    /// takes a moment to apply it. Until then nobody knows which of the two
+    /// a sample was captured at, so it counts as captured at the larger one:
+    /// that divides by more, and can only be too quiet.
+    held: f32,
+    /// Captured frames until `held` is given up for `level`.
+    hold: usize,
+    /// Captured frames that are still thrown away.
+    settling: usize,
+    /// What a sample is multiplied with now. It rises to one over the level
+    /// in small steps and falls to it at once.
+    scale: f32,
+}
+
+impl Armed {
+    /// The level that what arrives now counts as captured at.
+    fn counted(&self) -> f32 {
+        self.level.max(self.held)
+    }
+
+    /// Lets the time of `frames` captured frames pass.
+    fn pass(&mut self, frames: usize) {
+        self.settling = self.settling.saturating_sub(frames);
+        self.hold = self.hold.saturating_sub(frames);
+        if self.hold == 0 {
+            self.held = self.level;
+        }
+    }
+}
+
+enum State {
+    Unarmed,
+    Armed(Armed),
+    /// Silent until it is armed again.
+    Tripped,
+}
+
+/// The gate between the capture of one source and the mix.
+pub(crate) struct Intake {
+    state: State,
+    /// Frames of [`SETTLE_MS`].
+    settle: usize,
+    /// Frames of [`FADE_MS`].
+    fade: usize,
+}
+
+/// Whether a source can be played at this level: one over it has to be a
+/// number, and so has the loudest sample that passes.
+fn is_level(level: f32) -> bool {
+    level.is_finite() && level > 0.0 && (1.0 / level).is_finite() && (level * HEADROOM).is_finite()
+}
+
+impl Intake {
+    /// The gate of a source that is captured at `sample_rate`. It lets
+    /// nothing through.
+    pub(crate) fn new(sample_rate: u32) -> Self {
+        let frames = |ms: u64| (u64::from(sample_rate) * ms / 1000) as usize;
+        Self {
+            state: State::Unarmed,
+            settle: frames(SETTLE_MS),
+            fade: frames(FADE_MS).max(1),
+        }
+    }
+
+    /// The owner says that the sessions of the source are at `level` now.
+    /// What arrives from here on is played once it has settled, whatever
+    /// became of the source before. Returns whether it is armed: a level that
+    /// nothing can be divided by leaves the source silent.
+    pub(crate) fn arm(&mut self, level: f32) -> bool {
+        self.state = if is_level(level) {
+            State::Armed(Armed {
+                level,
+                held: level,
+                hold: 0,
+                settling: self.settle,
+                scale: 0.0,
+            })
+        } else {
+            State::Unarmed
+        };
+        self.is_armed()
+    }
+
+    /// The owner is about to move the sessions of the source to `level`.
+    /// Returns whether the source is as it was or follows: a level that
+    /// nothing can be divided by ends an armed source instead.
+    ///
+    /// A source that is not armed, or was tripped, stays as it is: only
+    /// arming says that the sessions are where they should be.
+    pub(crate) fn rekey(&mut self, level: f32) -> bool {
+        let State::Armed(armed) = &mut self.state else {
+            return true;
+        };
+        if !is_level(level) {
+            self.state = State::Unarmed;
+            return false;
+        }
+        armed.held = armed.counted().max(level);
+        armed.hold = self.settle;
+        armed.level = level;
+        true
+    }
+
+    /// Nothing of the source is played from here on.
+    pub(crate) fn disarm(&mut self) {
+        self.state = State::Unarmed;
+    }
+
+    pub(crate) fn is_armed(&self) -> bool {
+        matches!(self.state, State::Armed(_))
+    }
+
+    /// Takes a packet of interleaved stereo frames as it was captured. Only
+    /// what comes back as [`Taken::Played`] may be played, and it has been
+    /// multiplied to the loudness the app made it with.
+    pub(crate) fn take(&mut self, stereo: &mut [f32]) -> Taken {
+        let State::Armed(armed) = &mut self.state else {
+            return Taken::Dropped;
+        };
+        let frames = stereo.len() / 2;
+        if armed.settling > 0 {
+            // Whole packets only: one that begins before the end of the wait
+            // is not cut in two, which makes the wait a little longer.
+            armed.pass(frames);
+            return Taken::Dropped;
+        }
+        let counted = armed.counted();
+        let loudest = counted * HEADROOM;
+        // Looked at before anything is multiplied. What is not a number
+        // trips as well: nothing says how loud it was.
+        if stereo
+            .iter()
+            .any(|sample| !sample.is_finite() || sample.abs() > loudest)
+        {
+            self.state = State::Tripped;
+            return Taken::Tripped;
+        }
+        let target = 1.0 / counted;
+        // Down at once, because too quiet is the safe side; up over the
+        // length of the fade, the whole way from nothing.
+        armed.scale = armed.scale.min(target);
+        let step = target / self.fade as f32;
+        for frame in stereo.as_chunks_mut::<2>().0 {
+            armed.scale = (armed.scale + step).min(target);
+            frame[0] *= armed.scale;
+            frame[1] *= armed.scale;
+        }
+        armed.pass(frames);
+        Taken::Played
+    }
+
+    /// Takes `frames` frames that were captured as silence, which is time
+    /// that passed for the source. Returns whether they are to be played.
+    pub(crate) fn pause(&mut self, frames: usize) -> bool {
+        let State::Armed(armed) = &mut self.state else {
+            return false;
+        };
+        let settled = armed.settling == 0;
+        armed.pass(frames);
+        settled
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const RATE: u32 = 48_000;
+    /// What a capture delivers at a time: 10 ms.
+    const PACKET: usize = 480;
+    /// Packets that [`SETTLE_MS`] lasts.
+    const SETTLE: usize = 15;
+    /// Frames of the fade.
+    const FADE: usize = 960;
+    /// The level of a session at full level and of one at nothing, as the
+    /// engine writes them.
+    const HIGH: f32 = 2.0e-6;
+    const LOW: f32 = 1.0e-6;
+
+    fn packet(value: f32) -> Vec<f32> {
+        vec![value; PACKET * 2]
+    }
+
+    /// Hands over a packet in which every sample is `value` and returns what
+    /// became of it, and of its samples.
+    fn feed(intake: &mut Intake, value: f32) -> (Taken, Vec<f32>) {
+        let mut stereo = packet(value);
+        let taken = intake.take(&mut stereo);
+        (taken, stereo)
+    }
+
+    /// An intake that was armed at `level` and has settled and faded in.
+    fn playing(level: f32) -> Intake {
+        let mut intake = Intake::new(RATE);
+        assert!(intake.arm(level));
+        for _ in 0..SETTLE {
+            assert_eq!(feed(&mut intake, level).0, Taken::Dropped);
+        }
+        for _ in 0..FADE / PACKET {
+            assert_eq!(feed(&mut intake, level).0, Taken::Played);
+        }
+        intake
+    }
+
+    /// What a sample at `value` is multiplied with by now.
+    fn scale(intake: &mut Intake, value: f32) -> f32 {
+        let (taken, stereo) = feed(intake, value);
+        assert_eq!(taken, Taken::Played);
+        stereo[stereo.len() - 1] / value
+    }
+
+    fn close(a: f32, b: f32) -> bool {
+        (a - b).abs() <= b.abs() * 1e-5
+    }
+
+    #[test]
+    fn a_source_that_is_not_armed_plays_nothing() {
+        let mut intake = Intake::new(RATE);
+        assert!(!intake.is_armed());
+        // However long it goes on, and whatever arrives.
+        for value in [0.5, 1.0e-6, 0.0, 1.0, f32::NAN, 1.0e-9] {
+            for _ in 0..100 {
+                let (taken, stereo) = feed(&mut intake, value);
+                assert_eq!(taken, Taken::Dropped);
+                // Nothing was multiplied either.
+                assert!(
+                    stereo
+                        .iter()
+                        .all(|sample| sample.to_bits() == value.to_bits())
+                );
+            }
+        }
+        assert!(!intake.pause(PACKET));
+        // Telling it another level does not arm it.
+        assert!(intake.rekey(HIGH));
+        assert_eq!(feed(&mut intake, 1.0e-6).0, Taken::Dropped);
+    }
+
+    #[test]
+    fn what_arrives_while_the_level_settles_is_thrown_away() {
+        let mut intake = Intake::new(RATE);
+        assert!(intake.arm(HIGH));
+        // The session is on its way down: this is far above the gate, and
+        // must neither be played nor trip anything.
+        for at in 0..SETTLE {
+            assert_eq!(feed(&mut intake, 0.5).0, Taken::Dropped, "packet {at}");
+        }
+        // 150 ms of captured time have passed.
+        assert_eq!(feed(&mut intake, HIGH).0, Taken::Played);
+    }
+
+    #[test]
+    fn the_wait_counts_captured_time_not_packets() {
+        let frames = |count: usize| vec![HIGH; count * 2];
+        let mut intake = Intake::new(RATE);
+        intake.arm(HIGH);
+        // 7200 frames are 150 ms, in whatever pieces they come.
+        for size in [1, 479, 2000, 4000, 719] {
+            assert_eq!(intake.take(&mut frames(size)), Taken::Dropped, "{size}");
+        }
+        // A packet that begins before the end is dropped whole.
+        assert_eq!(intake.take(&mut frames(10)), Taken::Dropped);
+        assert_eq!(intake.take(&mut frames(10)), Taken::Played);
+
+        // Silence is time as well, and is not played before the end either.
+        let mut intake = Intake::new(RATE);
+        intake.arm(HIGH);
+        assert!(!intake.pause(7199));
+        assert!(!intake.pause(1));
+        assert!(intake.pause(PACKET));
+        assert_eq!(feed(&mut intake, HIGH).0, Taken::Played);
+
+        // At another rate it is as many milliseconds.
+        let mut intake = Intake::new(8_000);
+        intake.arm(HIGH);
+        assert_eq!(intake.take(&mut frames(1199)), Taken::Dropped);
+        assert_eq!(intake.take(&mut frames(1)), Taken::Dropped);
+        assert_eq!(intake.take(&mut frames(1)), Taken::Played);
+    }
+
+    #[test]
+    fn a_source_comes_in_over_the_fade_and_then_plays_at_one_over_its_level() {
+        let mut intake = Intake::new(RATE);
+        intake.arm(HIGH);
+        for _ in 0..SETTLE {
+            feed(&mut intake, HIGH);
+        }
+        let mut heard = Vec::new();
+        for _ in 0..4 {
+            let (taken, stereo) = feed(&mut intake, HIGH);
+            assert_eq!(taken, Taken::Played);
+            heard.extend(stereo);
+        }
+        // Left and right alike, from next to nothing, never down and never
+        // more than a step of the fade at a time.
+        let mut last = 0.0;
+        for frame in heard.as_chunks::<2>().0 {
+            assert_eq!(frame[0], frame[1]);
+            assert!(
+                frame[0] >= last && frame[0] - last <= 1.0 / FADE as f32 + 1e-6,
+                "{last} then {frame:?}"
+            );
+            last = frame[0];
+        }
+        assert!(heard[0] > 0.0 && heard[0] < 0.01);
+        assert!(heard[FADE - 2] < 0.6, "half way through the fade");
+        // A sample at the level of the sessions is full scale again.
+        assert!(close(heard[FADE * 2 - 1], 1.0));
+        assert!(close(last, 1.0));
+        // And what the app played quieter is quieter by as much.
+        assert!(close(scale(&mut intake, HIGH * 0.25), 1.0 / HIGH));
+        assert!(close(scale(&mut intake, -HIGH * 0.5), 1.0 / HIGH));
+
+        // At the lowest level the factor is a million.
+        let mut intake = playing(LOW);
+        assert!(close(scale(&mut intake, LOW * 0.1), 1.0e6));
+    }
+
+    #[test]
+    fn a_sample_louder_than_the_level_allows_trips_the_source() {
+        let mut intake = playing(HIGH);
+        // A session at a hundredth of full level, which somebody set in
+        // another mixer: an ordinary sound is thousands of times too loud.
+        let (taken, stereo) = feed(&mut intake, 0.01 * 0.3);
+        assert_eq!(taken, Taken::Tripped);
+        // Nothing of the packet was multiplied.
+        assert_eq!(stereo, packet(0.01 * 0.3));
+        assert!(!intake.is_armed());
+
+        // One sample is enough, wherever it is and whatever its sign.
+        for at in [0, 1, PACKET, PACKET * 2 - 1] {
+            for loud in [HIGH * 4.5, -HIGH * 4.5, 1.0, -1.0] {
+                let mut intake = playing(HIGH);
+                let mut stereo = packet(HIGH * 0.5);
+                stereo[at] = loud;
+                let before = stereo.clone();
+                assert_eq!(intake.take(&mut stereo), Taken::Tripped, "{loud} at {at}");
+                assert_eq!(stereo, before);
+            }
+        }
+    }
+
+    #[test]
+    fn the_gate_is_at_four_times_the_level() {
+        assert_eq!(HEADROOM, 4.0);
+        for level in [LOW, 1.37e-6, HIGH] {
+            let at = level * HEADROOM;
+            // Exactly at it passes, and so does everything below.
+            for value in [at, -at, level, level * 3.999, 0.0, f32::MIN_POSITIVE] {
+                let mut intake = playing(level);
+                assert_eq!(
+                    feed(&mut intake, value).0,
+                    Taken::Played,
+                    "{value} at {level}"
+                );
+            }
+            // The next number above it does not.
+            let above = f32::from_bits(at.to_bits() + 1);
+            for value in [above, -above, level * 4.001] {
+                let mut intake = playing(level);
+                assert_eq!(
+                    feed(&mut intake, value).0,
+                    Taken::Tripped,
+                    "{value} at {level}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn what_is_not_a_number_trips_the_source() {
+        for wrong in [f32::NAN, f32::INFINITY, f32::NEG_INFINITY] {
+            let mut intake = playing(HIGH);
+            let mut stereo = packet(HIGH * 0.5);
+            stereo[7] = wrong;
+            assert_eq!(intake.take(&mut stereo), Taken::Tripped, "{wrong}");
+            // The samples next to it were not played either.
+            assert_eq!(stereo[6], HIGH * 0.5);
+        }
+    }
+
+    #[test]
+    fn a_tripped_source_stays_silent_until_it_is_armed_again() {
+        let mut intake = playing(HIGH);
+        assert_eq!(feed(&mut intake, 0.5).0, Taken::Tripped);
+        // Also when what follows would pass, and whatever it is told.
+        for _ in 0..200 {
+            assert_eq!(feed(&mut intake, HIGH * 0.5).0, Taken::Dropped);
+        }
+        assert!(!intake.pause(PACKET));
+        assert!(intake.rekey(LOW));
+        assert_eq!(feed(&mut intake, LOW * 0.5).0, Taken::Dropped);
+        // It trips once: what is loud afterwards is only dropped.
+        assert_eq!(feed(&mut intake, 0.5).0, Taken::Dropped);
+
+        // Armed again, it settles again before it plays.
+        assert!(intake.arm(HIGH));
+        for _ in 0..SETTLE {
+            assert_eq!(feed(&mut intake, 0.5).0, Taken::Dropped);
+        }
+        assert_eq!(feed(&mut intake, HIGH * 0.5).0, Taken::Played);
+        // And comes in from nothing.
+        let mut intake = playing(HIGH);
+        feed(&mut intake, 0.5);
+        intake.arm(HIGH);
+        for _ in 0..SETTLE {
+            feed(&mut intake, HIGH);
+        }
+        let (_, stereo) = feed(&mut intake, HIGH);
+        assert!(stereo[0] < 0.01);
+    }
+
+    #[test]
+    fn arming_a_source_that_plays_starts_it_from_the_beginning() {
+        let mut intake = playing(HIGH);
+        assert!(intake.arm(LOW));
+        // Nothing that is captured before the new level has settled.
+        for _ in 0..SETTLE {
+            assert_eq!(feed(&mut intake, HIGH).0, Taken::Dropped);
+        }
+        let (taken, stereo) = feed(&mut intake, LOW);
+        assert_eq!(taken, Taken::Played);
+        assert!(stereo[0] < 0.01);
+    }
+
+    #[test]
+    fn a_disarmed_source_plays_nothing() {
+        let mut intake = playing(HIGH);
+        intake.disarm();
+        assert!(!intake.is_armed());
+        for value in [HIGH * 0.5, 0.5] {
+            // Not played, and not tripped: nobody vouches for its level.
+            assert_eq!(feed(&mut intake, value).0, Taken::Dropped);
+        }
+        assert!(!intake.pause(PACKET));
+    }
+
+    #[test]
+    fn a_level_that_cannot_be_divided_by_arms_nothing() {
+        let wrong = [
+            0.0,
+            -0.0,
+            -1.0e-6,
+            f32::NAN,
+            f32::INFINITY,
+            f32::NEG_INFINITY,
+            1.0e-45,
+            f32::MAX,
+        ];
+        for level in wrong {
+            let mut intake = Intake::new(RATE);
+            assert!(!intake.arm(level), "{level}");
+            assert_eq!(feed(&mut intake, 1.0e-6).0, Taken::Dropped);
+
+            // A source that plays is ended by it, whichever way it is told.
+            let mut intake = playing(HIGH);
+            assert!(!intake.arm(level), "{level}");
+            assert_eq!(feed(&mut intake, HIGH).0, Taken::Dropped);
+            let mut intake = playing(HIGH);
+            assert!(!intake.rekey(level), "{level}");
+            assert!(!intake.is_armed());
+            assert_eq!(feed(&mut intake, HIGH).0, Taken::Dropped);
+        }
+    }
+
+    #[test]
+    fn whatever_the_level_nothing_leaves_louder_than_the_headroom() {
+        // The gate and the factor come from the same level, so a sample that
+        // passes is never more than the headroom after it was multiplied.
+        for level in [
+            f32::MIN_POSITIVE * 8.0,
+            1.0e-30,
+            LOW,
+            HIGH,
+            0.5,
+            1.0e6,
+            1.0e30,
+        ] {
+            let mut intake = Intake::new(RATE);
+            assert!(intake.arm(level), "{level}");
+            for _ in 0..SETTLE {
+                feed(&mut intake, 0.0);
+            }
+            for _ in 0..10 {
+                let (taken, stereo) = feed(&mut intake, level * HEADROOM);
+                assert_eq!(taken, Taken::Played, "{level}");
+                assert!(
+                    stereo
+                        .iter()
+                        .all(|sample| sample.abs() <= HEADROOM * 1.000_01),
+                    "{level}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn a_higher_level_counts_from_the_moment_it_is_told() {
+        let mut intake = playing(LOW);
+        assert!(close(scale(&mut intake, LOW * 0.5), 1.0 / LOW));
+        // The sessions go from 0 % to 100 %: told first, written afterwards.
+        assert!(intake.rekey(HIGH));
+        // At once, and in one step: until Windows has followed, the sound is
+        // half as loud as it should be, and never louder.
+        let (taken, stereo) = feed(&mut intake, LOW * 0.5);
+        assert_eq!(taken, Taken::Played);
+        assert!(stereo.iter().all(|sample| close(*sample, LOW * 0.5 / HIGH)));
+        // The gate is at the higher level too, so what is captured at it
+        // passes although the lower one would have tripped.
+        assert_eq!(feed(&mut intake, HIGH * 3.0).0, Taken::Played);
+        // It stays there.
+        for _ in 0..100 {
+            assert!(close(scale(&mut intake, HIGH * 0.5), 1.0 / HIGH));
+        }
+    }
+
+    #[test]
+    fn a_lower_level_counts_only_when_it_has_settled() {
+        let mut intake = playing(HIGH);
+        // The sessions go from 100 % to 0 %.
+        assert!(intake.rekey(LOW));
+        // For 150 ms of captured time the higher level still counts, for the
+        // factor and for the gate.
+        for at in 0..SETTLE {
+            assert!(
+                close(scale(&mut intake, LOW * 0.5), 1.0 / HIGH),
+                "packet {at}"
+            );
+        }
+        // Then the factor rises to the new one, in steps and not at once.
+        let (taken, stereo) = feed(&mut intake, LOW);
+        assert_eq!(taken, Taken::Played);
+        let mut last = LOW / HIGH;
+        for sample in stereo.iter().step_by(2) {
+            assert!(
+                *sample >= last && sample - last <= 1.0 / FADE as f32 + 1e-6,
+                "{last} then {sample}"
+            );
+            last = *sample;
+        }
+        assert!(close(last, 1.0), "it was half of the way: half of the fade");
+        assert!(close(scale(&mut intake, LOW * 0.5), 1.0 / LOW));
+        // And the gate is at the lower level again.
+        assert_eq!(feed(&mut intake, HIGH * 3.0).0, Taken::Tripped);
+    }
+
+    #[test]
+    fn the_gate_stays_at_the_larger_level_while_a_change_settles() {
+        let mut intake = playing(HIGH);
+        intake.rekey(LOW);
+        for _ in 0..SETTLE - 1 {
+            // Still captured at the old level, and as loud as that allows.
+            assert_eq!(feed(&mut intake, HIGH * HEADROOM).0, Taken::Played);
+        }
+        // What is beyond the larger of the two trips at any time.
+        let mut tripping = playing(HIGH);
+        tripping.rekey(LOW);
+        assert_eq!(feed(&mut tripping, HIGH * 4.5).0, Taken::Tripped);
+    }
+
+    #[test]
+    fn the_largest_of_several_levels_counts_until_the_last_has_settled() {
+        let mut intake = playing(1.5e-6);
+        // A slider that is dragged: down, up beyond where it was, down again.
+        intake.rekey(1.2e-6);
+        assert!(close(scale(&mut intake, LOW), 1.0 / 1.5e-6));
+        intake.rekey(1.8e-6);
+        assert!(close(scale(&mut intake, LOW), 1.0 / 1.8e-6));
+        intake.rekey(1.1e-6);
+        // The wait begins anew with every change: 14 packets after the last
+        // one the largest still counts, though the first is long past.
+        for at in 0..SETTLE - 1 {
+            assert!(close(scale(&mut intake, LOW), 1.0 / 1.8e-6), "packet {at}");
+        }
+        feed(&mut intake, LOW);
+        // Now the last one does, and none of those in between ever did.
+        for _ in 0..FADE / PACKET {
+            feed(&mut intake, LOW);
+        }
+        assert!(close(scale(&mut intake, LOW), 1.0 / 1.1e-6));
+    }
+
+    #[test]
+    fn a_level_that_changes_while_the_source_settles_is_held_as_well() {
+        let mut intake = Intake::new(RATE);
+        intake.arm(HIGH);
+        for _ in 0..SETTLE - 1 {
+            feed(&mut intake, HIGH);
+        }
+        // One packet before the end of the wait the level goes down.
+        intake.rekey(LOW);
+        assert_eq!(feed(&mut intake, HIGH).0, Taken::Dropped);
+        // The source plays, but for 150 ms after the change at the larger
+        // level: 14 packets are left of them.
+        for _ in 0..FADE / PACKET {
+            assert_eq!(feed(&mut intake, HIGH).0, Taken::Played);
+        }
+        for _ in FADE / PACKET..SETTLE - 1 {
+            assert!(close(scale(&mut intake, LOW), 1.0 / HIGH));
+        }
+        for _ in 0..FADE / PACKET + 1 {
+            feed(&mut intake, LOW);
+        }
+        assert!(close(scale(&mut intake, LOW), 1.0 / LOW));
+    }
+
+    #[test]
+    fn silence_is_time_for_a_change_of_the_level_too() {
+        let mut intake = playing(HIGH);
+        intake.rekey(LOW);
+        // The app pauses: silence arrives, and is played as silence.
+        assert!(intake.pause(PACKET * (SETTLE - 1)));
+        assert!(close(scale(&mut intake, LOW), 1.0 / HIGH));
+        for _ in 0..FADE / PACKET {
+            feed(&mut intake, LOW);
+        }
+        assert!(close(scale(&mut intake, LOW), 1.0 / LOW));
+    }
+
+    #[test]
+    fn half_a_frame_at_the_end_does_not_get_in_the_way() {
+        let mut intake = playing(HIGH);
+        let mut odd = vec![HIGH; 7];
+        assert_eq!(intake.take(&mut odd), Taken::Played);
+        assert!(close(odd[5], 1.0));
+        assert_eq!(intake.take(&mut []), Taken::Played);
+        // The half frame is looked at by the gate all the same.
+        let mut odd = vec![HIGH; 7];
+        odd[6] = 1.0;
+        assert_eq!(intake.take(&mut odd), Taken::Tripped);
+    }
+}

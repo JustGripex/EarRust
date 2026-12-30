@@ -592,7 +592,10 @@ impl Engine {
         }
         match event {
             earrust_boost::Event::Started { pid } => device.on_source_started(pid),
-            earrust_boost::Event::Failed { pid } => {
+            // Only an armed source trips, and none is armed yet. Should one
+            // trip all the same, it plays nothing any more, as one that
+            // failed.
+            earrust_boost::Event::Failed { pid } | earrust_boost::Event::Tripped { pid } => {
                 if device.on_source_failed(pid) {
                     let _ = self.sync_boost(device_id);
                     self.emit(AudioEvent::AppsChanged { device_id: device_id.to_owned() });

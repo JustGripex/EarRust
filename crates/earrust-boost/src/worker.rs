@@ -3,13 +3,14 @@
 
 use std::os::windows::io::{AsRawHandle, OwnedHandle};
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Mutex, PoisonError, mpsc};
+use std::sync::{Mutex, MutexGuard, PoisonError, mpsc};
 use std::time::Instant;
 
 use windows::Win32::Foundation::{HANDLE, WAIT_FAILED};
 use windows::Win32::System::Threading::WaitForMultipleObjects;
 
 use crate::capture::{Capture, Opening, Packet};
+use crate::intake::{Intake, Taken};
 use crate::mix::Mixer;
 use crate::output::{ComGuard, Output};
 use crate::priority::AudioPriority;
@@ -22,28 +23,69 @@ const IDLE_CHECK_MS: u32 = 100;
 /// Samples of a capture that are handed to the mix at a time.
 const SCRATCH_SAMPLES: usize = 2048;
 
+/// One thing the owner of a booster tells its thread.
+#[derive(Debug)]
+pub(crate) enum Command {
+    /// These are the sources from here on.
+    Sources(Vec<Source>),
+    /// The sessions of this source are at `level` now: play it.
+    Arm { pid: u32, level: f32 },
+    /// The sessions of this source are about to be moved to `level`.
+    Rekey { pid: u32, level: f32 },
+    /// Play nothing more of this source, and say through `done` when that
+    /// holds.
+    Disarm { pid: u32, done: mpsc::Sender<()> },
+}
+
 /// What the owner of a booster wants from its thread.
 #[derive(Default)]
 pub(crate) struct Shared {
-    /// The lists of sources that the thread has not seen yet, oldest first.
-    wanted: Mutex<Vec<Vec<Source>>>,
+    told: Mutex<Told>,
     stop: AtomicBool,
 }
 
+#[derive(Default)]
+struct Told {
+    /// What the thread has not seen yet, oldest first.
+    ///
+    /// One queue for everything, on purpose. That a source is armed means
+    /// something only for the list of sources that named it, and a level only
+    /// for the arming it follows: said through separate doors, one could
+    /// overtake the other.
+    commands: Vec<Command>,
+    /// Whether the thread has ended and takes nothing any more.
+    closed: bool,
+}
+
 impl Shared {
-    /// Adds a list behind those the thread has not taken yet. None of them is
-    /// skipped: the owner takes a process that it left out of one list and
+    /// Adds a command behind those the thread has not taken yet. None of them
+    /// is skipped: the owner takes a process that it left out of one list and
     /// named in the next for stopped and started anew, and waits for the event
     /// that says so.
-    pub(crate) fn want(&self, sources: Vec<Source>) {
-        self.wanted
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .push(sources);
+    ///
+    /// Once the thread has ended, a command is dropped here instead of being
+    /// kept for nobody. Whoever waits for its answer sees that there will be
+    /// none.
+    pub(crate) fn tell(&self, command: Command) {
+        let mut told = self.told();
+        if !told.closed {
+            told.commands.push(command);
+        }
     }
 
-    fn take(&self) -> Vec<Vec<Source>> {
-        std::mem::take(&mut *self.wanted.lock().unwrap_or_else(PoisonError::into_inner))
+    fn take(&self) -> Vec<Command> {
+        std::mem::take(&mut self.told().commands)
+    }
+
+    /// The thread plays nothing any more and will not look again.
+    fn close(&self) {
+        let mut told = self.told();
+        told.closed = true;
+        told.commands.clear();
+    }
+
+    fn told(&self) -> MutexGuard<'_, Told> {
+        self.told.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
     pub(crate) fn stop(&self) {
@@ -52,6 +94,15 @@ impl Shared {
 
     fn stopped(&self) -> bool {
         self.stop.load(Ordering::Acquire)
+    }
+}
+
+/// Closes what the thread is told when the thread ends, however it ends.
+struct Closing<'a>(&'a Shared);
+
+impl Drop for Closing<'_> {
+    fn drop(&mut self) {
+        self.0.close();
     }
 }
 
@@ -64,6 +115,9 @@ pub(crate) fn run(
     on_event: impl Fn(Event),
     opened: mpsc::SyncSender<Result<()>>,
 ) {
+    // Declared first, so dropped last: when a command is refused, the stream
+    // and the captures are closed.
+    let _closing = Closing(shared);
     // The thread feeds the device a few milliseconds of sound at a time, and
     // is late for that at ordinary priority when the computer is busy. Not
     // getting the priority is no reason to give up: it then plays as well as
@@ -97,20 +151,121 @@ pub(crate) fn run(
     }
 }
 
-/// A source that is in the mix.
-struct Playing {
-    pid: u32,
-    capture: Capture,
-    /// Whether its capture has delivered sound, and the owner was told so.
-    heard: bool,
+/// What a packet of a source brought with it.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) struct News {
+    /// The source was heard for the first time.
+    started: bool,
+    /// The packet tripped the source.
+    tripped: bool,
 }
 
-/// A source whose capture Windows has not delivered yet.
-struct Waiting {
+/// One source on its way from its capture into the mix.
+///
+/// It is in the mix only while it is armed. Before that, and after it was
+/// tripped or disarmed, its sound is looked at and thrown away.
+pub(crate) struct Feed {
     pid: u32,
-    /// The gain it starts with, which may change while it waits.
+    /// The gain it is played with, also while nothing of it is played.
     gain: f32,
+    /// Whether its capture has delivered sound, and the owner was told so.
+    heard: bool,
+    intake: Intake,
+}
+
+impl Feed {
+    /// A source that is captured at `sample_rate` and plays nothing yet.
+    pub(crate) fn new(pid: u32, gain: f32, sample_rate: u32) -> Self {
+        Self {
+            pid,
+            gain,
+            heard: false,
+            intake: Intake::new(sample_rate),
+        }
+    }
+
+    pub(crate) fn set_gain(&mut self, gain: f32, mixer: &mut Mixer) {
+        self.gain = gain;
+        mixer.set_gain(self.pid, gain);
+    }
+
+    /// The sessions of the source are at `level` now, see [`Intake::arm`].
+    pub(crate) fn arm(&mut self, level: f32, mixer: &mut Mixer) {
+        // What the mix holds of the source was captured before this moment.
+        // It leaves, and what is played from here on starts with nothing.
+        mixer.release(self.pid);
+        if self.intake.arm(level) {
+            mixer.add(self.pid, self.gain);
+        }
+    }
+
+    /// The sessions of the source are about to be moved to `level`, see
+    /// [`Intake::rekey`].
+    pub(crate) fn rekey(&mut self, level: f32, mixer: &mut Mixer) {
+        if !self.intake.rekey(level) {
+            mixer.release(self.pid);
+        }
+    }
+
+    /// Nothing more of the source is played. What the mix holds of it was
+    /// captured while it was armed, and fades out.
+    pub(crate) fn disarm(&mut self, mixer: &mut Mixer) {
+        self.intake.disarm();
+        mixer.release(self.pid);
+    }
+
+    /// Takes a packet of interleaved stereo frames from the capture.
+    pub(crate) fn sound(&mut self, stereo: &mut [f32], mixer: &mut Mixer) -> News {
+        // Looked for only as long as none was found: afterwards a pause is a
+        // pause of something that is known to arrive.
+        let started = !self.heard && has_sound(stereo);
+        self.heard |= started;
+        let tripped = match self.intake.take(stereo) {
+            Taken::Dropped => false,
+            Taken::Played => {
+                mixer.push(self.pid, stereo);
+                false
+            }
+            Taken::Tripped => {
+                // Nothing of this packet. What passed before it was within
+                // bounds, and fades out.
+                mixer.release(self.pid);
+                true
+            }
+        };
+        News { started, tripped }
+    }
+
+    /// Takes frames that the capture delivered as silence.
+    pub(crate) fn silence(&mut self, frames: usize, mixer: &mut Mixer) {
+        if self.intake.pause(frames) {
+            mixer.push_silence(self.pid, frames);
+        }
+    }
+}
+
+/// A source whose capture is open.
+struct Playing {
+    feed: Feed,
+    capture: Capture,
+}
+
+/// A source whose capture Windows has not delivered yet. What it is told
+/// meanwhile is kept in its feed.
+struct Waiting {
+    feed: Feed,
     opening: Opening,
+}
+
+/// The feed of a process, whether its capture is open yet or not.
+fn feed_of<'a>(
+    playing: &'a mut [Playing],
+    waiting: &'a mut [Waiting],
+    pid: u32,
+) -> Option<&'a mut Feed> {
+    let playing = playing.iter_mut().map(|source| &mut source.feed);
+    let waiting = waiting.iter_mut().map(|source| &mut source.feed);
+    playing.chain(waiting).find(|feed| feed.pid == pid)
 }
 
 /// Everything the thread owns while it plays.
@@ -154,8 +309,10 @@ impl<'a> Worker<'a> {
             if shared.stopped() {
                 return Ok(());
             }
-            for sources in passes(shared.take()) {
-                self.apply(&sources);
+            // Before the captures are looked at: what the owner says about a
+            // source counts for everything that is taken from it afterwards.
+            for command in passes(shared.take()) {
+                self.apply(command);
             }
             self.finish_openings();
             self.drain_captures();
@@ -163,34 +320,74 @@ impl<'a> Worker<'a> {
         }
     }
 
-    /// Makes the sources what the owner wants them to be.
-    fn apply(&mut self, sources: &[Source]) {
-        let wanted = |pid: u32| sources.iter().any(|source| source.pid == pid);
-        self.playing.retain(|source| {
-            if !wanted(source.pid) {
-                // Its capture is closed here. What the mix still holds of it
-                // was captured before, and fades out.
-                self.mixer.release(source.pid);
+    fn apply(&mut self, command: Command) {
+        let Self {
+            playing,
+            waiting,
+            mixer,
+            ..
+        } = self;
+        match command {
+            Command::Sources(sources) => self.set_sources(&sources),
+            // A process that no list names any more is told nothing: what
+            // was said about it was said about a source that is gone.
+            Command::Arm { pid, level } => {
+                if let Some(feed) = feed_of(playing, waiting, pid) {
+                    feed.arm(level, mixer);
+                }
             }
-            wanted(source.pid)
-        });
-        self.waiting.retain(|source| wanted(source.pid));
+            Command::Rekey { pid, level } => {
+                if let Some(feed) = feed_of(playing, waiting, pid) {
+                    feed.rekey(level, mixer);
+                }
+            }
+            Command::Disarm { pid, done } => {
+                if let Some(feed) = feed_of(playing, waiting, pid) {
+                    feed.disarm(mixer);
+                }
+                // Also for a process that is no source: nothing of it is
+                // played. Nobody listens any more when the owner gave up
+                // waiting.
+                let _ = done.send(());
+            }
+        }
+    }
 
-        let now = Instant::now();
+    /// Makes the sources what the owner wants them to be.
+    fn set_sources(&mut self, sources: &[Source]) {
+        let Self {
+            playing,
+            waiting,
+            mixer,
+            ..
+        } = self;
+        let wanted = |pid: u32| sources.iter().any(|source| source.pid == pid);
+        // The capture of a source that is not wanted is closed here. What the
+        // mix still holds of it was captured before, and fades out.
+        playing.retain_mut(|source| {
+            if !wanted(source.feed.pid) {
+                source.feed.disarm(mixer);
+            }
+            wanted(source.feed.pid)
+        });
+        waiting.retain_mut(|source| {
+            if !wanted(source.feed.pid) {
+                source.feed.disarm(mixer);
+            }
+            wanted(source.feed.pid)
+        });
+
+        let (now, sample_rate) = (Instant::now(), self.output.format().sample_rate);
         for source in distinct(sources) {
             let pid = source.pid;
-            if self.playing.iter().any(|playing| playing.pid == pid) {
-                self.mixer.set_gain(pid, source.gain);
-            } else if let Some(waiting) = self.waiting.iter_mut().find(|waiting| waiting.pid == pid)
-            {
-                waiting.gain = source.gain;
+            if let Some(feed) = feed_of(&mut self.playing, &mut self.waiting, pid) {
+                feed.set_gain(source.gain, &mut self.mixer);
             } else if self.refused.contains(&pid) {
                 (self.on_event)(Event::Failed { pid });
             } else {
                 match Opening::begin(pid, now) {
                     Ok(opening) => self.waiting.push(Waiting {
-                        pid,
-                        gain: source.gain,
+                        feed: Feed::new(pid, source.gain, sample_rate),
                         opening,
                     }),
                     Err(_) => (self.on_event)(Event::Failed { pid }),
@@ -199,7 +396,7 @@ impl<'a> Worker<'a> {
         }
     }
 
-    /// Takes the captures that Windows has delivered meanwhile into the mix.
+    /// Takes over the captures that Windows has delivered meanwhile.
     fn finish_openings(&mut self) {
         let (now, sample_rate) = (Instant::now(), self.output.format().sample_rate);
         let mut at = 0;
@@ -208,31 +405,28 @@ impl<'a> Worker<'a> {
                 at += 1;
                 continue;
             };
-            let Waiting { pid, gain, .. } = self.waiting.swap_remove(at);
+            let Waiting { mut feed, .. } = self.waiting.swap_remove(at);
             match opened {
-                Ok(capture) => {
-                    self.mixer.add(pid, gain);
-                    // Nobody is told yet: that the capture is open does not
-                    // say that the process can be heard through it.
-                    self.playing.push(Playing {
-                        pid,
-                        capture,
-                        heard: false,
-                    });
+                // Nobody is told yet: that the capture is open does not say
+                // that the process can be heard through it.
+                Ok(capture) => self.playing.push(Playing { feed, capture }),
+                Err(_) => {
+                    feed.disarm(&mut self.mixer);
+                    (self.on_event)(Event::Failed { pid: feed.pid });
                 }
-                Err(_) => (self.on_event)(Event::Failed { pid }),
             }
         }
     }
 
-    /// Moves what the captures have delivered into the mix, and tells the
-    /// owner of every source that was heard for the first time.
+    /// Hands what the captures have delivered to their sources, and tells
+    /// the owner of every source that was heard for the first time or was
+    /// tripped.
     ///
-    /// The owner silences a process once it is told that the copy plays. A
-    /// capture can be open and deliver nothing but silence: of protected
-    /// content, or of a process whose sound comes from a process that the
-    /// capture does not carry. Told too early, the owner would silence an app
-    /// that nobody plays in its place.
+    /// The owner turns the sessions of a process down once it is told that
+    /// the capture hears it. A capture can be open and deliver nothing but
+    /// silence: of protected content, or of a process whose sound comes from
+    /// a process that the capture does not carry. Told too early, the owner
+    /// would turn down an app that nobody plays in its place.
     fn drain_captures(&mut self) {
         let Self {
             playing,
@@ -242,25 +436,29 @@ impl<'a> Worker<'a> {
             ..
         } = self;
         playing.retain_mut(|source| {
-            let pid = source.pid;
-            // Looked for only as long as none was found: afterwards a pause
-            // is a pause of something that is known to arrive.
-            let mut sound = source.heard;
-            let drained = source.capture.drain(scratch, |packet| match packet {
+            let Playing { feed, capture } = source;
+            let pid = feed.pid;
+            let mut news = News::default();
+            let drained = capture.drain(scratch, |packet| match packet {
                 Packet::Sound(stereo) => {
-                    sound = sound || has_sound(stereo);
-                    mixer.push(pid, stereo);
+                    let brought = feed.sound(stereo, mixer);
+                    news.started |= brought.started;
+                    news.tripped |= brought.tripped;
                 }
-                Packet::Silence(frames) => mixer.push_silence(pid, frames),
+                Packet::Silence(frames) => feed.silence(frames, mixer),
             });
             if drained.is_err() {
+                // Cut, with what still fades out: nothing says what a
+                // capture that broke delivered last.
                 mixer.remove(pid);
                 on_event(Event::Failed { pid });
                 return false;
             }
-            if sound && !source.heard {
-                source.heard = true;
+            if news.started {
                 on_event(Event::Started { pid });
+            }
+            if news.tripped {
+                on_event(Event::Tripped { pid });
             }
             true
         });
@@ -279,21 +477,27 @@ fn has_sound(samples: &[f32]) -> bool {
         .any(|sample| sample.is_finite() && *sample != 0.0)
 }
 
-/// The lists that came since the thread last looked, as they are applied:
-/// each without the processes that the newest one does not name.
+/// What came since the thread last looked, as it is applied: each list of
+/// sources without the processes that the newest one does not name.
 ///
 /// Such a process is dropped in the end whatever the lists before say. Named
 /// in one of them only, it would be asked a capture of that the next step
 /// takes away again while Windows is still opening it.
-fn passes(lists: Vec<Vec<Source>>) -> Vec<Vec<Source>> {
-    let Some(newest) = lists.last().cloned() else {
-        return lists;
+fn passes(mut commands: Vec<Command>) -> Vec<Command> {
+    let newest = commands.iter().rev().find_map(|command| match command {
+        Command::Sources(sources) => Some(sources.clone()),
+        _ => None,
+    });
+    let Some(newest) = newest else {
+        return commands;
     };
     let stays = |source: &Source| newest.iter().any(|named| named.pid == source.pid);
-    lists
-        .into_iter()
-        .map(|list| list.into_iter().filter(stays).collect())
-        .collect()
+    for command in &mut commands {
+        if let Command::Sources(sources) = command {
+            sources.retain(stays);
+        }
+    }
+    commands
 }
 
 /// The sources without those that a later one in the list replaces: a process
@@ -313,9 +517,37 @@ fn distinct(sources: &[Source]) -> impl Iterator<Item = Source> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::limiter::CEILING;
 
     fn source(pid: u32, gain: f32) -> Source {
         Source { pid, gain }
+    }
+
+    /// A command as a test can compare it.
+    #[derive(Debug, PartialEq)]
+    enum Said {
+        Sources(Vec<Source>),
+        Arm(u32, f32),
+        Rekey(u32, f32),
+        Disarm(u32),
+    }
+
+    fn said(commands: Vec<Command>) -> Vec<Said> {
+        let said = |command| match command {
+            Command::Sources(sources) => Said::Sources(sources),
+            Command::Arm { pid, level } => Said::Arm(pid, level),
+            Command::Rekey { pid, level } => Said::Rekey(pid, level),
+            Command::Disarm { pid, .. } => Said::Disarm(pid),
+        };
+        commands.into_iter().map(said).collect()
+    }
+
+    fn lists(lists: Vec<Vec<Source>>) -> Vec<Command> {
+        lists.into_iter().map(Command::Sources).collect()
+    }
+
+    fn listed(lists: Vec<Vec<Source>>) -> Vec<Said> {
+        lists.into_iter().map(Said::Sources).collect()
     }
 
     #[test]
@@ -325,50 +557,142 @@ mod tests {
 
         // A process that is dropped and named again between two looks of the
         // thread must not pass for one that played on.
-        shared.want(vec![source(1, 1.5), source(2, 2.0)]);
-        shared.want(vec![source(2, 2.0)]);
-        shared.want(vec![source(1, 1.5), source(2, 2.0)]);
+        shared.tell(Command::Sources(vec![source(1, 1.5), source(2, 2.0)]));
+        shared.tell(Command::Sources(vec![source(2, 2.0)]));
+        shared.tell(Command::Sources(vec![source(1, 1.5), source(2, 2.0)]));
         assert_eq!(
-            shared.take(),
-            [
+            said(shared.take()),
+            listed(vec![
                 vec![source(1, 1.5), source(2, 2.0)],
                 vec![source(2, 2.0)],
                 vec![source(1, 1.5), source(2, 2.0)],
-            ]
+            ])
         );
         // Taken is taken: the same list is not applied twice.
         assert!(shared.take().is_empty());
 
         // No sources at all is a list too, and ends every boost.
-        shared.want(Vec::new());
-        assert_eq!(shared.take(), [Vec::new()]);
+        shared.tell(Command::Sources(Vec::new()));
+        assert_eq!(said(shared.take()), listed(vec![Vec::new()]));
+    }
+
+    #[test]
+    fn everything_the_thread_is_told_keeps_its_place() {
+        let shared = Shared::default();
+        let (done, _confirmed) = mpsc::channel();
+        // A source is named, armed, taken back and named again. Armed in
+        // another order, the second one would play without anybody having
+        // vouched for its level.
+        shared.tell(Command::Sources(vec![source(1, 1.5)]));
+        shared.tell(Command::Arm {
+            pid: 1,
+            level: 2.0e-6,
+        });
+        shared.tell(Command::Rekey {
+            pid: 1,
+            level: 1.5e-6,
+        });
+        shared.tell(Command::Disarm { pid: 1, done });
+        shared.tell(Command::Sources(Vec::new()));
+        shared.tell(Command::Sources(vec![source(1, 1.5)]));
+        let expected = [
+            Said::Sources(vec![source(1, 1.5)]),
+            Said::Arm(1, 2.0e-6),
+            Said::Rekey(1, 1.5e-6),
+            Said::Disarm(1),
+            Said::Sources(Vec::new()),
+            Said::Sources(vec![source(1, 1.5)]),
+        ];
+        // And nothing but the lists is changed on the way to being applied.
+        assert_eq!(said(passes(shared.take())), expected);
+        assert!(shared.take().is_empty());
+    }
+
+    #[test]
+    fn a_thread_that_has_ended_answers_nobody() {
+        let shared = Shared::default();
+        let (done, confirmed) = mpsc::channel();
+        shared.tell(Command::Disarm { pid: 1, done });
+        // Still waited for: the thread may get to it.
+        assert_eq!(confirmed.try_recv(), Err(mpsc::TryRecvError::Empty));
+        {
+            let _closing = Closing(&shared);
+        }
+        // Whoever waits sees that no answer will come, instead of waiting
+        // for the whole of its patience.
+        assert_eq!(confirmed.try_recv(), Err(mpsc::TryRecvError::Disconnected));
+        assert!(shared.take().is_empty());
+
+        // And what is said afterwards is not kept for nobody.
+        let (done, confirmed) = mpsc::channel();
+        shared.tell(Command::Disarm { pid: 1, done });
+        shared.tell(Command::Sources(vec![source(1, 1.5)]));
+        assert_eq!(confirmed.try_recv(), Err(mpsc::TryRecvError::Disconnected));
+        assert!(shared.take().is_empty());
     }
 
     #[test]
     fn a_process_the_newest_list_drops_is_not_started_on_the_way() {
         assert!(passes(Vec::new()).is_empty());
-        assert_eq!(passes(vec![vec![source(1, 1.5)]]), [vec![source(1, 1.5)]]);
-        let lists = vec![
+        assert_eq!(
+            said(passes(lists(vec![vec![source(1, 1.5)]]))),
+            listed(vec![vec![source(1, 1.5)]])
+        );
+        let wanted = vec![
             vec![source(1, 1.0), source(2, 2.0)],
             vec![source(2, 2.5)],
             vec![source(1, 1.0), source(2, 2.5), source(3, 3.0)],
             vec![source(2, 2.0), source(1, 1.5)],
         ];
         assert_eq!(
-            passes(lists),
-            [
+            said(passes(lists(wanted))),
+            listed(vec![
                 vec![source(1, 1.0), source(2, 2.0)],
                 // 1 is still cut here and captured anew in the next step.
                 vec![source(2, 2.5)],
                 vec![source(1, 1.0), source(2, 2.5)],
                 vec![source(2, 2.0), source(1, 1.5)],
-            ]
+            ])
         );
         // What the newest list ends is ended at the first step.
         assert_eq!(
-            passes(vec![vec![source(1, 1.0), source(2, 2.0)], Vec::new()]),
-            [Vec::new(), Vec::new()]
+            said(passes(lists(vec![
+                vec![source(1, 1.0), source(2, 2.0)],
+                Vec::new()
+            ]))),
+            listed(vec![Vec::new(), Vec::new()])
         );
+    }
+
+    #[test]
+    fn what_is_said_about_a_process_stays_between_the_lists_that_are_cut() {
+        let (done, _confirmed) = mpsc::channel();
+        let commands = vec![
+            Command::Sources(vec![source(1, 1.0), source(2, 2.0)]),
+            Command::Arm {
+                pid: 2,
+                level: 1.0e-6,
+            },
+            Command::Disarm { pid: 2, done },
+            Command::Sources(vec![source(1, 1.0)]),
+        ];
+        assert_eq!(
+            said(passes(commands)),
+            [
+                Said::Sources(vec![source(1, 1.0)]),
+                // Said about a process that is no source: it changes nothing,
+                // and whoever waits for the answer still gets one.
+                Said::Arm(2, 1.0e-6),
+                Said::Disarm(2),
+                Said::Sources(vec![source(1, 1.0)]),
+            ]
+        );
+        // Without a list among them, nothing is cut.
+        let only = vec![Command::Arm {
+            pid: 2,
+            level: 1.0e-6,
+        }];
+        assert_eq!(said(passes(only)), [Said::Arm(2, 1.0e-6)]);
     }
 
     #[test]
@@ -417,5 +741,245 @@ mod tests {
             distinct(&[source(9, 1.0)]).collect::<Vec<_>>(),
             [source(9, 1.0)]
         );
+    }
+
+    const RATE: u32 = 48_000;
+    /// What a device asks for at a time, and what a capture delivers at a time.
+    const PERIOD: usize = 480;
+    /// Packets that the wait after arming lasts, and packets after which a
+    /// source has come in and the mix has collected its reserve.
+    const SETTLE: usize = 15;
+    const WARM: usize = 10;
+    /// The level of the sessions of a source at full level.
+    const LEVEL: f32 = 2.0e-6;
+    const PID: u32 = 7;
+
+    /// A source next to the mix it plays into.
+    struct Stage {
+        feed: Feed,
+        mixer: Mixer,
+    }
+
+    impl Stage {
+        fn new(gain: f32) -> Self {
+            Self {
+                feed: Feed::new(PID, gain, RATE),
+                mixer: Mixer::new(RATE, 2, PERIOD),
+            }
+        }
+
+        /// Hands over a packet in which every sample is `value`, lets the
+        /// device take its share and returns the news of the packet and what
+        /// the device played.
+        fn round(&mut self, value: f32) -> (News, Vec<f32>) {
+            let mut packet = vec![value; PERIOD * 2];
+            let news = self.feed.sound(&mut packet, &mut self.mixer);
+            let mut out = vec![9.0; PERIOD * 2];
+            self.mixer.render(&mut out);
+            (news, out)
+        }
+
+        /// Everything the device plays in `rounds` rounds of such packets.
+        fn play(&mut self, rounds: usize, value: f32) -> Vec<f32> {
+            (0..rounds).flat_map(|_| self.round(value).1).collect()
+        }
+
+        fn arm(&mut self, level: f32) {
+            self.feed.arm(level, &mut self.mixer);
+        }
+
+        /// A source at `gain` that is armed at [`LEVEL`], has settled and is
+        /// heard. Its app plays a constant `value` of full scale.
+        fn playing(gain: f32, value: f32) -> Self {
+            let mut stage = Self::new(gain);
+            stage.arm(LEVEL);
+            stage.play(SETTLE + WARM, value * LEVEL);
+            stage
+        }
+    }
+
+    fn silent(heard: &[f32]) -> bool {
+        heard.iter().all(|sample| *sample == 0.0)
+    }
+
+    fn close(a: f32, b: f32) -> bool {
+        (a - b).abs() <= 1e-4
+    }
+
+    #[test]
+    fn nothing_of_a_source_is_played_before_it_is_armed() {
+        let mut stage = Stage::new(2.0);
+        // Its capture is open, and the app is heard through it at its own
+        // level: nobody has turned it down yet.
+        for value in [0.5, -1.0, 1.0e-6, 3.0e-7] {
+            assert!(silent(&stage.play(50, value)), "{value}");
+        }
+        // Not through a gain either, or through silence in between.
+        stage.feed.set_gain(4.0, &mut stage.mixer);
+        stage.feed.silence(PERIOD, &mut stage.mixer);
+        assert!(silent(&stage.play(50, 0.5)));
+        assert!(stage.mixer.render(&mut [9.0; 64]));
+    }
+
+    #[test]
+    fn a_source_is_reported_when_it_is_first_heard_and_only_then() {
+        let mut stage = Stage::new(1.5);
+        assert_eq!(stage.round(0.0).0, News::default());
+        stage.feed.silence(PERIOD, &mut stage.mixer);
+        let heard = News {
+            started: true,
+            tripped: false,
+        };
+        assert_eq!(stage.round(0.25).0, heard);
+        // Once: a pause and what follows it are nothing new.
+        assert_eq!(stage.round(0.25).0, News::default());
+        assert_eq!(stage.round(0.0).0, News::default());
+        assert_eq!(stage.round(0.25).0, News::default());
+        // Reported or not, nothing of it was played.
+        assert!(stage.mixer.render(&mut [9.0; 64]));
+    }
+
+    #[test]
+    fn an_armed_source_is_played_at_its_gain_over_the_level_of_its_sessions() {
+        // The app plays 0.2 of full scale. Its sessions are at two
+        // millionths, which is what arrives; the source is at 150 %.
+        let mut stage = Stage::new(1.5);
+        stage.arm(LEVEL);
+        let settling = stage.play(SETTLE, 0.2 * LEVEL);
+        assert!(silent(&settling), "nothing while the level settles");
+        let heard = stage.play(WARM, 0.2 * LEVEL);
+        assert!(heard.iter().all(|sample| (0.0..=0.3001).contains(sample)));
+        let steady = stage.play(4, 0.2 * LEVEL);
+        assert!(
+            steady.iter().all(|sample| close(*sample, 0.3)),
+            "0.2 at 150 %"
+        );
+
+        // The same app at 400 % of a session at nothing, where the factor is
+        // a million: gain over level, whatever the level.
+        let mut stage = Stage::new(4.0);
+        stage.arm(1.0e-6);
+        stage.play(SETTLE + WARM, 0.2 * 1.0e-6);
+        let steady = stage.play(4, 0.2 * 1.0e-6);
+        assert!(steady.iter().all(|sample| close(*sample, 0.8)));
+    }
+
+    #[test]
+    fn what_was_captured_before_arming_is_never_played() {
+        let mut stage = Stage::new(1.0);
+        // The app at its own level, right up to the moment it is turned down.
+        assert!(silent(&stage.play(20, 0.7)));
+        stage.arm(LEVEL);
+        // What is still on its way through the capture is as loud as before,
+        // and what follows is on its way down.
+        for value in [0.7, 0.7, 0.3, 0.01, 1.0e-4] {
+            let (news, heard) = stage.round(value);
+            assert!(!news.tripped, "{value}: the gate is not asked yet");
+            assert!(silent(&heard), "{value}");
+        }
+        assert!(silent(&stage.play(SETTLE - 5, 0.5 * LEVEL)));
+        // Only what was captured at the level that was vouched for.
+        let heard = stage.play(WARM + 4, 0.5 * LEVEL);
+        assert!(heard.iter().all(|sample| (0.0..=0.5001).contains(sample)));
+        assert!(close(heard[heard.len() - 1], 0.5));
+    }
+
+    #[test]
+    fn the_packet_that_trips_a_source_adds_nothing_to_the_mix() {
+        let mut stage = Stage::playing(1.5, 0.2);
+        assert!(close(stage.round(0.2 * LEVEL).1[0], 0.3));
+        // Somebody sets the session to 100 % in another mixer. What arrives
+        // is the app as it is, and would be played 750 000 times as loud.
+        let (news, heard) = stage.round(0.2);
+        assert!(news.tripped && !news.started);
+        let mut rest = heard;
+        // The sound goes on as loud as it was set: it never trips again, and
+        // nothing of it is played.
+        for _ in 0..20 {
+            let (news, heard) = stage.round(0.2);
+            assert_eq!(news, News::default());
+            rest.extend(heard);
+        }
+        // What the mix held from before fades out. Nothing is louder than
+        // the source was, let alone at the ceiling a limiter would hold a
+        // packet at that was amplified.
+        let mut last = 0.3001;
+        for sample in rest.iter().step_by(2) {
+            assert!((0.0..=last).contains(sample), "{last} then {sample}");
+            last = *sample;
+        }
+        assert!(last < CEILING / 2.0);
+        assert!(silent(&rest[PERIOD * 4..]));
+        // Not even when it is quiet enough again.
+        assert!(silent(&stage.play(50, 0.2 * LEVEL)));
+    }
+
+    #[test]
+    fn a_tripped_source_plays_again_once_it_is_armed_again() {
+        let mut stage = Stage::playing(1.0, 0.4);
+        assert!(stage.round(0.4).0.tripped);
+        assert!(silent(&stage.play(30, 0.4 * LEVEL)[PERIOD * 4..]));
+
+        // The owner has put the session right and says so, at another level.
+        stage.arm(1.0e-6);
+        assert!(silent(&stage.play(SETTLE, 0.4 * 1.0e-6)));
+        stage.play(WARM, 0.4 * 1.0e-6);
+        assert!(close(stage.round(0.4 * 1.0e-6).1[0], 0.4));
+    }
+
+    #[test]
+    fn a_disarmed_source_fades_out_and_plays_nothing_more() {
+        let mut stage = Stage::playing(2.0, 0.2);
+        stage.feed.disarm(&mut stage.mixer);
+        // The session gets its level back right after this.
+        let rest = stage.play(30, 0.2);
+        let mut last = 0.4001;
+        for sample in rest.iter().step_by(2) {
+            assert!((0.0..=last).contains(sample), "{last} then {sample}");
+            last = *sample;
+        }
+        assert!(silent(&rest[PERIOD * 4..]));
+        // It was not tripped by it either: nobody vouched for a level.
+        assert_eq!(stage.round(0.2).0, News::default());
+    }
+
+    #[test]
+    fn a_gain_that_is_set_before_arming_is_the_one_a_source_starts_with() {
+        let mut stage = Stage::new(1.0);
+        stage.feed.set_gain(3.0, &mut stage.mixer);
+        stage.arm(LEVEL);
+        stage.play(SETTLE + WARM, 0.1 * LEVEL);
+        assert!(close(stage.round(0.1 * LEVEL).1[0], 0.3));
+        // And one that is set while it plays is moved to.
+        stage.feed.set_gain(1.0, &mut stage.mixer);
+        stage.play(4, 0.1 * LEVEL);
+        assert!(close(stage.round(0.1 * LEVEL).1[0], 0.1));
+    }
+
+    #[test]
+    fn a_source_is_never_louder_while_its_sessions_change_their_level() {
+        // An app at 50 % on a device at 150 %: its sessions hold 1.5
+        // millionths. It is set to 100 %, and then back.
+        let mut stage = Stage::new(1.0);
+        stage.arm(1.5e-6);
+        stage.play(SETTLE + WARM, 0.2 * 1.5e-6);
+        assert!(close(stage.round(0.2 * 1.5e-6).1[0], 0.2));
+
+        // Told before Windows has changed anything: what arrives is still at
+        // the old level and is played quieter, never louder.
+        stage.feed.rekey(2.0e-6, &mut stage.mixer);
+        let between = stage.play(3, 0.2 * 1.5e-6);
+        assert!(between.iter().all(|sample| *sample <= 0.2001));
+        assert!(close(between[between.len() - 1], 0.15));
+        // Windows has followed.
+        assert!(close(stage.play(4, 0.2 * 2.0e-6)[PERIOD * 8 - 1], 0.2));
+
+        // Down again: for as long as Windows may take, the old level counts.
+        stage.feed.rekey(1.5e-6, &mut stage.mixer);
+        let between = stage.play(SETTLE - 1, 0.2 * 2.0e-6);
+        assert!(between.iter().all(|sample| *sample <= 0.2001));
+        let after = stage.play(SETTLE + WARM, 0.2 * 1.5e-6);
+        assert!(after.iter().all(|sample| *sample <= 0.2001));
+        assert!(close(after[after.len() - 1], 0.2));
     }
 }
