@@ -455,7 +455,8 @@ fn arm_open(
 }
 
 /// Hands what a capture has delivered to its source, for as long as
-/// `stopped` does not say that the booster is to play nothing more.
+/// `stopped` does not say that the booster is to play nothing more. `now`
+/// is the moment of this go.
 ///
 /// That is asked before every packet. The owner gives up on a thread that
 /// does not end in time, and gives the sessions their level back. Should the
@@ -466,8 +467,14 @@ fn drain_into(
     tap: &mut impl Tap,
     mixer: &mut Mixer,
     scratch: &mut [f32],
+    now: Instant,
     stopped: impl Fn() -> bool,
 ) -> windows::core::Result<News> {
+    // Before the capture is asked, and whether or not it has anything: a
+    // capture that had nothing for a long time has no frames by which the
+    // intake could tell that the level before is too long ago, see
+    // `Feed::expire`.
+    feed.expire(now, mixer);
     let mut news = News::default();
     tap.drain(scratch, |packet| {
         if stopped() {
@@ -741,10 +748,7 @@ impl<'a> Worker<'a> {
         playing.retain_mut(|source| {
             let Playing { feed, capture } = source;
             let pid = feed.pid;
-            // Before its capture is asked: a capture that had nothing for a
-            // long time has no frames by which the intake could tell.
-            feed.expire(now, mixer);
-            let Ok(news) = drain_into(feed, capture, mixer, scratch, &stopped) else {
+            let Ok(news) = drain_into(feed, capture, mixer, scratch, now, &stopped) else {
                 // Cut, with what still fades out: nothing says what a
                 // capture that broke delivered last.
                 mixer.remove(pid);
@@ -1741,8 +1745,13 @@ mod tests {
         /// Takes what waits in a capture, as the thread does in one turn, and
         /// lets the device take its share once.
         fn turn(&mut self, tap: &mut Backlog, stopped: bool) -> (News, Vec<f32>) {
+            self.turn_at(tap, stopped, Instant::now())
+        }
+
+        /// A turn that the thread takes at `now`, see [`Self::turn`].
+        fn turn_at(&mut self, tap: &mut Backlog, stopped: bool, now: Instant) -> (News, Vec<f32>) {
             let (feed, mixer) = (&mut self.feed, &mut self.mixer);
-            let news = drain_into(feed, tap, mixer, &mut [], || stopped).unwrap();
+            let news = drain_into(feed, tap, mixer, &mut [], now, || stopped).unwrap();
             let mut out = vec![9.0; PERIOD * self.channels];
             self.mixer.render(&mut out);
             (news, out)
@@ -1788,6 +1797,47 @@ mod tests {
         assert!(!tripped);
         assert!(heard.iter().all(|sample| (0.0..=0.3001).contains(sample)));
         assert!(close(heard[heard.len() - 1], 0.3));
+    }
+
+    #[test]
+    fn a_go_at_a_capture_ends_a_level_before_that_is_a_second_old() {
+        let armed = Instant::now();
+        let bridging = || {
+            let mut stage = Stage::new(1.5);
+            stage.arm_from_at(LEVEL, 1.0, armed);
+            stage
+        };
+        // The app paused right after the arming, and its capture delivered
+        // nothing. Just short of a second later it plays again, at the
+        // level before for all anybody knows: that is played.
+        let (mut stage, mut tap) = (bridging(), Backlog::default());
+        let early = armed + BRIDGE_LIMIT - Duration::from_millis(1);
+        let mut heard = Vec::new();
+        for _ in 0..WARM {
+            tap.arrive(1, 0.2);
+            heard.extend(stage.turn_at(&mut tap, false, early).1);
+        }
+        assert!(stage.feed.intake.bridges());
+        assert!(close(heard[heard.len() - 1], 0.3));
+
+        // A second after the arming the go itself ends that, before it
+        // takes what waits: nothing of it is played at the level before.
+        let (mut stage, mut tap) = (bridging(), Backlog::default());
+        let late = armed + BRIDGE_LIMIT;
+        let mut heard = Vec::new();
+        for _ in 0..WARM {
+            tap.arrive(1, 0.2);
+            let (news, out) = stage.turn_at(&mut tap, false, late);
+            assert!(!news.tripped, "{news:?}");
+            heard.extend(out);
+        }
+        assert!(!stage.feed.intake.bridges());
+        assert!(silent(&heard));
+        // Also a go that finds the capture empty.
+        let (mut stage, mut tap) = (bridging(), Backlog::default());
+        stage.turn_at(&mut tap, false, late);
+        assert!(!stage.feed.intake.bridges());
+        assert_eq!(stage.feed.bridged, None);
     }
 
     #[test]
