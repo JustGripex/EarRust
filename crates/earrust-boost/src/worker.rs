@@ -1423,6 +1423,57 @@ mod tests {
     }
 
     #[test]
+    fn sound_at_the_level_before_that_returns_after_the_level_seemed_to_arrive_is_played_on() {
+        let mut stage = Stage::new(1.5);
+        stage.arm_from(LEVEL, 1.0);
+        stage.play(WARM, 0.2);
+        // The app stops for 20 ms into a floor that is where its level
+        // would be, which is taken for the level, and then goes on as loud
+        // as it was: its sessions are not at the level yet.
+        let mut heard = stage.play(2, 0.2 * LEVEL);
+        for at in 0..WARM {
+            let (news, out) = stage.round(0.2);
+            assert_eq!(news, News::default(), "packet {at}: it trips nothing");
+            heard.extend(out);
+        }
+        // It is played as the app at the level before again, and nothing
+        // was louder than that on the way.
+        assert!(heard.iter().all(|sample| (0.0..=0.3001).contains(sample)));
+        let steady = stage.play(4, 0.2);
+        assert!(steady.iter().all(|sample| close(*sample, 0.3)));
+
+        // Then the level arrives. Until it has been there for the whole
+        // wait, what is loud is still the level before, and after that it
+        // trips the source as one that has settled.
+        stage.play(SETTLE - 1, 0.2 * LEVEL);
+        assert_eq!(stage.round(0.2).0, News::default());
+        stage.play(SETTLE, 0.2 * LEVEL);
+        let (news, _) = stage.round(0.2);
+        assert!(news.tripped && news.settled);
+    }
+
+    #[test]
+    fn a_change_of_the_level_right_after_it_arrived_does_not_interrupt_the_source() {
+        let mut stage = Stage::new(1.5);
+        stage.arm_from(LEVEL, 1.0);
+        stage.play(WARM, 0.2);
+        // The level arrives, and what the blend took of it has been played
+        // 40 ms later. The source has not settled by then.
+        stage.play(SETTLE - 1, 0.2 * LEVEL);
+        assert!(close(stage.round(0.2 * LEVEL).1[0], 0.3));
+        // Somebody moves the slider on. The source is not started over
+        // for that, as one that still played the level before would be:
+        // it plays on without a gap.
+        let mut stage = Stage::new(1.5);
+        stage.arm_from(LEVEL, 1.0);
+        stage.play(WARM, 0.2);
+        stage.play(SETTLE - 1, 0.2 * LEVEL);
+        stage.feed.rekey(1.0e-6, &mut stage.mixer);
+        let heard = stage.play(WARM, 0.2 * LEVEL);
+        assert!(heard.iter().all(|sample| close(*sample, 0.3)));
+    }
+
+    #[test]
     fn a_bridged_source_whose_sessions_never_arrive_at_the_level_is_tripped() {
         let mut stage = Stage::new(1.5);
         stage.arm_from(LEVEL, 1.0);

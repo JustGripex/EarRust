@@ -27,9 +27,12 @@
 //!   Then it is taken for the app at that level and played, multiplied with
 //!   one over it, which is a factor of one to twenty and not of a million.
 //! - Every packet of a source that plays is checked before it is amplified.
-//!   One that holds a sample louder than an app can be at that level trips
-//!   the source: the packet is dropped whole and the source stays silent
-//!   until it is armed again.
+//!   One that holds a sample louder than an app can be at that level is
+//!   never multiplied with one over the level, and trips the source: the
+//!   packet is dropped whole and the source stays silent until it is armed
+//!   again. Only a source that plays at its level before its wait is over,
+//!   because the level was seen to arrive, is not tripped by it: it has the
+//!   level before to go back to, see [`Bridge`].
 //!
 //! The check bounds how loud a sample is that passes, not how wrong the
 //! level is that it was captured at. A session that is not at the level the
@@ -64,9 +67,12 @@
 /// packet of the wait is, and the wait begins anew with it: such a packet
 /// was not captured at the level, and nothing says that the next one is.
 /// The source is played at one over its level after this much sound without
-/// one. Until then what arrives is thrown away, or, for a source that was
-/// told the level its sessions had before, played at one over that, see
-/// [`Bridge`], which also knows a shorter way to the end of the wait.
+/// one, and has settled then. Until then what arrives is thrown away, or,
+/// for a source that was told the level its sessions had before, played at
+/// one over that, see [`Bridge`]. That also knows a way to play packets
+/// within the bounds at one over the level before the wait is over. It
+/// makes the wait no shorter: a source has settled after this much sound
+/// within the bounds in a row, whatever was played of it meanwhile.
 ///
 /// That finds the old level only where it is loud. Sound at the old level
 /// that stays within the bounds of the gate for the whole wait cannot be
@@ -85,7 +91,9 @@ pub(crate) const SETTLE_MS: u64 = 50;
 /// A source that has not settled trips with the first such packet that ends
 /// at this time or later: its sessions are not at the level the booster was
 /// told, and its owner has to hear of that like of any other trip, instead
-/// of an app that stays silent with nobody knowing why.
+/// of an app that stays silent with nobody knowing why. That is so for a
+/// source that plays at its level because the level was seen to arrive, see
+/// [`Bridge`], as for one that plays nothing: neither has settled.
 ///
 /// Nothing else ends the wait, at this time or after it. A packet within the
 /// bounds, and silence, are what the source waits for, and tell nothing
@@ -165,15 +173,15 @@ const ARRIVAL_US: u64 = 2_000;
 /// to count as the app at the level of the source.
 ///
 /// The prediction is the loudest sample of the last [`LATELY_MS`]
-/// milliseconds times the ratio of the two levels. Sound is not as loud in one moment as in the
-/// next, so it is a wide band: 60 dB down, 18 dB up. Below it is what is no
-/// sound at all, the zeros of a pause, and what is so much quieter that it
-/// could as well be the end of a sound at the level before. Above it is
-/// what cannot be the same sound at the lower level. The upper side is the
-/// one that matters, because a run that is taken for the level is played a
-/// million times louder than the sound before it, the run itself included:
-/// it bounds the run to this many times the loudness of what was played
-/// before it.
+/// milliseconds times the ratio of the two levels. Sound is not as loud in
+/// one moment as in the next, so it is a wide band: 60 dB down, 18 dB up.
+/// Below it is what is no sound at all, the zeros of a pause, and what is so
+/// much quieter that it could as well be the end of a sound at the level
+/// before. Above it is what cannot be the same sound at the lower level.
+/// The upper side is the one that matters, because a run that is taken for
+/// the level is played a million times louder than the sound before it, the
+/// run itself included: it bounds the run to this many times the loudness
+/// of what was played before it.
 const ARRIVAL_BELOW: f32 = 1000.0;
 const ARRIVAL_ABOVE: f32 = 8.0;
 
@@ -207,16 +215,27 @@ pub(crate) enum Taken {
     Played,
     /// Nothing of it is played, and what was played of the source since it
     /// was armed ends here: it cannot be the app at the level the sessions
-    /// had before, see [`Bridge`]. The source goes on waiting in silence.
+    /// had before, see [`Bridge`], or it is beyond the bounds and there is
+    /// no such level to take it for any more, see [`Intake::rekey`]. The
+    /// source goes on waiting in silence.
     Unbridged,
     /// It tripped the source, see [`HEADROOM`] and [`SETTLE_LIMIT_MS`], and
     /// nothing of it is played.
     Tripped {
         /// Whether the source had settled since it was armed, which is to
-        /// say that it was played at its level. One that had not was still
-        /// waiting for sound at its level, and has never had it for the
-        /// length of [`SETTLE_MS`]: its owner cannot expect more of arming
-        /// it again.
+        /// say that [`SETTLE_MS`] of its sound in a row were within the
+        /// bounds. One that had not was still waiting for that, and has
+        /// never had it in the whole of [`SETTLE_LIMIT_MS`]: its owner
+        /// cannot expect more of arming it again.
+        ///
+        /// It does not say whether anything of the source was played. A
+        /// source that was told the level before is played while it waits,
+        /// at one over that level and, where its level was seen to arrive,
+        /// at one over its own, see [`Bridge`]. It has not settled by
+        /// that: two milliseconds showed the level, and the wait is there
+        /// to see whether it stays. So this says the same of a source with
+        /// a bridge and of one without, and the owner needs to know of
+        /// neither which it was.
         settled: bool,
     },
 }
@@ -235,7 +254,7 @@ struct Armed {
     /// Captured frames until `held` is given up for `level`.
     hold: usize,
     /// Captured frames within the bounds of the gate that still have to
-    /// arrive in a row before the source is played, see [`SETTLE_MS`].
+    /// arrive in a row before the source has settled, see [`SETTLE_MS`].
     settling: usize,
     /// Captured frames that arrived while the source settled.
     waited: usize,
@@ -243,15 +262,20 @@ struct Armed {
     /// in small steps and falls to it at once.
     scale: f32,
     /// What is known of the level the sessions had before, while the source
-    /// settles and plays what arrives at that level.
+    /// settles and there is sound at that level to play, or to go back to.
     bridge: Option<Bridge>,
+    /// Whether the level was seen to arrive while the source settles, see
+    /// [`Bridge`]: what is within the bounds is played at one over the
+    /// level then, though the wait goes on. Says nothing once it is over.
+    arrived: bool,
     /// Whether `scale` rises over [`BLEND_US`] instead of over the fade:
     /// from where the level arrived until it is there.
     quick: bool,
 }
 
 /// What a source knows while it plays the app at the level its sessions had
-/// before, until the level it was armed at arrives.
+/// before, until the level it was armed at arrives, and while it may have
+/// to go back to that.
 ///
 /// The owner writes the level and arms the source, and for a moment after
 /// that the capture goes on delivering the app at the level before: 41 to
@@ -261,17 +285,15 @@ struct Armed {
 /// level before plays it instead, multiplied with one over that level: the
 /// app as loud as it made itself, coming in over [`BRIDGE_FADE_MS`].
 ///
-/// Where the level arrives, the bridge ends, and that is read from the
-/// sound. Sound beyond the bounds of the gate is the app at the level
-/// before. When [`ARRIVAL_US`] of sound within the bounds follow it, and
-/// their loudest sample is above zero and where the two levels predict it,
-/// see [`ARRIVAL_BELOW`], the level has arrived with the first frame of
+/// Where the level arrives, the source goes over to it, and that is read
+/// from the sound. Sound beyond the bounds of the gate is the app at the
+/// level before. When [`ARRIVAL_US`] of sound within the bounds follow it,
+/// and their loudest sample is above zero and where the two levels predict
+/// it, see [`ARRIVAL_BELOW`], the level has arrived with the first frame of
 /// that run: the source is multiplied with one over its level, rising to it
-/// over [`BLEND_US`], and is a source that has settled, which sound beyond
-/// the bounds trips. A run is judged once, when it has that length. One
+/// over [`BLEND_US`]. A run is judged once, when it has that length. One
 /// that does not fit proves nothing either way, and the source goes on
-/// waiting for [`SETTLE_MS`] within the bounds as a source without a bridge
-/// does.
+/// playing what arrives at one over the level before.
 ///
 /// A packet is looked at whole before anything of it counts, or is
 /// multiplied. The old level reaches as far as the last frame beyond the
@@ -286,12 +308,40 @@ struct Armed {
 /// packet holds of such a run in which it gets to its length is played at
 /// one over the level from the first frame of that packet.
 ///
+/// # The wait goes on
+///
+/// None of this ends the wait, or makes it shorter. A source with a bridge
+/// waits for [`SETTLE_MS`] of sound within the bounds in a row like one
+/// without, the wait begins anew with every packet that holds a frame
+/// beyond them, and [`SETTLE_LIMIT_MS`] after the arming such a packet
+/// trips it as a source that has not settled. The bridge decides what is
+/// played meanwhile, and nothing else:
+///
+/// - Until the level was seen to arrive, every packet, at one over the
+///   level before.
+/// - From there on, a packet within the bounds at one over the level of the
+///   source. Two milliseconds showed the level, and they can be wrong, see
+///   below. So a packet that holds a frame beyond the bounds takes it back:
+///   it is the app at the level before again, the whole of it is played at
+///   one over that level as before, and the level is looked for anew, in
+///   that packet already. Such a packet trips nothing, because a source
+///   that waits is not tripped before the limit, with or without a bridge.
+/// - After the wait the bridge is gone and the source has settled: a packet
+///   beyond the bounds trips it, as every source.
+///
+/// So a source is tripped when it would be without a bridge, and with the
+/// same word about whether it had settled. And what the gate is there for
+/// holds on the way: a frame beyond the bounds of the level is in no case
+/// multiplied with one over the level, and a packet that holds one is, as a
+/// whole, either played at one over the level before, up to the first frame
+/// of a run that shows the level again, or not played.
+///
 /// # What can go wrong
 ///
 /// - **Sound at the level before that stops hard into a noise floor.** A
 ///   run of it that is above zero and within the band is taken for the
-///   level, and what follows is multiplied with one over the level, a
-///   million times too loud, until the level really arrives. The band
+///   level, and it and what follows are multiplied with one over the level,
+///   a million times too loud, until the level really arrives. The band
 ///   bounds that to [`ARRIVAL_ABOVE`] times, 18 dB, the loudest sample
 ///   that was played in the 50 ms before, the gate to [`HEADROOM`] times
 ///   full scale, and the limiter behind the mix to what the device plays.
@@ -299,9 +349,12 @@ struct Armed {
 ///   the band reaches beyond the gate and holds back nothing above it:
 ///   then any two milliseconds that are not silence and not 60 dB below
 ///   count, and a floor that nobody would hear leaves as loud as the gate
-///   lets it. If the app gets loud again before the level arrives, that
-///   trips the source as one that had settled, and its owner arms it again
-///   without a bridge, with that trip held against it.
+///   lets it. When the app gets loud again before the level arrives, the
+///   source goes back to the level before, see above, so the floor is
+///   heard like that until then and costs the source nothing. A floor that
+///   lasts for the whole of [`SETTLE_MS`] ends the wait, with a bridge as
+///   without one, and what is loud after it trips a source that has
+///   settled.
 /// - **A level that takes several frames to arrive.** The frames on its
 ///   way down that are within the bounds count for the run, and are played
 ///   with it, at a factor that is on its way to one over the level: too
@@ -341,7 +394,9 @@ struct Armed {
 /// The bridge is given up, and the wait goes on in silence as without one,
 /// when a packet holds what is no number or a sample louder than an app can
 /// be at the level before, and when the level of the source changes, see
-/// [`Intake::rekey`]: from there on three levels would be in the sound.
+/// [`Intake::rekey`]: from there on three levels would be in the sound. A
+/// source that plays at its level by then plays on, without a level before
+/// to go back to.
 #[derive(Clone, Copy)]
 struct Bridge {
     /// The level the sessions had before they were written.
@@ -448,11 +503,18 @@ impl Bridge {
             }
             arrived = self.fits(level);
         }
+        self.elapse(left, block);
+        arrived
+    }
+
+    /// Lets the time of `frames` frames pass for what is remembered, and
+    /// nothing else: for frames that tell nothing about a run, because it
+    /// was judged.
+    fn elapse(&mut self, frames: usize, block: usize) {
         // After as many frames as are remembered nothing is left to forget.
-        for _ in 0..left.min(block.saturating_mul(LATELY_PARTS)) {
+        for _ in 0..frames.min(block.saturating_mul(LATELY_PARTS)) {
             self.tick(block);
         }
-        arrived
     }
 
     /// Lets the time of one frame pass for what is remembered.
@@ -602,6 +664,7 @@ impl Intake {
                 waited: 0,
                 scale: 0.0,
                 bridge: from.filter(|from| is_from(*from, level)).map(Bridge::new),
+                arrived: false,
                 quick: false,
             })
         } else {
@@ -621,6 +684,12 @@ impl Intake {
     /// [`Bridge`]. Until the change has arrived the sound may be at the
     /// level before the arming, at the one it was armed at or at this one,
     /// and where one ends and the next begins is read from two levels only.
+    ///
+    /// One that has seen its level arrive plays on, at the larger of the two
+    /// levels like a source that has settled. It has the rest of its wait in
+    /// front of it all the same, and for the same reason no level before to
+    /// go back to: sound beyond the bounds ends what it plays, and it waits
+    /// in silence from there, see [`Taken::Unbridged`].
     pub(crate) fn rekey(&mut self, level: f32) -> bool {
         let State::Armed(armed) = &mut self.state else {
             return true;
@@ -632,7 +701,7 @@ impl Intake {
         armed.held = armed.counted().max(level);
         armed.hold = self.hold;
         armed.level = level;
-        if armed.bridge.take().is_some() {
+        if armed.bridge.take().is_some() && !armed.arrived {
             // What is played after the wait comes in from nothing.
             armed.scale = 0.0;
         }
@@ -649,9 +718,11 @@ impl Intake {
     }
 
     /// Whether what arrives is played as the app at the level its sessions
-    /// had before, see [`Bridge`].
+    /// had before, see [`Bridge`]. Not while it is played at the level of
+    /// the source because that was seen to arrive, though the bridge is
+    /// there to go back to.
     pub(crate) fn bridges(&self) -> bool {
-        matches!(&self.state, State::Armed(armed) if armed.bridge.is_some())
+        matches!(&self.state, State::Armed(armed) if armed.bridge.is_some() && !armed.arrived)
     }
 
     /// Takes a packet of interleaved frames as it was captured. Only what
@@ -676,67 +747,86 @@ impl Intake {
             // Whole packets only: one that begins before the end of the wait
             // is not cut in two, which makes the wait a little longer.
             armed.settle(frames);
-            armed.pass(frames);
             if beyond && armed.waited >= self.patience {
                 // See `SETTLE_LIMIT_MS`: only a packet like this one trips
                 // a source that waits, never one within the bounds, which
                 // would be the sound it waits for. A bridge changes nothing
-                // about that: sessions that do not arrive at their level
-                // are found by it, whatever was played of them until here.
+                // about that, and neither does a level that was seen to
+                // arrive: sessions that do not stay at their level for the
+                // length of the wait are found by it, whatever was played
+                // of them until here.
                 self.state = State::Tripped;
                 return Taken::Tripped { settled: false };
             }
-            let Some(mut bridge) = armed.bridge else {
+            if beyond || !armed.arrived {
+                armed.pass(frames);
+                // A packet beyond the bounds takes back that the level was
+                // seen to arrive, and begins the wait anew as it does for
+                // every source that waits: it was not captured at the
+                // level, so nothing says that what follows it is.
+                let played = std::mem::take(&mut armed.arrived);
+                armed.quick = false;
                 if beyond {
-                    // Not captured at the level, so nothing says that what
-                    // follows it is: the wait begins anew.
                     armed.settling = self.settle;
                 }
-                return Taken::Dropped;
-            };
-            // On a copy: what the packet adds to what is known counts only
-            // if the packet is played.
-            let seen = bridge.look(samples, self.channels, counted, self.arrival, self.block);
-            return match seen {
-                Seen::Neither => {
-                    // Such a packet is beyond the bounds as well.
-                    armed.settling = self.settle;
-                    (armed.bridge, armed.scale) = (None, 0.0);
-                    Taken::Unbridged
-                }
-                Seen::Before => {
-                    if beyond {
-                        armed.settling = self.settle;
+                let Some(mut bridge) = armed.bridge else {
+                    if played {
+                        // No level before to go back to, see `rekey`.
+                        armed.scale = 0.0;
+                        return Taken::Unbridged;
                     }
-                    // A source that has waited long enough needs no bridge
-                    // any more: the next packet is played at its level.
-                    armed.bridge = (armed.settling > 0).then_some(bridge);
-                    let before = 1.0 / bridge.from;
-                    let over = self.bridge_fade;
-                    multiply(samples, self.channels, &mut armed.scale, before, over);
-                    Taken::Played
-                }
-                Seen::Arrived(at) => {
-                    let end = (at * self.channels).min(samples.len());
-                    let (old, new) = samples.split_at_mut(end);
-                    let (before, target) = (1.0 / bridge.from, 1.0 / counted);
-                    multiply(
-                        old,
-                        self.channels,
-                        &mut armed.scale,
-                        before,
-                        self.bridge_fade,
-                    );
-                    // The run and what follows it, none of which is beyond
-                    // the bounds, and nothing of it at once.
-                    multiply(new, self.channels, &mut armed.scale, target, self.blend);
-                    (armed.settling, armed.bridge) = (0, None);
-                    armed.quick = armed.scale < target;
-                    Taken::Played
-                }
-            };
-        }
-        if beyond {
+                    return Taken::Dropped;
+                };
+                // On a copy: what the packet adds to what is known counts
+                // only if the packet is played.
+                let level = counted;
+                let seen = bridge.look(samples, self.channels, level, self.arrival, self.block);
+                return match seen {
+                    Seen::Neither => {
+                        // Such a packet is beyond the bounds as well.
+                        (armed.bridge, armed.scale) = (None, 0.0);
+                        Taken::Unbridged
+                    }
+                    Seen::Before => {
+                        // A source that has waited long enough needs no
+                        // bridge any more: the next packet is played at
+                        // its level. One that comes back here from its
+                        // level falls to the factor of the level before
+                        // at once.
+                        armed.bridge = (armed.settling > 0).then_some(bridge);
+                        let before = 1.0 / bridge.from;
+                        let over = self.bridge_fade;
+                        multiply(samples, self.channels, &mut armed.scale, before, over);
+                        Taken::Played
+                    }
+                    Seen::Arrived(at) => {
+                        let end = (at * self.channels).min(samples.len());
+                        let (old, new) = samples.split_at_mut(end);
+                        let (before, target) = (1.0 / bridge.from, 1.0 / level);
+                        let over = self.bridge_fade;
+                        multiply(old, self.channels, &mut armed.scale, before, over);
+                        // The run and what follows it, none of which is
+                        // beyond the bounds, and nothing of it at once.
+                        multiply(new, self.channels, &mut armed.scale, target, self.blend);
+                        // Played at the level from here on, and still
+                        // waiting: the bridge stays for as long as that.
+                        armed.arrived = armed.settling > 0;
+                        armed.bridge = armed.arrived.then_some(bridge);
+                        armed.quick = armed.scale < target;
+                        Taken::Played
+                    }
+                };
+            }
+            // The level was seen to arrive and this packet is within the
+            // bounds: it is played like that of a source that has settled,
+            // and has counted towards the wait like any other.
+            if let Some(bridge) = &mut armed.bridge {
+                bridge.elapse(frames, self.block);
+            }
+            if armed.settling == 0 {
+                (armed.arrived, armed.bridge) = (false, None);
+            }
+        } else if beyond {
             self.state = State::Tripped;
             return Taken::Tripped { settled: true };
         }
@@ -762,17 +852,20 @@ impl Intake {
             // however long after the arming it comes.
             armed.settle(frames);
             let level = armed.counted();
+            // The app pausing at the level before, or at the level of the
+            // source: silence either way, and played as that where sound
+            // is played, so that what is played around it keeps its place
+            // in time.
+            played = armed.arrived || armed.bridge.is_some();
             if let Some(bridge) = &mut armed.bridge {
-                // The app pausing at the level before, or at the level of
-                // the source: silence either way, and played as that, so
-                // that what is played around it keeps its place in time.
-                played = true;
-                if bridge.pause(frames, level, self.arrival, self.block) {
-                    (armed.settling, armed.quick) = (0, true);
+                if armed.arrived {
+                    bridge.elapse(frames, self.block);
+                } else if bridge.pause(frames, level, self.arrival, self.block) {
+                    (armed.arrived, armed.quick) = (true, true);
                 }
             }
             if armed.settling == 0 {
-                armed.bridge = None;
+                (armed.arrived, armed.bridge) = (false, None);
             }
         }
         armed.pass(frames);
@@ -1752,13 +1845,12 @@ mod tests {
         assert!(after.iter().all(|sample| close(*sample, 0.6)));
         assert!(heard.iter().all(|sample| *sample <= 0.6 * 1.000_01));
 
-        // From here on it is a source that has settled: played at one over
-        // its level at once, and tripped by sound beyond the gate.
+        // From here on what is within the bounds is played at one over the
+        // level at once, without a further wait.
         assert!(!intake.bridges());
         let (taken, stereo) = feed(&mut intake, arrived * 0.5);
         assert_eq!(taken, Taken::Played);
         assert!(stereo.iter().all(|sample| close(*sample, 0.3)));
-        assert_eq!(feed(&mut intake, 0.3).0, Taken::Tripped { settled: true });
     }
 
     #[test]
@@ -1887,7 +1979,415 @@ mod tests {
         let heard = left(&stereo);
         assert!(heard[0] < 0.6 * 0.05);
         assert!(heard[BLEND - 1..].iter().all(|sample| close(*sample, 0.6)));
+        // The pause and that packet are 20 ms of the wait, and with 30 ms
+        // more it is a source that has settled.
+        for _ in 0..SETTLE - 2 {
+            assert!(close(scale(&mut intake, arrived), 1.0 / HIGH));
+        }
         assert_eq!(feed(&mut intake, 0.3).0, Taken::Tripped { settled: true });
+
+        // Before that, what is loud is the level before again, as after
+        // any other arrival.
+        let mut intake = bridging(0.3);
+        let mut stereo = packet(0.3);
+        stereo[(PACKET - 48) * 2..].fill(arrived);
+        assert_eq!(intake.take(&mut stereo), Taken::Played);
+        assert!(intake.pause(PACKET) && !intake.bridges());
+        assert!(intake.pause(PACKET * 3), "and silence is played meanwhile");
+        assert!(close(scale(&mut intake, 0.3), 1.0 / FROM));
+        assert!(intake.bridges());
+    }
+
+    /// A packet in which the app is at the level before for `at` frames and
+    /// at the level of the source from there, playing 0.6 of full scale.
+    fn stepping(at: usize) -> Vec<f32> {
+        let mut stereo = packet(0.6 * FROM);
+        stereo[at * 2..].fill(0.6 * HIGH);
+        stereo
+    }
+
+    #[test]
+    fn sound_at_the_level_before_that_returns_is_played_as_that_and_trips_nothing() {
+        let mut intake = bridging(0.3);
+        // The app stops hard into a floor that is where its level would
+        // be. That is taken for the level, and played at one over it.
+        let floor = 0.6 * HIGH;
+        let (taken, stereo) = feed(&mut intake, floor);
+        assert_eq!(taken, Taken::Played);
+        assert!(close(stereo[PACKET * 2 - 1], floor / HIGH));
+        assert!(!intake.bridges());
+        // It was the app at the level before all the time, and that goes
+        // on. Nothing trips: the packets are played at one over the level
+        // before, from their first sample, as they were before the floor.
+        for at in 0..3 {
+            let (taken, stereo) = feed(&mut intake, 0.3);
+            assert_eq!(taken, Taken::Played, "packet {at}");
+            let all = stereo.iter().all(|sample| close(*sample, 0.6));
+            assert!(all, "packet {at}");
+            assert!(intake.is_armed() && intake.bridges(), "packet {at}");
+        }
+
+        // The level, when it does arrive, is found as it would have been
+        // without all that.
+        let mut stereo = stepping(100);
+        assert_eq!(intake.take(&mut stereo), Taken::Played);
+        let heard = left(&stereo);
+        assert!(heard[..100].iter().all(|sample| close(*sample, 0.6)));
+        assert!(heard[100] < 0.6 * 0.05 && heard[100..].is_sorted());
+        assert!(heard[100 + BLEND - 1..].iter().all(|s| close(*s, 0.6)));
+        assert!(!intake.bridges());
+        assert!(close(scale(&mut intake, floor), 1.0 / HIGH));
+
+        // Also in the very packet in which the sound comes back.
+        let mut intake = bridging(0.3);
+        assert_eq!(feed(&mut intake, floor).0, Taken::Played);
+        assert!(close(scale(&mut intake, floor), 1.0 / HIGH));
+        let mut stereo = stepping(100);
+        assert_eq!(intake.take(&mut stereo), Taken::Played);
+        let heard = left(&stereo);
+        assert!(heard[..100].iter().all(|sample| close(*sample, 0.6)));
+        assert!(heard[100 + BLEND - 1..].iter().all(|s| close(*s, 0.6)));
+        assert!(!intake.bridges());
+
+        // A packet of it that also holds sound within the bounds is the
+        // level before as a whole, when no run in it shows the level: 95
+        // frames do not.
+        let mut intake = bridging(0.3);
+        assert_eq!(feed(&mut intake, floor).0, Taken::Played);
+        let mut stereo = stepping(PACKET - (ARRIVAL - 1));
+        stereo[..40].fill(floor);
+        let before = stereo.clone();
+        assert_eq!(intake.take(&mut stereo), Taken::Played);
+        let same = |(out, was): (&f32, &f32)| close(*out, was / FROM);
+        assert!(stereo.iter().zip(&before).all(same));
+        assert!(intake.bridges());
+    }
+
+    #[test]
+    fn a_blend_that_was_cut_short_is_not_taken_up_after_the_wait() {
+        let mut intake = bridging(0.3);
+        let arrived = 0.6 * HIGH;
+        // The run is complete with the first of ten frames, and the factor
+        // has not got far when the level before is back.
+        let mut stereo = stepping(PACKET - (ARRIVAL - 1));
+        assert_eq!(intake.take(&mut stereo), Taken::Played);
+        assert!(intake.bridges());
+        let mut few = vec![arrived; 10 * 2];
+        assert_eq!(intake.take(&mut few), Taken::Played);
+        assert!(!intake.bridges());
+        assert!(few[19] > 0.6 * 0.15 && few[19] < 0.6 * 0.25);
+        assert!(close(scale(&mut intake, 0.3), 1.0 / FROM));
+        // Then the app pauses for the whole wait, and is at the level after
+        // it. That comes in over the fade of a source that has waited, not
+        // over the millisecond of a level that was seen to arrive.
+        for _ in 0..SETTLE {
+            assert_eq!(feed(&mut intake, 0.0).0, Taken::Played);
+        }
+        let (taken, stereo) = feed(&mut intake, arrived);
+        assert_eq!(taken, Taken::Played);
+        let heard = left(&stereo);
+        assert!(heard[BLEND * 2] < 0.6 * 0.15, "{}", heard[BLEND * 2]);
+        assert!(close(heard[PACKET - 1], 0.3), "half of the fade: half");
+    }
+
+    #[test]
+    fn a_source_has_settled_only_after_the_whole_wait_within_the_bounds() {
+        let (arrived, loud) = (0.6 * HIGH, 0.3);
+        // Where the level was seen to arrive, the packet with the last of
+        // the level before in it begins the wait, as it does for a source
+        // without a bridge. One packet less than the wait within the
+        // bounds after it, and what is loud is the level before.
+        let mut intake = bridging(loud);
+        assert_eq!(intake.take(&mut stepping(100)), Taken::Played);
+        for _ in 0..SETTLE - 1 {
+            assert!(close(scale(&mut intake, arrived), 1.0 / HIGH));
+        }
+        assert!(close(scale(&mut intake, loud), 1.0 / FROM));
+        assert!(intake.bridges());
+
+        // The whole wait, and the source has settled: what is loud now
+        // trips it, and says so.
+        let mut intake = bridging(loud);
+        assert_eq!(intake.take(&mut stepping(100)), Taken::Played);
+        for _ in 0..SETTLE {
+            assert!(close(scale(&mut intake, arrived), 1.0 / HIGH));
+        }
+        assert!(!intake.bridges());
+        let (taken, stereo) = feed(&mut intake, loud);
+        assert_eq!(taken, Taken::Tripped { settled: true });
+        assert_eq!(stereo, packet(loud), "nothing of it was multiplied");
+        assert!(!intake.is_armed());
+
+        // Silence counts as it does for the wait, however it comes, and is
+        // played meanwhile.
+        for flagged in [false, true] {
+            let mut intake = bridging(loud);
+            assert_eq!(intake.take(&mut stepping(100)), Taken::Played);
+            assert!(close(scale(&mut intake, arrived), 1.0 / HIGH));
+            for _ in 0..SETTLE - 2 {
+                if flagged {
+                    assert!(intake.pause(PACKET));
+                } else {
+                    assert_eq!(feed(&mut intake, 0.0).0, Taken::Played);
+                }
+            }
+            assert!(close(scale(&mut intake, arrived), 1.0 / HIGH), "{flagged}");
+            let (taken, _) = feed(&mut intake, loud);
+            assert_eq!(taken, Taken::Tripped { settled: true }, "{flagged}");
+        }
+
+        // The wait begins anew with every packet beyond the bounds: four
+        // packets within them, twice, are not five in a row.
+        let mut intake = bridging(loud);
+        for _ in 0..2 {
+            assert_eq!(intake.take(&mut stepping(100)), Taken::Played);
+            for _ in 0..SETTLE - 2 {
+                assert!(close(scale(&mut intake, arrived), 1.0 / HIGH));
+            }
+        }
+        assert!(close(scale(&mut intake, loud), 1.0 / FROM));
+    }
+
+    #[test]
+    fn a_source_that_goes_back_and_forth_is_tripped_at_the_bound() {
+        // The level is seen to arrive every 30 ms, and the level before is
+        // back 20 ms later, so the source never has the wait within the
+        // bounds. Everything is played until half a second has passed.
+        let mut intake = Intake::new(RATE, 2);
+        assert!(intake.arm(HIGH, Some(FROM)));
+        let mut tripped_at = None;
+        let mut at_the_level = 0;
+        for at in 0..LIMIT + 10 {
+            let mut stereo = match at % 3 {
+                0 => stepping(100),
+                1 => packet(0.6 * HIGH),
+                _ => packet(0.3),
+            };
+            match intake.take(&mut stereo) {
+                Taken::Played => {
+                    let factor =
+                        stereo[PACKET * 2 - 1] / if at % 3 == 2 { 0.3 } else { 0.6 * HIGH };
+                    let expected = if at % 3 == 2 { 1.0 / FROM } else { 1.0 / HIGH };
+                    assert!(close(factor, expected), "packet {at}: {factor}");
+                    at_the_level += usize::from(at % 3 != 2);
+                }
+                Taken::Tripped { settled } => {
+                    // By the first packet beyond the bounds that ends at
+                    // the bound or later, though it found the source
+                    // playing at its level: it had not settled.
+                    assert!(!settled);
+                    assert_eq!(stereo, packet(0.3), "nothing of it was multiplied");
+                    tripped_at = Some(at);
+                    break;
+                }
+                other => panic!("packet {at}: {other:?}"),
+            }
+        }
+        assert_eq!(tripped_at, Some(LIMIT));
+        assert_eq!(at_the_level, 34);
+        assert!(!intake.is_armed());
+    }
+
+    #[test]
+    fn nothing_beyond_the_bounds_is_multiplied_with_one_over_the_level() {
+        // Whatever is in the packets after the level was seen to arrive,
+        // and wherever in them: sound at the level before, at the level of
+        // the source, and silence, in pieces of any length.
+        let mut seed = 0x2545_f491_4f6c_dd1d_u64;
+        let mut next = |below: usize| {
+            seed = seed
+                .wrapping_mul(6_364_136_223_846_793_005)
+                .wrapping_add(1_442_695_040_888_963_407);
+            (seed >> 33) as usize % below
+        };
+        let bound = HIGH * HEADROOM;
+        let mut intake = Intake::new(RATE, 2);
+        // What was played at one over the level, what of the level before
+        // was played right after that, and the trips.
+        let (mut at_the_level, mut returns, mut trips) = (0_usize, 0_usize, 0_usize);
+        for round in 0..6000 {
+            if round % 30 == 0 {
+                // Before the bound of half a second, every time.
+                assert!(intake.arm(HIGH, Some(FROM)));
+            }
+            if next(7) == 0 {
+                intake.pause(next(200) + 1);
+                continue;
+            }
+            let mut stereo = Vec::with_capacity(PACKET * 2);
+            while stereo.len() < PACKET * 2 {
+                let value = match next(4) {
+                    0 => 0.3,
+                    1 | 2 => 0.6 * HIGH,
+                    _ => 0.0,
+                };
+                let frames = (next(300) + 1).min(PACKET - stereo.len() / 2);
+                stereo.extend(std::iter::repeat_n(value, frames * 2));
+            }
+            let captured = stereo.clone();
+            let was_at_the_level = intake.is_armed() && !intake.bridges();
+            match intake.take(&mut stereo) {
+                Taken::Played => {}
+                Taken::Tripped { settled } => {
+                    assert!(settled, "round {round}");
+                    assert!(intake.arm(HIGH, Some(FROM)));
+                    trips += 1;
+                    continue;
+                }
+                other => panic!("round {round}: {other:?}"),
+            }
+            let loud = captured.iter().any(|sample| sample.abs() > bound);
+            returns += usize::from(was_at_the_level && loud);
+            for (out, was) in stereo.iter().zip(&captured) {
+                if was.abs() > bound {
+                    // The level before, and never more than one over it.
+                    assert!(out.abs() <= was.abs() / FROM * 1.000_01, "round {round}");
+                } else if *was != 0.0 {
+                    assert!(out.abs() <= was.abs() / HIGH * 1.000_01, "round {round}");
+                    at_the_level += usize::from(out.abs() > was.abs() / HIGH * 0.5);
+                }
+            }
+        }
+        // All of it happened, and often.
+        assert!(at_the_level > 100_000, "{at_the_level} samples");
+        assert!(
+            returns > 300 && trips > 3,
+            "{returns} returns, {trips} trips"
+        );
+    }
+
+    #[test]
+    fn a_source_is_tripped_when_and_as_it_would_be_without_a_level_before() {
+        let mut seed = 0x9e37_79b9_7f4a_7c15_u64;
+        let mut next = |below: usize| {
+            seed = seed
+                .wrapping_mul(6_364_136_223_846_793_005)
+                .wrapping_add(1_442_695_040_888_963_407);
+            (seed >> 33) as usize % below
+        };
+        // The same sound, pauses and changes of the level for two sources,
+        // of which one was told the level before.
+        let (mut with, mut without) = (Intake::new(RATE, 2), Intake::new(RATE, 2));
+        let (mut settled, mut unsettled, mut played, mut ahead) = (0, 0, 0, 0);
+        let mut quiet = 0;
+        for round in 0..40_000 {
+            if round % 64 == 0 {
+                // Stretches with much of the level before, and with little.
+                quiet = next(4);
+            }
+            if !without.is_armed() || next(400) == 0 {
+                assert!(with.arm(HIGH, Some(FROM)) && without.arm(HIGH, None));
+            }
+            match next(40) {
+                0 => {
+                    let level = [HIGH, LOW, 1.5e-6][next(3)];
+                    assert!(with.rekey(level) && without.rekey(level));
+                    continue;
+                }
+                1..=4 => {
+                    let frames = next(600) + 1;
+                    with.pause(frames);
+                    without.pause(frames);
+                    continue;
+                }
+                _ => {}
+            }
+            let mut stereo = Vec::with_capacity(PACKET * 2);
+            while stereo.len() < PACKET * 2 {
+                let value = match next(3 + quiet * 6) {
+                    0 => 0.3,
+                    1 => 0.0,
+                    _ => 0.6 * HIGH,
+                };
+                let frames = (next(300) + 1).min(PACKET - stereo.len() / 2);
+                stereo.extend(std::iter::repeat_n(value, frames * 2));
+            }
+            if next(300) == 0 {
+                // What no app plays at the level before.
+                stereo[next(PACKET * 2)] = [f32::NAN, FROM * 4.5][next(2)];
+            }
+            let mut copy = stereo.clone();
+            let (bridged, plain) = (with.take(&mut copy), without.take(&mut stereo));
+            match plain {
+                Taken::Tripped { settled: had } => {
+                    assert_eq!(bridged, plain, "round {round}");
+                    settled += usize::from(had);
+                    unsettled += usize::from(!had);
+                }
+                Taken::Played => {
+                    assert_eq!(bridged, Taken::Played, "round {round}");
+                    played += 1;
+                }
+                Taken::Dropped => {
+                    assert!(!matches!(bridged, Taken::Tripped { .. }), "round {round}");
+                    ahead += usize::from(bridged == Taken::Played);
+                }
+                Taken::Unbridged => panic!("round {round}: it has no bridge"),
+            }
+            assert_eq!(with.is_armed(), without.is_armed(), "round {round}");
+        }
+        // Both kinds of trips, and packets that only the one played.
+        assert!(settled > 50 && unsettled > 50, "{settled} and {unsettled}");
+        assert!(played > 5000 && ahead > 5000, "{played} and {ahead}");
+    }
+
+    #[test]
+    fn a_change_of_the_level_after_it_was_seen_to_arrive_does_not_silence_the_source() {
+        let (arrived, lower) = (0.6 * HIGH, 0.6 * LOW);
+        let mut intake = bridging(0.3);
+        assert!(close(scale(&mut intake, arrived), 1.0 / HIGH));
+        assert!(intake.rekey(LOW));
+        assert!(intake.is_armed() && !intake.bridges());
+        // It plays on, at the larger of the two levels, while the sessions
+        // follow.
+        let (taken, stereo) = feed(&mut intake, arrived);
+        assert_eq!(taken, Taken::Played);
+        assert!(stereo.iter().all(|sample| close(*sample, 0.6)));
+        let (taken, stereo) = feed(&mut intake, lower);
+        assert_eq!(taken, Taken::Played);
+        assert!(stereo.iter().all(|sample| close(*sample, 0.3)));
+        // The wait is not over, so what is loud does not trip it. But with
+        // three levels in the sound there is none to go back to: it ends
+        // what is played, and the source waits in silence.
+        let (taken, stereo) = feed(&mut intake, 0.3);
+        assert_eq!(taken, Taken::Unbridged);
+        assert_eq!(stereo, packet(0.3), "nothing of it was multiplied");
+        assert!(intake.is_armed() && !intake.bridges());
+        assert_eq!(feed(&mut intake, 0.3).0, Taken::Dropped);
+        assert!(!intake.pause(PACKET));
+        for _ in 0..SETTLE - 1 {
+            assert_eq!(feed(&mut intake, lower).0, Taken::Dropped);
+        }
+        let (taken, stereo) = feed(&mut intake, lower);
+        assert_eq!(taken, Taken::Played);
+        assert!(stereo[0] < 0.01, "and comes in from nothing");
+
+        // With the rest of the wait within the bounds it has settled like
+        // any other source.
+        let mut intake = bridging(0.3);
+        assert!(close(scale(&mut intake, arrived), 1.0 / HIGH));
+        assert!(intake.rekey(LOW));
+        for _ in 0..SETTLE - 1 {
+            assert_eq!(feed(&mut intake, lower).0, Taken::Played);
+        }
+        assert_eq!(feed(&mut intake, 0.3).0, Taken::Tripped { settled: true });
+    }
+
+    #[test]
+    fn what_an_app_cannot_play_at_the_level_before_ends_what_is_played_after_the_arrival_too() {
+        for wrong in [f32::NAN, FROM * 4.001] {
+            let mut intake = bridging(0.3);
+            assert!(close(scale(&mut intake, 0.6 * HIGH), 1.0 / HIGH));
+            let mut stereo = packet(0.3);
+            stereo[7] = wrong;
+            let before = stereo.clone();
+            assert_eq!(intake.take(&mut stereo), Taken::Unbridged, "{wrong}");
+            let same = |(a, b): (&f32, &f32)| a.to_bits() == b.to_bits();
+            assert!(stereo.iter().zip(&before).all(same), "{wrong}");
+            // It is no trip: the source waits in silence, without a bridge.
+            assert!(intake.is_armed() && !intake.bridges());
+            assert_eq!(feed(&mut intake, 0.3).0, Taken::Dropped);
+        }
     }
 
     #[test]
