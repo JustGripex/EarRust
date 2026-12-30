@@ -22,9 +22,33 @@
 //! - **Where the level changes in the captured sound, it changes within a
 //!   millisecond.** The peaks changed from one millisecond to the next, and
 //!   no ramp was seen at that resolution. That is how steep the change is.
-//!   How long after a level was written the capture still delivers sound at
-//!   the level before, which was on its way through Windows by then, was
-//!   not measured.
+//! - **A level is in the captured sound about 42 ms after it was written.**
+//!   Twelve changes of the level of a session, in both directions: the
+//!   capture of its process went on delivering sound at the level before
+//!   for 41 to 42 ms after the write, and once for 31. That is what was on
+//!   its way through Windows by then. It is as long as the app is still
+//!   heard by itself after its sessions were written to a marker, and as
+//!   long as a source goes on receiving the app at its old level after it
+//!   was armed.
+//! - **A copy that throws that sound away sets in 120 to 160 ms after the
+//!   app has gone.** In the mix of the device, with a booster that threw
+//!   away everything that arrived until 50 ms were within the bounds of
+//!   the level: after the sound of the app fell to the level of its
+//!   marker, the copy was not heard for more than 120 ms and less than
+//!   160 ms. Somebody who takes an app above 100 % hears that as the sound
+//!   dropping out. It is made of the packet in which the level is seen to
+//!   arrive, the 50 ms of that wait, the 20 ms over which a source comes
+//!   in, and the way through the queue of the source, the limiter and the
+//!   buffer of the device. The other way round, when the app went back to
+//!   100 %, the gap was about 42 ms: the copy stops when it is told, and
+//!   the level arrives that much later.
+//!
+//! The last two are why a source that is told the level its sessions had
+//! plays what arrives at that level, see [`crate::Booster::arm`]. What the
+//! take-over sounds like with that was not measured: how much of the 120 to
+//! 160 ms is left, and whether the app and its copy are heard at the same
+//! time for a moment. Both follow from how the 42 ms compare to the delay
+//! of the copy, and the 42 ms are from one computer.
 //! - **A capture in another layout than that of the device is scaled.** Over
 //!   30 s of music the meter of the device read 0.3051 on its front left and
 //!   0.3050 on its front right channel. A capture that was asked for in

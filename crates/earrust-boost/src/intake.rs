@@ -192,9 +192,10 @@ pub(crate) enum Taken {
     /// nothing of it is played.
     Tripped {
         /// Whether the source had settled since it was armed, which is to
-        /// say that it was played. One that had not was still waiting for
-        /// sound at its level, and has never had it for the length of
-        /// [`SETTLE_MS`]: its owner cannot expect more of arming it again.
+        /// say that it was played at its level. One that had not was still
+        /// waiting for sound at its level, and has never had it for the
+        /// length of [`SETTLE_MS`]: its owner cannot expect more of arming
+        /// it again.
         settled: bool,
     },
 }

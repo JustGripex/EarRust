@@ -230,10 +230,17 @@ impl AudioEngine {
     /// plays it again, amplified. Meanwhile the app's own sessions are held
     /// at a level nobody hears, about a millionth, and the booster makes up
     /// for it: Windows hands out the sound of an app behind the level of its
-    /// sessions. Whenever a booster takes an app over, also again after a
-    /// session of the app went, came with another level or was set by
-    /// another program, the app is silent for a moment, about a tenth of a
-    /// second.
+    /// sessions.
+    ///
+    /// When a booster takes an app over for the first time, it is told the
+    /// level that the sessions of the app had until then, and plays what
+    /// still arrives at that level instead of leaving the app silent until
+    /// the new level has arrived; where it arrives, a few milliseconds are
+    /// missing. That holds for an app whose sessions were all at one level
+    /// of at least 0.05. In every other case, and whenever a booster takes
+    /// an app over again, after a session of the app went, came with
+    /// another level or was set by another program, the app is silent for
+    /// a moment: 120 to 160 ms where it was measured.
     ///
     /// An app that its booster has to take over again more than six times
     /// in half a minute is not boosted any more. Taking it over for the

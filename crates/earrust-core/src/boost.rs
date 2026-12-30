@@ -867,15 +867,17 @@ impl Sources {
     /// app up for being tried.
     ///
     /// What is counted is every arming after it in the same capture. Each
-    /// is a gap of about a tenth of a second in the sound of the app, and a
-    /// moment in which the booster takes a level on trust. A source is
-    /// armed again for a session that came or went, for a level from
-    /// outside, for a trip. Each has its reason, and none of them says how
-    /// often it may come: a session that somebody else keeps setting, or an
-    /// app that opens and closes sessions all the time, would have the
-    /// source armed without end. Whatever the reason, so many in so short a
-    /// time mean that this app cannot be held at a marker, and it is better
-    /// off playing by itself.
+    /// is a gap of more than a tenth of a second in the sound of the app,
+    /// since only the first arming of a capture has the sound of the level
+    /// before played, see [`bridged_from`], and each is a moment in which
+    /// the booster takes a level on trust. A source is armed again for a
+    /// session that came or went, for a level from outside, for a trip.
+    /// Each has its reason, and none of them says how often it may come: a
+    /// session that somebody else keeps setting, or an app that opens and
+    /// closes sessions all the time, would have the source armed without
+    /// end. Whatever the reason, so many in so short a time mean that this
+    /// app cannot be held at a marker, and it is better off playing by
+    /// itself.
     ///
     /// Counted for the process, not for one capture of it, as in
     /// [`Self::gives_up_tripped`]: the armings of one capture are not
