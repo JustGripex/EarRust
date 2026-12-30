@@ -237,8 +237,10 @@ impl AudioEngine {
     ///
     /// An app that this happens to more than six times in half a minute is
     /// not boosted any more, and neither is one that its booster finds
-    /// louder than its level allows twice in five minutes without a session
-    /// that explains it. Such an app plays by itself, at most at 1.0, until
+    /// louder than its level allows without a session that explains it:
+    /// twice in five minutes while the booster played it, or once when it
+    /// never came down to its level in the half second after the booster
+    /// took it over. Such an app plays by itself, at most at 1.0, until
     /// all its sessions on the device are gone, and
     /// [`AudioEvent::AppsChanged`] says so.
     ///
@@ -619,7 +621,7 @@ impl Engine {
         }
         // And so may this one, about a capture that it has closed since.
         let source = match event {
-            Started { pid } | Tripped { pid } | Failed { pid } => Some(pid),
+            Started { pid } | Tripped { pid, .. } | Failed { pid } => Some(pid),
             Stopped => None,
         };
         if source.is_some_and(|pid| !device.is_captured_since(pid, list)) {
@@ -633,8 +635,8 @@ impl Engine {
                     let _ = self.sync_boost(device_id);
                 }
             }
-            earrust_boost::Event::Tripped { pid } => {
-                if device.on_source_tripped(pid, arming) {
+            earrust_boost::Event::Tripped { pid, settled } => {
+                if device.on_source_tripped(pid, arming, settled) {
                     let _ = self.sync_boost(device_id);
                     // What tripped it may have been a level from outside or
                     // a session that is new here, and it may have been
@@ -1432,8 +1434,10 @@ impl Device {
     /// looks for it: first among the sessions that are known, then among
     /// those that Windows has and that are not known here. If neither
     /// explains it, there is sound in the capture that nobody here can
-    /// hold at the marker, see [`Sources::gives_up_tripped`].
-    fn on_source_tripped(&mut self, pid: u32, arming: u64) -> bool {
+    /// hold at the marker. Then `settled`, which is whether the booster had
+    /// let the source through since it was armed, decides whether the
+    /// source is armed once more, see [`Sources::gives_up_tripped`].
+    fn on_source_tripped(&mut self, pid: u32, arming: u64, settled: bool) -> bool {
         if !self.boost.sources.trip(pid, arming) {
             return false;
         }
@@ -1468,7 +1472,7 @@ impl Device {
                 explained = self.sessions.iter().any(|session| found.contains(&session.token) && loud(session));
             }
         }
-        if self.boost.sources.gives_up_tripped(pid, explained, Instant::now()) {
+        if self.boost.sources.gives_up_tripped(pid, explained, settled, Instant::now()) {
             self.on_source_failed(pid);
         }
         true

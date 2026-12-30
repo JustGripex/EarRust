@@ -136,7 +136,13 @@ pub(crate) enum Taken {
     Played,
     /// It tripped the source, see [`HEADROOM`] and [`SETTLE_LIMIT_MS`], and
     /// nothing of it is played.
-    Tripped,
+    Tripped {
+        /// Whether the source had settled since it was armed, which is to
+        /// say that it was played. One that had not was still waiting for
+        /// sound at its level, and has never had it for the length of
+        /// [`SETTLE_MS`]: its owner cannot expect more of arming it again.
+        settled: bool,
+    },
 }
 
 /// A source that is armed.
@@ -307,7 +313,7 @@ impl Intake {
                     // trips a source that waits, never one within the
                     // bounds, which would be the sound it waits for.
                     self.state = State::Tripped;
-                    return Taken::Tripped;
+                    return Taken::Tripped { settled: false };
                 }
                 // Not captured at the level, so nothing says that what
                 // follows it is: the wait begins anew.
@@ -317,7 +323,7 @@ impl Intake {
         }
         if beyond {
             self.state = State::Tripped;
-            return Taken::Tripped;
+            return Taken::Tripped { settled: true };
         }
         let target = 1.0 / counted;
         // Down at once, because too quiet is the safe side; up over the
@@ -507,7 +513,7 @@ mod tests {
         }
         // Half a second after arming its owner hears of it.
         let (taken, stereo) = feed(&mut intake, 0.3);
-        assert_eq!(taken, Taken::Tripped);
+        assert_eq!(taken, Taken::Tripped { settled: false });
         assert_eq!(stereo, packet(0.3));
         assert!(!intake.is_armed());
         // Once, and silent from then on like any source that was tripped.
@@ -522,7 +528,8 @@ mod tests {
             let value = if at % SETTLE == 0 { 0.3 } else { HIGH };
             match feed(&mut intake, value).0 {
                 Taken::Dropped => {}
-                Taken::Tripped => {
+                Taken::Tripped { settled } => {
+                    assert!(!settled, "it never was played");
                     tripped_at = Some(at);
                     break;
                 }
@@ -595,7 +602,11 @@ mod tests {
                     None => assert!(!intake.pause(PACKET)),
                 }
             }
-            assert_eq!(feed(&mut intake, 0.3).0, Taken::Tripped, "{quiet:?}");
+            assert_eq!(
+                feed(&mut intake, 0.3).0,
+                Taken::Tripped { settled: false },
+                "{quiet:?}"
+            );
             assert!(!intake.is_armed());
         }
 
@@ -610,6 +621,36 @@ mod tests {
     }
 
     #[test]
+    fn a_trip_says_whether_the_source_had_settled() {
+        // Never played: half a second of the app at its own level.
+        let mut intake = Intake::new(RATE, 2);
+        intake.arm(HIGH);
+        for _ in 0..LIMIT - 1 {
+            assert_eq!(feed(&mut intake, 0.3).0, Taken::Dropped);
+        }
+        assert_eq!(feed(&mut intake, 0.3).0, Taken::Tripped { settled: false });
+
+        // The wait is over with its last packet. What trips the source
+        // after that trips one that was let through, also when nothing of
+        // it was played yet.
+        let mut intake = Intake::new(RATE, 2);
+        intake.arm(HIGH);
+        for _ in 0..SETTLE {
+            assert_eq!(feed(&mut intake, HIGH).0, Taken::Dropped);
+        }
+        assert_eq!(feed(&mut intake, 0.3).0, Taken::Tripped { settled: true });
+
+        // A source that played and is armed again waits again, and is told
+        // as one that waits.
+        let mut intake = playing(HIGH);
+        intake.arm(HIGH);
+        for _ in 0..LIMIT - 1 {
+            assert_eq!(feed(&mut intake, 0.3).0, Taken::Dropped);
+        }
+        assert_eq!(feed(&mut intake, 0.3).0, Taken::Tripped { settled: false });
+    }
+
+    #[test]
     fn the_time_to_settle_begins_anew_with_every_arming() {
         let mut intake = Intake::new(RATE, 2);
         intake.arm(HIGH);
@@ -621,7 +662,7 @@ mod tests {
         for at in 0..LIMIT - 1 {
             assert_eq!(feed(&mut intake, 0.3).0, Taken::Dropped, "packet {at}");
         }
-        assert_eq!(feed(&mut intake, 0.3).0, Taken::Tripped);
+        assert_eq!(feed(&mut intake, 0.3).0, Taken::Tripped { settled: false });
     }
 
     #[test]
@@ -730,7 +771,7 @@ mod tests {
                     let captured = samples.clone();
                     assert_eq!(
                         intake.take(&mut samples),
-                        Taken::Tripped,
+                        Taken::Tripped { settled: true },
                         "channel {at} of {channels}, frame {frame}"
                     );
                     // Nothing of the packet was multiplied, in any channel.
@@ -791,7 +832,7 @@ mod tests {
         // A session at a hundredth of full level, which somebody set in
         // another mixer: an ordinary sound is thousands of times too loud.
         let (taken, stereo) = feed(&mut intake, 0.01 * 0.3);
-        assert_eq!(taken, Taken::Tripped);
+        assert_eq!(taken, Taken::Tripped { settled: true });
         // Nothing of the packet was multiplied.
         assert_eq!(stereo, packet(0.01 * 0.3));
         assert!(!intake.is_armed());
@@ -803,7 +844,11 @@ mod tests {
                 let mut stereo = packet(HIGH * 0.5);
                 stereo[at] = loud;
                 let before = stereo.clone();
-                assert_eq!(intake.take(&mut stereo), Taken::Tripped, "{loud} at {at}");
+                assert_eq!(
+                    intake.take(&mut stereo),
+                    Taken::Tripped { settled: true },
+                    "{loud} at {at}"
+                );
                 assert_eq!(stereo, before);
             }
         }
@@ -829,7 +874,7 @@ mod tests {
                 let mut intake = playing(level);
                 assert_eq!(
                     feed(&mut intake, value).0,
-                    Taken::Tripped,
+                    Taken::Tripped { settled: true },
                     "{value} at {level}"
                 );
             }
@@ -842,7 +887,11 @@ mod tests {
             let mut intake = playing(HIGH);
             let mut stereo = packet(HIGH * 0.5);
             stereo[7] = wrong;
-            assert_eq!(intake.take(&mut stereo), Taken::Tripped, "{wrong}");
+            assert_eq!(
+                intake.take(&mut stereo),
+                Taken::Tripped { settled: true },
+                "{wrong}"
+            );
             // The samples next to it were not played either.
             assert_eq!(stereo[6], HIGH * 0.5);
         }
@@ -851,7 +900,7 @@ mod tests {
     #[test]
     fn a_tripped_source_stays_silent_until_it_is_armed_again() {
         let mut intake = playing(HIGH);
-        assert_eq!(feed(&mut intake, 0.5).0, Taken::Tripped);
+        assert_eq!(feed(&mut intake, 0.5).0, Taken::Tripped { settled: true });
         // Also when what follows would pass, and whatever it is told.
         for _ in 0..200 {
             assert_eq!(feed(&mut intake, HIGH * 0.5).0, Taken::Dropped);
@@ -1011,7 +1060,10 @@ mod tests {
         assert!(close(last, 1.0), "it was half of the way: half of the fade");
         assert!(close(scale(&mut intake, LOW * 0.5), 1.0 / LOW));
         // And the gate is at the lower level again.
-        assert_eq!(feed(&mut intake, HIGH * 3.0).0, Taken::Tripped);
+        assert_eq!(
+            feed(&mut intake, HIGH * 3.0).0,
+            Taken::Tripped { settled: true }
+        );
     }
 
     #[test]
@@ -1025,7 +1077,10 @@ mod tests {
         // What is beyond the larger of the two trips at any time.
         let mut tripping = playing(HIGH);
         tripping.rekey(LOW);
-        assert_eq!(feed(&mut tripping, HIGH * 4.5).0, Taken::Tripped);
+        assert_eq!(
+            feed(&mut tripping, HIGH * 4.5).0,
+            Taken::Tripped { settled: true }
+        );
     }
 
     #[test]
@@ -1102,6 +1157,6 @@ mod tests {
         // The half frame is looked at by the gate all the same.
         let mut odd = vec![HIGH; 7];
         odd[6] = 1.0;
-        assert_eq!(intake.take(&mut odd), Taken::Tripped);
+        assert_eq!(intake.take(&mut odd), Taken::Tripped { settled: true });
     }
 }

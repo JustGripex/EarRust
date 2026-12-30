@@ -234,6 +234,9 @@ pub(crate) struct News {
     started: bool,
     /// The packet tripped the source.
     tripped: bool,
+    /// Whether the source that it tripped had settled, see
+    /// [`Taken::Tripped`]. Says nothing without a trip.
+    settled: bool,
 }
 
 /// One source on its way from its capture into the mix.
@@ -298,20 +301,24 @@ impl Feed {
         // pause of something that is known to arrive.
         let started = !self.heard && has_sound(samples);
         self.heard |= started;
-        let tripped = match self.intake.take(samples) {
-            Taken::Dropped => false,
+        let (tripped, settled) = match self.intake.take(samples) {
+            Taken::Dropped => (false, false),
             Taken::Played => {
                 mixer.push(self.pid, samples);
-                false
+                (false, false)
             }
-            Taken::Tripped => {
+            Taken::Tripped { settled } => {
                 // Nothing of this packet. What passed before it was within
                 // bounds, and fades out.
                 mixer.release(self.pid);
-                true
+                (true, settled)
             }
         };
-        News { started, tripped }
+        News {
+            started,
+            tripped,
+            settled,
+        }
     }
 
     /// Takes frames that the capture delivered as silence.
@@ -400,7 +407,10 @@ fn drain_into(
             Packet::Sound(samples) => {
                 let brought = feed.sound(samples, mixer);
                 news.started |= brought.started;
+                // A source trips once and is silent until it is armed, which
+                // is not in here: at most one packet of a go brings this.
                 news.tripped |= brought.tripped;
+                news.settled |= brought.settled;
             }
             Packet::Silence(frames) => feed.silence(frames, mixer),
         }
@@ -668,7 +678,10 @@ impl<'a> Worker<'a> {
                 on_event(Event::Started { pid });
             }
             if news.tripped {
-                on_event(Event::Tripped { pid });
+                on_event(Event::Tripped {
+                    pid,
+                    settled: news.settled,
+                });
             }
             true
         });
@@ -1057,6 +1070,7 @@ mod tests {
         let heard = News {
             started: true,
             tripped: false,
+            settled: false,
         };
         assert_eq!(stage.round(0.25).0, heard);
         // Once: a pause and what follows it are nothing new.
@@ -1189,9 +1203,10 @@ mod tests {
             let (news, heard) = stage.round(0.4);
             assert!(!news.tripped && silent(&heard), "packet {at}");
         }
-        // Half a second after arming the owner hears of it, as of any trip.
+        // Half a second after arming the owner hears of it, as of any trip,
+        // and that the source never came to be played.
         let (news, heard) = stage.round(0.4);
-        assert!(news.tripped && silent(&heard));
+        assert!(news.tripped && !news.settled && silent(&heard));
         // Once, and nothing of the source is played, also not what is quiet
         // enough afterwards.
         let (news, heard) = stage.round(0.4);
@@ -1211,7 +1226,8 @@ mod tests {
         // Somebody sets the session to 100 % in another mixer. What arrives
         // is the app as it is, and would be played 750 000 times as loud.
         let (news, heard) = stage.round(0.2);
-        assert!(news.tripped && !news.started);
+        // It is told as a source that was played, which it was.
+        assert!(news.tripped && news.settled && !news.started);
         let mut rest = heard;
         // The sound goes on as loud as it was set: it never trips again, and
         // nothing of it is played.

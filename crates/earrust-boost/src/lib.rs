@@ -37,8 +37,9 @@
 //! 4. [`Event::Tripped`] says that the booster found the source louder than
 //!    its level allows, which is what a session looks like that somebody
 //!    else has set, or that the source was still louder than that half a
-//!    second after it was armed. The source is silent from then on. The
-//!    caller puts the sessions right and arms it again, or gives it up.
+//!    second after it was armed; the event says which of the two. The
+//!    source is silent from then on. The caller puts the sessions right and
+//!    arms it again, or gives it up.
 //!
 //! The booster checks every packet of an armed source before it amplifies
 //! it, and a limiter keeps whatever leaves below full scale. Both bound how
@@ -48,9 +49,25 @@
 //! played up to a million times too loud, as far as the limiter lets it: the
 //! quiet parts of an app that nobody turned down, at full scale. So both are
 //! there for the moments in which the caller cannot have known better, and
-//! neither replaces the order above. A caller that is told of a trip it
-//! cannot explain has lost track of a session, and must not simply arm the
-//! source again.
+//! neither replaces the order above.
+//!
+//! A trip that the caller can explain, by a session it finds at another
+//! level, is put right and the source armed again. One that it cannot
+//! explain may mean that it has lost track of a session, and a caller that
+//! went on arming such a source would go on playing the quiet parts of that
+//! session. What it may do depends on what the event says:
+//!
+//! - The source had settled, so it was played. What was too loud may be gone
+//!   by the time the caller looks: a session that has ended since, or a
+//!   single sample beyond what an app at its level is taken to play. Arming
+//!   the source once more is a fair try then, because the wait after arming
+//!   looks at the sound again before any of it is played. A second such
+//!   trip soon after says that it was no accident, and the source is to be
+//!   given up.
+//! - The source had not settled. Then that look has just been taken, for
+//!   half a second, and the sound never was within the level for 50 ms in a
+//!   row. Arming again could only repeat it, with the app silent meanwhile,
+//!   so the source is to be given up at once.
 //!
 //! ```no_run
 //! use std::time::Duration;
@@ -61,7 +78,8 @@
 //! let device_id = "{0.0.0.00000000}.{...}"; // IMMDevice::GetId
 //! let booster = Booster::start(device_id, |event, _list| match event {
 //!     Event::Started { pid } => println!("turn {pid} down, then arm it"),
-//!     Event::Tripped { pid } => println!("{pid} is not at its level"),
+//!     Event::Tripped { pid, settled: true } => println!("{pid} is not at its level"),
+//!     Event::Tripped { pid, settled: false } => println!("{pid} never got to its level"),
 //!     Event::Failed { pid } => println!("{pid} cannot be boosted"),
 //!     Event::Stopped => println!("the device is gone"),
 //! })?;
@@ -198,7 +216,17 @@ pub enum Event {
     /// Windows has not applied the level yet. The caller looks which, puts
     /// it right and arms the source again, or makes the process audible
     /// again and leaves it alone.
-    Tripped { pid: u32 },
+    Tripped {
+        pid: u32,
+        /// Whether the source had settled since it was armed, which is to
+        /// say that it was played: `true` for a source that the booster let
+        /// through and then found too loud, `false` for one that it was
+        /// still holding back because its sound had not been within the
+        /// level for 50 ms in a row, half a second after the arming or
+        /// later. The second kind has been given the time that arming it
+        /// again would give it, see the top of this crate.
+        settled: bool,
+    },
     /// The capture of this process could not be opened, or stopped working. The
     /// source is dropped and not retried; naming the pid again in a later
     /// `set_sources` tries again. The caller must make the process audible again.

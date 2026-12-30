@@ -827,17 +827,32 @@ impl Sources {
     /// session is brought to its marker and the source is armed again.
     ///
     /// A trip that nothing explains is another matter. The capture then
-    /// carries sound that nobody here holds at the marker, and the booster
+    /// carried sound that nobody here holds at the marker, and the booster
     /// only trips over the loudest of it: what stays below its threshold is
-    /// played, a million times too loud. Once, it may have been a level that
-    /// Windows was late with. The second time within
-    /// [`UNEXPLAINED_WINDOW`], the source is given up as one whose capture
-    /// failed.
+    /// played, a million times too loud. What becomes of the source depends
+    /// on `settled`, which says whether the booster had let it through
+    /// since it was armed, see [`earrust_boost::Event::Tripped`]:
     ///
-    /// The first is held against the process, not against one capture of
+    /// - A source that was played is armed again, once. What was too loud
+    ///   may be gone by now: a session that ended before anybody looked, or
+    ///   a sample beyond what an app at its level is taken to play. Nothing
+    ///   here can tell that from a session that is still there and not
+    ///   known, and it is not taken on trust either: an armed source is
+    ///   played only after 50 ms of its sound in a row were within its
+    ///   level, so one that still carries such a session where it is loud
+    ///   trips again before anything of it is heard. The second trip of
+    ///   this kind within [`UNEXPLAINED_WINDOW`] gives the source up as one
+    ///   whose capture failed: by then it is no accident.
+    /// - A source that was not played is given up at once. The booster has
+    ///   waited half a second for its sound to come down to the level,
+    ///   which is all the allowance there is for a level that Windows is
+    ///   late with. Arming it again would only wait again, with the app
+    ///   held at its marker and no copy of it to hear.
+    ///
+    /// All of this is held against the process, not against one capture of
     /// it: a source that was dropped and named again in between, or whose
     /// booster was, has not become any more trustworthy.
-    pub(crate) fn gives_up_tripped(&mut self, pid: u32, explained: bool, now: Instant) -> bool {
+    pub(crate) fn gives_up_tripped(&mut self, pid: u32, explained: bool, settled: bool, now: Instant) -> bool {
         if explained {
             return false;
         }
@@ -845,7 +860,7 @@ impl Sources {
         let again = self.unexplained.iter().any(|(process, _)| *process == pid);
         self.unexplained.retain(|(process, _)| *process != pid);
         self.unexplained.push((pid, now));
-        again
+        again || !settled
     }
 
     /// The booster reports that the capture of `pid` failed, or the source
@@ -1748,13 +1763,46 @@ mod tests {
         // booster trips, as it should, and is armed again. How often that
         // may go on is for the armings to say.
         for _ in 0..10 {
-            assert!(!sources.gives_up_tripped(10, true, now));
+            assert!(!sources.gives_up_tripped(10, true, true, now));
+        }
+        // Also when the booster had not let the source through yet: what
+        // kept it from settling was found, and is put right.
+        for _ in 0..10 {
+            assert!(!sources.gives_up_tripped(10, true, false, now));
         }
         // With every session at its marker, the second time is the last.
-        assert!(!sources.gives_up_tripped(20, false, now));
-        assert!(sources.gives_up_tripped(20, false, now));
+        assert!(!sources.gives_up_tripped(20, false, true, now));
+        assert!(sources.gives_up_tripped(20, false, true, now));
         // And what came from outside did not count towards it.
-        assert!(!sources.gives_up_tripped(10, false, now));
+        assert!(!sources.gives_up_tripped(10, false, true, now));
+    }
+
+    #[test]
+    fn a_source_that_never_settled_is_given_up_with_the_first_trip_that_nothing_explains() {
+        let mut sources = sources(&[wanted(10, 1.5), wanted(20, 1.5), wanted(30, 1.5)], &[]);
+        for pid in [10, 20, 30] {
+            play(&mut sources, pid);
+        }
+        let start = Instant::now();
+        let after = |seconds| start + Duration::from_secs(seconds);
+        // Every session is at its marker as far as anybody here knows, and
+        // for half a second the capture was louder than that allows. Armed
+        // again, the app would be silent for another half second and be
+        // given up then: so it is given up now.
+        assert!(sources.gives_up_tripped(10, false, false, after(0)));
+        // A source that was played has one trip free, as before.
+        assert!(!sources.gives_up_tripped(20, false, true, after(0)));
+        // Armed again for it, it does not settle: that is the session
+        // nobody knows of, still there and still loud.
+        assert!(sources.gives_up_tripped(20, false, false, after(1)));
+
+        // It is held against the process like any trip that nothing
+        // explains: should the process come back within five minutes and be
+        // played, the first such trip is its last.
+        assert!(sources.gives_up_tripped(10, false, true, after(200)));
+        // Later than that it is forgotten.
+        assert!(sources.gives_up_tripped(30, false, false, after(0)));
+        assert!(!sources.gives_up_tripped(30, false, true, after(301)));
     }
 
     #[test]
@@ -1767,18 +1815,18 @@ mod tests {
         // A session that nobody here knows of plays something loud now and
         // then. In between, what it plays is quiet enough to pass, and is
         // played at full scale: this must not go on.
-        assert!(!sources.gives_up_tripped(10, false, after(0)));
-        assert!(!sources.gives_up_tripped(20, false, after(100)), "each process for itself");
-        assert!(sources.gives_up_tripped(10, false, after(299)));
+        assert!(!sources.gives_up_tripped(10, false, true, after(0)));
+        assert!(!sources.gives_up_tripped(20, false, true, after(100)), "each process for itself");
+        assert!(sources.gives_up_tripped(10, false, true, after(299)));
 
         // Five minutes later one is not held against the process any more,
         // and the next one is the first again.
-        assert!(!sources.gives_up_tripped(20, false, after(400)));
-        assert!(!sources.gives_up_tripped(20, false, after(700)));
-        assert!(sources.gives_up_tripped(20, false, after(999)));
+        assert!(!sources.gives_up_tripped(20, false, true, after(400)));
+        assert!(!sources.gives_up_tripped(20, false, true, after(700)));
+        assert!(sources.gives_up_tripped(20, false, true, after(999)));
         // A time that runs backwards does not make anything forgotten.
-        assert!(!sources.gives_up_tripped(30, false, after(50)));
-        assert!(sources.gives_up_tripped(30, false, after(0)));
+        assert!(!sources.gives_up_tripped(30, false, true, after(50)));
+        assert!(sources.gives_up_tripped(30, false, true, after(0)));
     }
 
     #[test]
@@ -1787,18 +1835,18 @@ mod tests {
         play(&mut sources, 10);
         play(&mut sources, 20);
         let now = Instant::now();
-        assert!(!sources.gives_up_tripped(10, false, now));
-        assert!(!sources.gives_up_tripped(20, false, now));
+        assert!(!sources.gives_up_tripped(10, false, true, now));
+        assert!(!sources.gives_up_tripped(20, false, true, now));
         // The app of 10 leaves the boost and comes back with a new capture.
         sources.regain(&[bystander(10, 0.8), wanted(20, 1.5)]);
         sources.regain(&[wanted(10, 1.5), wanted(20, 1.5)]);
         play(&mut sources, 10);
-        assert!(sources.gives_up_tripped(10, false, now + Duration::from_secs(60)));
+        assert!(sources.gives_up_tripped(10, false, true, now + Duration::from_secs(60)));
         // The boost of the device ends, and is set again: a new booster.
         sources.clear();
         sources.regroup(&[wanted(20, 1.5)], family(&[]));
         play(&mut sources, 20);
-        assert!(sources.gives_up_tripped(20, false, now + Duration::from_secs(120)));
+        assert!(sources.gives_up_tripped(20, false, true, now + Duration::from_secs(120)));
     }
 
     #[test]
