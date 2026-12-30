@@ -243,9 +243,11 @@ impl AudioEngine {
     /// explains it: twice in five minutes while the booster played it, or
     /// once when it never came down to its level in the half second after
     /// the booster took it over. Such an app plays by itself, at most at
-    /// 1.0, until
-    /// all its sessions on the device are gone, and
-    /// [`AudioEvent::AppsChanged`] says so.
+    /// 1.0, and [`AudioEvent::AppsChanged`] says so. It stays like that
+    /// until all its sessions on the device are gone or until the boost is
+    /// switched off here: switched on again, every app is tried anew.
+    /// Nothing else brings it back, also not a booster that ends for
+    /// another reason.
     ///
     /// The sessions get their level back when the boost of the app ends and
     /// when the engine is dropped, but not when the process ends without
@@ -1151,6 +1153,12 @@ impl Device {
         self.boost.mode = mode;
         if !mode.allows_boost() {
             changed |= self.end_boost();
+            // The host says that the boost is off, which is the user having
+            // turned it off: the one end of a boost that somebody asked
+            // for. So here, and nowhere else that a boost ends, an app that
+            // was given up is given another try when the boost comes back,
+            // see `Sources::clear` for what the others would make of that.
+            self.boost.sources.forgive();
         }
         // Writes the repairs. A booster is not needed for anything new here.
         changed | self.sync_boost().unwrap_or(true)

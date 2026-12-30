@@ -935,6 +935,15 @@ impl Sources {
     /// The booster is gone: nothing is planned, nothing has started and
     /// nothing is left to stop. What is held against a process stays, see
     /// [`Self::refuse`], [`Self::gives_up_tripped`] and [`Self::may_arm`].
+    ///
+    /// A booster goes for many reasons: nothing is planned any more, it
+    /// failed, it did not answer in time. None of them is somebody asking
+    /// for an app to be tried again. Were a refusal forgotten with the
+    /// booster, a device above 100 % would have the app that was given up
+    /// planned again by the next sync, captured, turned down, tripped and
+    /// given up again, and its booster with it if it was the only one: a
+    /// loop that nobody started and nobody could stop. Only
+    /// [`Self::forgive`] forgets.
     pub(crate) fn clear(&mut self) {
         self.grouped.clear();
         self.looked_up = false;
@@ -942,6 +951,21 @@ impl Sources {
         self.planned.clear();
         self.started.clear();
         self.retired.clear();
+    }
+
+    /// The user has turned the boost off. Everything that is held against
+    /// a process is forgotten: that it was refused, the trips that nothing
+    /// explained and the armings that were counted.
+    ///
+    /// Turning the boost off and on again is thus the way to have an app
+    /// tried again that was given up, without closing it, and it is a way
+    /// that takes somebody doing it: for why nothing less forgets, see
+    /// [`Self::clear`]. What made the app fail may still be there; then it
+    /// is given up again, by the same rules.
+    pub(crate) fn forgive(&mut self) {
+        self.refused.clear();
+        self.unexplained.clear();
+        self.armings.clear();
     }
 }
 
@@ -2149,6 +2173,74 @@ mod tests {
         assert!(can_capture(20, false, sources.refused()));
         sources.keep_refused(|_| false);
         assert_eq!(sources.refused(), []);
+    }
+
+    /// A source of `pid` that is given up for all three reasons there are:
+    /// refused, with a trip that nothing explained and with all the armings
+    /// that half a minute allows.
+    fn given_up(pid: u32, now: Instant) -> Sources {
+        let mut sources = sources(&[wanted(pid, 1.5)], &[]);
+        play(&mut sources, pid);
+        assert!(arm_at(&mut sources, pid, now), "the first");
+        for _ in 0..6 {
+            assert!(arm_at(&mut sources, pid, now));
+        }
+        assert!(!sources.may_arm(pid, now));
+        assert!(!sources.gives_up_tripped(pid, false, true, now));
+        assert!(sources.fail(pid));
+        sources.refuse(pid);
+        sources
+    }
+
+    #[test]
+    fn what_is_held_against_a_process_outlives_its_booster() {
+        let now = Instant::now();
+        let mut sources = given_up(10, now);
+        // The booster goes: its plan is empty, it failed, or it did not
+        // answer. With a device above 100 % the next sync plans anew.
+        sources.clear();
+        assert_eq!(sources.refused(), [10], "or it would be captured again at once");
+        // And should the process be named again, because it closed its
+        // sessions and opened new ones, it has nothing left to spend.
+        sources.keep_refused(|_| false);
+        sources.regroup(&[wanted(10, 1.5)], family(&[]));
+        play(&mut sources, 10);
+        assert!(arm_at(&mut sources, 10, now), "the first of a capture");
+        assert!(!sources.may_arm(10, now), "its armings are counted still");
+        assert!(sources.gives_up_tripped(10, false, true, now), "and so is its trip");
+    }
+
+    #[test]
+    fn turning_the_boost_off_forgets_what_is_held_against_a_process() {
+        let now = Instant::now();
+        let mut sources = given_up(10, now);
+        // The user turns the boost off, which ends the booster, and on.
+        sources.clear();
+        sources.forgive();
+        assert_eq!(sources.refused(), []);
+        assert!(can_capture(10, false, sources.refused()));
+        sources.regroup(&[wanted(10, 1.5)], family(&[]));
+        play(&mut sources, 10);
+        // It is an app that nothing ever happened to: armed again six
+        // times in half a minute, and forgiven one trip.
+        assert!(arm_at(&mut sources, 10, now), "the first");
+        for again in 0..6 {
+            assert!(arm_at(&mut sources, 10, now), "armed again: {again}");
+        }
+        assert!(!sources.may_arm(10, now));
+        assert!(!sources.gives_up_tripped(10, false, true, now));
+        assert!(sources.gives_up_tripped(10, false, true, now));
+
+        // Every process alike, and nothing but what was held against them:
+        // what is planned and has started is for `clear` to end.
+        let mut sources = self::sources(&[wanted(10, 1.5), wanted(20, 1.5)], &[]);
+        arm(&mut sources, 10, marker(1.0), 1);
+        sources.refuse(20);
+        sources.refuse(30);
+        sources.forgive();
+        assert_eq!(sources.refused(), []);
+        assert_eq!(sources.started(), [live(10, &[10], Some(marker(1.0)))]);
+        assert_eq!(sources.planned().len(), 2);
     }
 
     #[test]
