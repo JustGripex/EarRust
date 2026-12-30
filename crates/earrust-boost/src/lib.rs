@@ -110,7 +110,7 @@
 //!   moment after it was written, 42 ms where that was measured, and from
 //!   then on the app is not heard by itself. A source that was told the
 //!   level before plays what arrives until then as the copy: it comes in
-//!   over 20 ms, late as said below, and goes on at the new level after a
+//!   over 5 ms, late as said below, and goes on at the new level after a
 //!   hole of 2 ms. Whether a moment is left in which neither is heard, or
 //!   one in which both are, depends on how the delay of the copy compares
 //!   to that of the level, and was not measured. A source that was told no
@@ -390,7 +390,8 @@ impl Booster {
     /// `from` is the level the sessions had until they were written for this
     /// call. Given it, the booster takes what arrives beyond the bounds of
     /// `level` for the app at `from` and plays it at the gain over `from`,
-    /// coming in over 20 ms. It reads from the sound where `level` arrives:
+    /// coming in over 5 ms: the app is still heard by itself then, and is
+    /// gone a moment later. It reads from the sound where `level` arrives:
     /// 2 ms within the bounds that follow sound beyond them, and are as loud
     /// as the two levels predict from the 50 ms before, to 60 dB below and
     /// 18 dB above. From the end of those it plays at the gain over `level`

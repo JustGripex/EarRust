@@ -1384,7 +1384,7 @@ mod tests {
         // The app plays 0.2 of full scale, its sessions were at full level
         // until a moment ago, and the source is at 150 %. What arrives
         // after the arming is the app as it was, and is played as that:
-        // the mix needs two packets of it, and it comes in over the fade.
+        // the mix needs two packets of it, and it comes in over a fade.
         let mut stage = Stage::new(1.5);
         stage.arm_from(LEVEL, 1.0);
         let heard = stage.play(WARM, 0.2);

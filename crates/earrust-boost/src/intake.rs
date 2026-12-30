@@ -137,6 +137,18 @@ pub(crate) const HEADROOM: f32 = 4.0;
 /// gain in the middle of a sound would be a step in the signal.
 const FADE_MS: u64 = 20;
 
+/// How long a source takes to come in with the app at the level before, see
+/// [`Bridge`].
+///
+/// Shorter than [`FADE_MS`], because of what is heard next to it. A source
+/// that comes in at its own level follows a pause, and nothing is lost by
+/// taking that in slowly. One that bridges starts while the app is still
+/// heard by itself, and the app is gone a moment later, when the level
+/// takes effect. Whatever the copy has not reached by then is missing from
+/// what is heard, so a long fade only makes the dip behind it deeper. It is
+/// still no step: 5 ms are five periods of 1 kHz.
+const BRIDGE_FADE_MS: u64 = 5;
+
 /// How much sound within the bounds of the gate has to follow sound beyond
 /// them before it is looked at as the app at the level of the source, see
 /// [`Bridge`], in microseconds of captured time.
@@ -238,7 +250,7 @@ struct Armed {
 /// is a gap, because the app itself is heard no more once the level takes
 /// effect, and the copy only after the wait. A source that was told the
 /// level before plays it instead, multiplied with one over that level: the
-/// app as loud as it made itself, coming in over the fade like every source.
+/// app as loud as it made itself, coming in over [`BRIDGE_FADE_MS`].
 ///
 /// Where the level arrives, the bridge ends, and that is read from the
 /// sound. Sound beyond the bounds of the gate is the app at the level
@@ -502,8 +514,9 @@ pub(crate) struct Intake {
     patience: usize,
     /// Frames of [`HOLD_MS`].
     hold: usize,
-    /// Frames of [`FADE_MS`].
+    /// Frames of [`FADE_MS`] and of [`BRIDGE_FADE_MS`].
     fade: usize,
+    bridge_fade: usize,
     /// Frames of [`ARRIVAL_US`], of [`BLEND_US`] and of one of the parts of
     /// [`LATELY_MS`].
     arrival: usize,
@@ -539,6 +552,7 @@ impl Intake {
             patience: frames(SETTLE_LIMIT_MS),
             hold: frames(HOLD_MS),
             fade: frames(FADE_MS).max(1),
+            bridge_fade: frames(BRIDGE_FADE_MS).max(1),
             arrival: micros(ARRIVAL_US),
             blend: micros(BLEND_US),
             block: micros(LATELY_MS * 1_000 / LATELY_PARTS as u64),
@@ -675,14 +689,21 @@ impl Intake {
                     // any more: the next packet is played at its level.
                     armed.bridge = (armed.settling > 0).then_some(bridge);
                     let before = 1.0 / bridge.from;
-                    multiply(samples, self.channels, &mut armed.scale, before, self.fade);
+                    let over = self.bridge_fade;
+                    multiply(samples, self.channels, &mut armed.scale, before, over);
                     Taken::Played
                 }
                 Seen::Arrived(at) => {
                     let end = (at * self.channels).min(samples.len());
                     let (old, new) = samples.split_at_mut(end);
                     let (before, target) = (1.0 / bridge.from, 1.0 / counted);
-                    multiply(old, self.channels, &mut armed.scale, before, self.fade);
+                    multiply(
+                        old,
+                        self.channels,
+                        &mut armed.scale,
+                        before,
+                        self.bridge_fade,
+                    );
                     // Only what follows the run, and nothing of it at once.
                     multiply(new, self.channels, &mut armed.scale, target, self.blend);
                     (armed.settling, armed.bridge) = (0, None);
@@ -1539,18 +1560,19 @@ mod tests {
     }
 
     /// The level the sessions had before they were written, in most of the
-    /// tests of the bridge, and the frames of [`ARRIVAL_US`] and
-    /// [`BLEND_US`].
+    /// tests of the bridge, and the frames of [`ARRIVAL_US`], of
+    /// [`BLEND_US`] and of [`BRIDGE_FADE_MS`].
     const FROM: f32 = 0.5;
     const ARRIVAL: usize = 96;
     const BLEND: usize = 48;
+    const BRIDGE_FADE: usize = 240;
 
     /// An intake that was armed at [`HIGH`] and told that the sessions were
     /// at [`FROM`] before, and has come in on packets of `value`.
     fn bridging(value: f32) -> Intake {
         let mut intake = Intake::new(RATE, 2);
         assert!(intake.arm(HIGH, Some(FROM)));
-        for _ in 0..FADE / PACKET {
+        for _ in 0..BRIDGE_FADE.div_ceil(PACKET) {
             assert_eq!(feed(&mut intake, value).0, Taken::Played);
         }
         assert!(intake.bridges());
@@ -1576,22 +1598,19 @@ mod tests {
         assert!(intake.arm(HIGH, Some(FROM)));
         assert!(intake.bridges());
         // The app plays 0.6 of full scale and its sessions were at a half,
-        // so 0.3 arrives. It comes in over the fade like every source.
-        let mut heard = Vec::new();
-        for _ in 0..FADE / PACKET {
-            let (taken, stereo) = feed(&mut intake, 0.3);
-            assert_eq!(taken, Taken::Played);
-            heard.extend(left(&stereo));
-        }
+        // so 0.3 arrives. It comes in over a fade, in steps.
+        let (taken, stereo) = feed(&mut intake, 0.3);
+        assert_eq!(taken, Taken::Played);
+        let heard = left(&stereo);
         let mut last = 0.0;
         for sample in &heard {
             assert!(
-                *sample >= last && sample - last <= 0.6 / FADE as f32 + 1e-6,
+                *sample >= last && sample - last <= 0.6 / BRIDGE_FADE as f32 + 1e-6,
                 "{last} then {sample}"
             );
             last = *sample;
         }
-        assert!(heard[0] > 0.0 && heard[0] < 0.001);
+        assert!(heard[0] > 0.0 && heard[0] < 0.003);
         assert!(close(last, 0.6));
         // And stays at one over the level before, a factor of two: one over
         // the level it was armed at would be half a million.
@@ -1613,6 +1632,67 @@ mod tests {
             }
             assert!(close(scale(&mut intake, 0.04), 1.0 / from), "{from}");
         }
+    }
+
+    #[test]
+    fn a_bridged_source_comes_in_over_five_milliseconds_and_any_other_over_twenty() {
+        assert_eq!(BRIDGE_FADE, RATE as usize * BRIDGE_FADE_MS as usize / 1000);
+        assert_eq!(FADE, RATE as usize * FADE_MS as usize / 1000);
+        assert_eq!((BRIDGE_FADE_MS, FADE_MS), (5, 20));
+        // The frame with which a constant sound is first as loud as it
+        // stays, counted from the first that is played.
+        let full = |heard: &[f32], steady: f32| {
+            let first = heard.iter().position(|sample| close(*sample, steady));
+            let first = first.expect("it gets there");
+            assert!(heard[..first].iter().all(|sample| *sample < steady));
+            assert!(heard[first..].iter().all(|sample| close(*sample, steady)));
+            first + 1
+        };
+
+        // With the app at the level before: 5 ms, to the frame.
+        let mut intake = Intake::new(RATE, 2);
+        assert!(intake.arm(HIGH, Some(FROM)));
+        let mut heard = Vec::new();
+        for _ in 0..4 {
+            let (taken, stereo) = feed(&mut intake, 0.3);
+            assert_eq!(taken, Taken::Played);
+            heard.extend(left(&stereo));
+        }
+        assert!(close(heard[BRIDGE_FADE / 2 - 1], 0.3), "half way: half");
+        assert_eq!(full(&heard, 0.6), BRIDGE_FADE);
+
+        // At its own level, after the wait: 20 ms, as before.
+        let mut intake = Intake::new(RATE, 2);
+        assert!(intake.arm(HIGH, None));
+        for _ in 0..SETTLE {
+            assert_eq!(feed(&mut intake, 0.6 * HIGH).0, Taken::Dropped);
+        }
+        let mut heard = Vec::new();
+        for _ in 0..4 {
+            let (taken, stereo) = feed(&mut intake, 0.6 * HIGH);
+            assert_eq!(taken, Taken::Played);
+            heard.extend(left(&stereo));
+        }
+        assert!(close(heard[FADE / 2 - 1], 0.3), "half way: half");
+        assert_eq!(full(&heard, 0.6), FADE);
+
+        // And so does a source that was told a level before, once that
+        // sound has ended and the wait has passed without the level being
+        // seen to arrive: from the factor of the level before, which is
+        // next to nothing from where one over the level is.
+        let mut intake = bridging(0.3);
+        for _ in 0..SETTLE {
+            assert_eq!(feed(&mut intake, 0.0).0, Taken::Played);
+        }
+        assert!(!intake.bridges());
+        let mut heard = Vec::new();
+        for _ in 0..4 {
+            let (taken, stereo) = feed(&mut intake, 0.6 * HIGH);
+            assert_eq!(taken, Taken::Played);
+            heard.extend(left(&stereo));
+        }
+        assert!(heard[0] < 0.001);
+        assert_eq!(full(&heard, 0.6), FADE);
     }
 
     #[test]
