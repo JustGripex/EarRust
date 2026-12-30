@@ -164,8 +164,8 @@ const STRIKE_WINDOW: Duration = Duration::from_secs(10);
 /// [`Sources::gives_up_tripped`].
 const UNEXPLAINED_WINDOW: Duration = Duration::from_secs(300);
 
-/// How often within [`ARMING_WINDOW`] the source of a process may be armed,
-/// see [`Sources::may_arm`].
+/// How often within [`ARMING_WINDOW`] the source of a process may be armed
+/// again, see [`Sources::may_arm`].
 const ARMINGS: usize = 6;
 
 /// The time in which [`ARMINGS`] count.
@@ -616,8 +616,8 @@ pub(crate) struct Sources {
     /// The processes whose source tripped lately with nothing to explain
     /// it, and when, see [`Sources::gives_up_tripped`].
     unexplained: Vec<(u32, Instant)>,
-    /// The processes whose source was armed lately, once for each time,
-    /// see [`Sources::may_arm`].
+    /// The processes whose source was armed again lately, once for each
+    /// time, see [`Sources::may_arm`].
     armings: Vec<(u32, Instant)>,
 }
 
@@ -631,6 +631,10 @@ struct Started {
     /// the booster reports about it from what it still had to say about an
     /// earlier one.
     arming: u64,
+    /// Whether the booster was armed with this capture before, whatever
+    /// became of that arming: the next one is not its first, see
+    /// [`Sources::may_arm`].
+    was_armed: bool,
     /// When its sessions refused their marker lately, see
     /// [`Sources::strike`].
     strikes: Vec<Instant>,
@@ -712,7 +716,7 @@ impl Sources {
         if !planned || self.started.iter().any(|start| start.pid == pid) {
             return false;
         }
-        self.started.push(Started { pid, armed: None, arming: 0, strikes: Vec::new() });
+        self.started.push(Started { pid, armed: None, arming: 0, was_armed: false, strikes: Vec::new() });
         true
     }
 
@@ -743,28 +747,42 @@ impl Sources {
     /// larger than that of every arming before it.
     pub(crate) fn arm(&mut self, pid: u32, marker: f32, arming: u64) {
         if let Some(start) = self.started.iter_mut().find(|start| start.pid == pid) {
-            (start.armed, start.arming) = (Some(marker), arming);
+            (start.armed, start.arming, start.was_armed) = (Some(marker), arming, true);
         }
     }
 
-    /// Whether the source `pid` may be armed at `now`, which is then counted
-    /// as an arming: not when it was armed [`ARMINGS`] times within
-    /// [`ARMING_WINDOW`] already. Then the source is to be given up as one
-    /// whose capture failed.
+    /// Whether the source `pid` may be armed at `now`: not when it was armed
+    /// again [`ARMINGS`] times within [`ARMING_WINDOW`] already. Then the
+    /// source is to be given up as one whose capture failed.
     ///
-    /// Every arming is a gap of about a tenth of a second in the sound of
-    /// the app, and a moment in which the booster takes a level on trust. A
-    /// source is armed again for a session that came or went, for a level
-    /// from outside, for a trip. Each has its reason, and none of them says
-    /// how often it may come: a session that somebody else keeps setting,
-    /// or an app that opens and closes sessions all the time, would have
-    /// the source armed without end. Whatever the reason, so many in so
-    /// short a time mean that this app cannot be held at a marker, and it
-    /// is better off playing by itself.
+    /// The first arming of a capture is not counted, and never refused. It
+    /// is the booster taking the app over after it heard it, once for each
+    /// capture, and a capture is opened because somebody set a level above
+    /// 100 %. Whoever moves a slider across 100 % a few times to try the
+    /// boost out gets a new capture each time; counted, that would give the
+    /// app up for being tried.
+    ///
+    /// What is counted is every arming after it in the same capture. Each
+    /// is a gap of about a tenth of a second in the sound of the app, and a
+    /// moment in which the booster takes a level on trust. A source is
+    /// armed again for a session that came or went, for a level from
+    /// outside, for a trip. Each has its reason, and none of them says how
+    /// often it may come: a session that somebody else keeps setting, or an
+    /// app that opens and closes sessions all the time, would have the
+    /// source armed without end. Whatever the reason, so many in so short a
+    /// time mean that this app cannot be held at a marker, and it is better
+    /// off playing by itself.
     ///
     /// Counted for the process, not for one capture of it, as in
-    /// [`Self::gives_up_tripped`].
+    /// [`Self::gives_up_tripped`]: the armings of one capture are not
+    /// forgotten because the next capture of the process has begun.
     pub(crate) fn may_arm(&mut self, pid: u32, now: Instant) -> bool {
+        // Whether an arming came about is known where it is told, see
+        // `arm`: one that was asked for here and then not made, because a
+        // session refused its marker, leaves the next one the first.
+        if !self.started.iter().any(|start| start.pid == pid && start.was_armed) {
+            return true;
+        }
         self.armings.retain(|(_, at)| now.saturating_duration_since(*at) < ARMING_WINDOW);
         if self.armings.iter().filter(|(process, _)| *process == pid).count() >= ARMINGS {
             return false;
@@ -1849,18 +1867,31 @@ mod tests {
         assert!(sources.gives_up_tripped(20, false, true, now + Duration::from_secs(120)));
     }
 
+    /// Arms the source of `pid` at `now` the way the engine does: asks
+    /// whether it may be, and says that it is. Returns whether it was.
+    fn arm_at(sources: &mut Sources, pid: u32, now: Instant) -> bool {
+        let may = sources.may_arm(pid, now);
+        if may {
+            sources.arm(pid, marker(1.0), 1);
+        }
+        may
+    }
+
     #[test]
-    fn a_source_is_armed_six_times_in_half_a_minute_and_no_more() {
-        let mut sources = sources(&[wanted(10, 1.5), wanted(20, 1.5)], &[]);
-        play(&mut sources, 10);
-        play(&mut sources, 20);
+    fn a_source_is_armed_again_six_times_in_half_a_minute_and_no_more() {
+        let mut sources = sources(&[wanted(10, 1.5), wanted(20, 1.5), wanted(30, 1.5)], &[]);
         let start = Instant::now();
         let after = |millis| start + Duration::from_millis(millis);
+        // Each is heard and taken over by the booster, which is not counted.
+        for pid in [10, 20, 30] {
+            play(&mut sources, pid);
+            assert!(arm_at(&mut sources, pid, after(0)));
+        }
         // The device is boosted, and somebody drags the slider of an app in
         // another mixer. Every step is a level from outside: the source is
         // stopped, the session brought back to its marker, the source armed.
         for step in 0..6 {
-            assert!(sources.may_arm(10, after(step * 100)), "{step}");
+            assert!(arm_at(&mut sources, 10, after(step * 100)), "{step}");
         }
         assert!(!sources.may_arm(10, after(600)), "the seventh: the other mixer wins");
         assert!(sources.may_arm(20, after(600)), "each process for itself");
@@ -1876,25 +1907,79 @@ mod tests {
     }
 
     #[test]
-    fn armings_are_counted_for_the_process_whatever_becomes_of_its_source() {
+    fn armings_after_the_first_are_counted_for_the_process_whatever_becomes_of_its_source() {
         let mut sources = sources(&[wanted(10, 1.5)], &[]);
         let now = Instant::now();
-        // An app whose sessions come and go, and its source with them.
+        // An app whose sessions come and go, and its source with them. Each
+        // capture is armed for the first time, which is not counted, and
+        // then once more for a session that came, which is.
         for _ in 0..3 {
             play(&mut sources, 10);
-            assert!(sources.may_arm(10, now));
+            assert!(arm_at(&mut sources, 10, now));
+            assert!(arm_at(&mut sources, 10, now));
             sources.regain(&[]);
             sources.regain(&[wanted(10, 1.5)]);
         }
         // Or the whole boost of the device.
         for _ in 0..3 {
             play(&mut sources, 10);
-            assert!(sources.may_arm(10, now));
+            assert!(arm_at(&mut sources, 10, now));
+            assert!(arm_at(&mut sources, 10, now));
             sources.clear();
             sources.regroup(&[wanted(10, 1.5)], family(&[]));
         }
+        // Six were counted, in six captures. The seventh capture is taken
+        // over like every one, and that is all it gets.
         play(&mut sources, 10);
+        assert!(arm_at(&mut sources, 10, now), "the first of a capture");
         assert!(!sources.may_arm(10, now));
+    }
+
+    #[test]
+    fn taking_an_app_over_is_not_counted_however_often_but_a_loop_of_armings_is() {
+        let mut sources = sources(&[wanted(10, 1.5)], &[]);
+        let now = Instant::now();
+        // Somebody tries the boost out: the slider of the app goes above
+        // 100 % and back below it, twenty times within the half minute. Each
+        // time above, a capture is opened, heard and armed for the first
+        // time; each time below, it is stopped and closed.
+        for crossing in 0..20 {
+            play(&mut sources, 10);
+            assert!(arm_at(&mut sources, 10, now), "crossing {crossing}");
+            sources.regain(&[bystander(10, 0.9)]);
+            assert_eq!(sources.take_retired(), [10]);
+            sources.regain(&[wanted(10, 1.5)]);
+        }
+        // Nothing of that is held against the app. Above 100 % once more, it
+        // has all the armings that an app has which nobody ever touched: a
+        // session that somebody else keeps setting trips it, and it is
+        // armed again six times.
+        play(&mut sources, 10);
+        assert!(arm_at(&mut sources, 10, now));
+        for again in 0..6 {
+            assert!(sources.trip(10, 1));
+            assert!(arm_at(&mut sources, 10, now), "armed again: {again}");
+        }
+        // The loop is what the limit is for, and it ends here.
+        assert!(sources.trip(10, 1));
+        assert!(!sources.may_arm(10, now), "the seventh in half a minute");
+
+        // An arming that was asked for and did not come about, because a
+        // session refused its marker, was none: the next is the first
+        // still. How often that may go on is for the refusals to say, see
+        // `strike`.
+        let mut sources = self::sources(&[wanted(10, 1.5)], &[]);
+        play(&mut sources, 10);
+        for _ in 0..20 {
+            assert!(sources.may_arm(10, now));
+        }
+        assert!(arm_at(&mut sources, 10, now));
+        for _ in 0..6 {
+            assert!(arm_at(&mut sources, 10, now));
+        }
+        assert!(!sources.may_arm(10, now));
+        // And a source that has not started has no arming to count.
+        assert!(sources.may_arm(99, now));
     }
 
     #[test]

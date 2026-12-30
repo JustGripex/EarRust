@@ -235,12 +235,15 @@ impl AudioEngine {
     /// another program, the app is silent for a moment, about a tenth of a
     /// second.
     ///
-    /// An app that this happens to more than six times in half a minute is
-    /// not boosted any more, and neither is one that its booster finds
-    /// louder than its level allows without a session that explains it:
-    /// twice in five minutes while the booster played it, or once when it
-    /// never came down to its level in the half second after the booster
-    /// took it over. Such an app plays by itself, at most at 1.0, until
+    /// An app that its booster has to take over again more than six times
+    /// in half a minute is not boosted any more. Taking it over for the
+    /// first time, after a level above 1.0 was set, does not count, however
+    /// often that is done. Neither is an app boosted any more that its
+    /// booster finds louder than its level allows without a session that
+    /// explains it: twice in five minutes while the booster played it, or
+    /// once when it never came down to its level in the half second after
+    /// the booster took it over. Such an app plays by itself, at most at
+    /// 1.0, until
     /// all its sessions on the device are gone, and
     /// [`AudioEvent::AppsChanged`] says so.
     ///
@@ -1282,8 +1285,9 @@ impl Device {
                     self.stand_down(source.pid)?;
                 }
                 // The booster does not play the source now. One that would
-                // be armed too often is left at that, and given up: what it
-                // covers gets its level back when all sources were seen to.
+                // be armed again too often is left at that, and given up:
+                // what it covers gets its level back when all sources were
+                // seen to. The first arming of a capture is never refused.
                 if !self.boost.sources.may_arm(source.pid, Instant::now()) {
                     return Ok(self.on_source_failed(source.pid));
                 }
