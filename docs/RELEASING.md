@@ -447,7 +447,9 @@ start. So a new version may add to them, but what is there keeps its meaning.
   0.000001 + 0.000008 × the level, with the level between 0 and 1. A version that ends without
   putting the levels back, because it crashed or was ended from outside, leaves nothing else to
   tell the next one. Read differently, an app that somebody had set to 10 % would come back at
-  another level, possibly a much louder one.
+  another level, possibly a much louder one. The level is that of one audio session of the app,
+  and one above 1 is written as 1. It is read back to the nearest hundredth; what lies below
+  0.000001 reads as 0 and what lies above 0.000009 as 1.
 
 ### Waiting times
 
