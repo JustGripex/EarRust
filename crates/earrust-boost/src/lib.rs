@@ -27,16 +27,19 @@
 //!    one level to every session that the capture carries, those of the
 //!    process and of everything it started, and only then calls
 //!    [`Booster::arm`] with that level. What waits in the capture at that
-//!    moment is thrown away, and so is what arrives in the 30 ms after it,
-//!    which Windows is given to apply the level.
+//!    moment is thrown away, and so is what arrives after it, until 50 ms
+//!    of sound in a row were no louder than an app can be at that level:
+//!    sound from before the level was written may still be on its way.
 //! 3. Before the caller writes another level to one of those sessions, it
 //!    calls [`Booster::disarm`] and waits for the answer. Only when the new
 //!    level is another one of the same kind, at most twice or half the old
 //!    one, [`Booster::rekey`] before writing it is enough.
 //! 4. [`Event::Tripped`] says that the booster found the source louder than
 //!    its level allows, which is what a session looks like that somebody
-//!    else has set. The source is silent from then on. The caller puts the
-//!    sessions right and arms it again, or gives it up.
+//!    else has set, or that the source did not come down to its level
+//!    within half a second after it was armed. The source is silent from
+//!    then on. The caller puts the sessions right and arms it again, or
+//!    gives it up.
 //!
 //! The booster checks every packet of an armed source before it amplifies
 //! it, and a limiter keeps whatever leaves below full scale. Both bound how
@@ -79,10 +82,11 @@
 //! # What a boosted app sounds like
 //!
 //! - **It sets in after a pause.** From the moment its sessions are turned
-//!   down until the copy sets in, the app is not heard at all, for less
-//!   than a tenth of a second: the booster waits 30 ms for Windows to apply
-//!   the level, and what it plays is late as said below. Then the copy
-//!   comes in over 20 ms. The same pause follows every time a source is
+//!   down until the copy sets in, the app is not heard at all, for about a
+//!   tenth of a second: the booster waits for 50 ms of sound at the level,
+//!   and what it plays is late as said below. Then the copy comes in over
+//!   20 ms. The pause is longer by as long as sound from before the level
+//!   goes on arriving, and the same pause follows every time a source is
 //!   armed again.
 //! - **It is about 40 ms late.** The captured sound waits 10 to 20 ms for the
 //!   device to ask for it, so that a packet which arrives a moment late is not
@@ -182,6 +186,10 @@ pub enum Event {
     /// at the level the source was armed at, or one that is no number. The
     /// packet was not played, and nothing of the source is until it is armed
     /// again. Sent once per arming.
+    ///
+    /// Right after arming such samples are expected and only put off the
+    /// moment from which the source is played. Then this is sent when they
+    /// have not stopped for 50 ms in a row within 500 ms.
     ///
     /// It means that a session which the capture carries is not at that
     /// level: somebody else has set it, a new session has appeared, or
@@ -297,10 +305,16 @@ impl Booster {
     /// booster play the source at its gain over that level. Returns at once.
     ///
     /// The booster drops what it holds of the source and what waits in its
-    /// capture, throws away what arrives in the next 30 ms of captured
-    /// time, in which Windows may still be on its way to the level, and then
-    /// lets the source come in over 20 ms. A source that plays already
-    /// starts over like that.
+    /// capture, and throws away what arrives until 50 ms of captured sound
+    /// in a row held no sample louder than an app can be at the level: what
+    /// was on its way through Windows when the level was written arrives
+    /// after this call. Then it lets the source come in over 20 ms. A source
+    /// that does not get there within 500 ms of captured time is tripped,
+    /// see [`Event::Tripped`]. A source that plays already starts over like
+    /// that.
+    ///
+    /// Sound from before the level that is quiet enough for the whole 50 ms
+    /// cannot be told from sound at the level, and is played like it.
     ///
     /// The level is taken on trust, for a factor of about a million, so call
     /// this only after the last of the sessions was written. A level that is

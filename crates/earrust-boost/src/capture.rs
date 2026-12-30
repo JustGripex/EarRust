@@ -19,8 +19,12 @@
 //!   capture were about 2.7e-2 before and about 5.6e-8 after, a ratio of
 //!   2.07e-6: the level, as exactly as music allows, which is not as loud in
 //!   one millisecond as in the next.
-//! - **A level applies within a millisecond.** The peaks changed from one
-//!   millisecond to the next, and no ramp was seen at that resolution.
+//! - **Where the level changes in the captured sound, it changes within a
+//!   millisecond.** The peaks changed from one millisecond to the next, and
+//!   no ramp was seen at that resolution. That is how steep the change is.
+//!   How long after a level was written the capture still delivers sound at
+//!   the level before, which was on its way through Windows by then, was
+//!   not measured.
 //! - **A capture in another layout than that of the device is scaled.** Over
 //!   30 s of music the meter of the device read 0.3051 on its front left and
 //!   0.3050 on its front right channel. A capture that was asked for in

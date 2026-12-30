@@ -340,11 +340,12 @@ impl Tap for Capture {
 ///
 /// What waits in the capture at this moment is thrown away first. It was
 /// captured before the thread heard of the arming, and how long before
-/// nobody knows: a thread that was held up for longer than the wait after
-/// arming would count sound from before the sessions were turned down as the
-/// wait, and take what follows it for sound at the level it was told. From
-/// here on everything that is taken was captured after this moment, which is
-/// after the owner wrote the level.
+/// nobody knows: where it is quiet enough, sound from before the sessions
+/// were turned down would pass for the wait after arming, and what follows
+/// it for sound at the level. From here on everything that is taken was put
+/// into the capture after this moment, which is after the owner wrote the
+/// level. Not all of that is at the level yet: what was on its way through
+/// Windows by then follows, and the wait after arming is for that.
 fn arm_open(
     feed: &mut Feed,
     tap: &mut impl Tap,
@@ -927,9 +928,11 @@ mod tests {
     const RATE: u32 = 48_000;
     /// What a device asks for at a time, and what a capture delivers at a time.
     const PERIOD: usize = 480;
-    /// Packets that the wait after arming lasts, and packets after which a
-    /// source has come in and the mix has collected its reserve.
-    const SETTLE: usize = 3;
+    /// Packets that the wait after arming lasts, packets after which a source
+    /// that does not settle is tripped, and packets after which a source has
+    /// come in and the mix has collected its reserve.
+    const SETTLE: usize = 5;
+    const SETTLE_LIMIT: usize = 50;
     const WARM: usize = 10;
     /// The level of the sessions of a source at full level.
     const LEVEL: f32 = 2.0e-6;
@@ -1102,18 +1105,71 @@ mod tests {
         assert!(silent(&stage.play(20, 0.7)));
         stage.arm(LEVEL);
         // What is still on its way through Windows is as loud as before, and
-        // what follows is on its way down: for as long as the wait lasts.
-        let on_the_way = [0.7, 0.3, 1.0e-4];
-        assert_eq!(on_the_way.len(), SETTLE);
-        for value in on_the_way {
+        // what follows is on its way down. Every one of these is beyond what
+        // an app can be at the level, the last still fifty times: none is
+        // played, none trips the source, and each begins the wait anew.
+        for value in [0.7, 0.7, 0.3, 0.01, 1.0e-4] {
             let (news, heard) = stage.round(value);
-            assert!(!news.tripped, "{value}: the gate is not asked yet");
+            assert!(!news.tripped, "{value}: the source has not settled");
             assert!(silent(&heard), "{value}");
         }
+        // The whole wait follows the last of them. A source that played by
+        // now would be heard here: the mix needs two packets of it.
+        for at in 0..SETTLE {
+            let (news, heard) = stage.round(0.5 * LEVEL);
+            assert!(!news.tripped && silent(&heard), "packet {at}");
+        }
+        assert!(
+            silent(&stage.round(0.5 * LEVEL).1),
+            "one packet is no reserve"
+        );
         // Only what was captured at the level that was vouched for.
         let heard = stage.play(WARM + 4, 0.5 * LEVEL);
+        assert!(heard.iter().any(|sample| *sample != 0.0));
         assert!(heard.iter().all(|sample| (0.0..=0.5001).contains(sample)));
         assert!(close(heard[heard.len() - 1], 0.5));
+    }
+
+    #[test]
+    fn sound_at_the_old_level_is_not_played_however_long_it_goes_on_after_arming() {
+        // 200 ms of the app at its own level arrive after the arming, four
+        // times the wait. Nobody measured how much Windows can have on its
+        // way, so the wait must not end on time alone.
+        let mut stage = Stage::new(1.5);
+        stage.arm(LEVEL);
+        for at in 0..20 {
+            let (news, heard) = stage.round(0.4);
+            assert!(!news.tripped && silent(&heard), "packet {at}");
+        }
+        // What follows at the level is played, after the whole wait.
+        assert!(silent(&stage.play(SETTLE, 0.2 * LEVEL)));
+        let heard = stage.play(WARM + 4, 0.2 * LEVEL);
+        assert!(heard.iter().all(|sample| (0.0..=0.3001).contains(sample)));
+        assert!(close(heard[heard.len() - 1], 0.3));
+    }
+
+    #[test]
+    fn a_source_whose_sessions_never_arrive_at_the_level_is_tripped() {
+        let mut stage = Stage::new(1.5);
+        stage.arm(LEVEL);
+        // Somebody else holds a session at an audible level.
+        for at in 0..SETTLE_LIMIT - 1 {
+            let (news, heard) = stage.round(0.4);
+            assert!(!news.tripped && silent(&heard), "packet {at}");
+        }
+        // Half a second after arming the owner hears of it, as of any trip.
+        let (news, heard) = stage.round(0.4);
+        assert!(news.tripped && silent(&heard));
+        // Once, and nothing of the source is played, also not what is quiet
+        // enough afterwards.
+        let (news, heard) = stage.round(0.4);
+        assert!(!news.tripped && silent(&heard));
+        assert!(silent(&stage.play(SETTLE + WARM, 0.2 * LEVEL)));
+        // Armed again, it has all of its time again.
+        stage.arm(LEVEL);
+        assert!(!stage.round(0.4).0.tripped);
+        stage.play(SETTLE + WARM, 0.2 * LEVEL);
+        assert!(close(stage.round(0.2 * LEVEL).1[0], 0.3));
     }
 
     #[test]
@@ -1265,16 +1321,32 @@ mod tests {
     }
 
     #[test]
-    fn without_that_the_old_sound_would_pass_for_the_wait_and_reach_the_gate() {
-        // The same, armed as a source is whose capture holds nothing. It is
-        // the gate that saves this one, which is not what a gate is for:
-        // what of the old sound is quiet enough would be played.
+    fn without_that_a_quiet_passage_of_the_old_sound_would_be_played_at_full_scale() {
+        // What waited was a quiet passage: the app at its own level, at
+        // three millionths of full scale. Sound like that is within what the
+        // gate allows at the level, so nothing tells it from sound at the
+        // level, and it is thrown away with everything else that waits.
         let (mut stage, mut tap) = (Stage::new(1.5), Backlog::default());
-        tap.arrive(2 * SETTLE, 0.5);
+        tap.arrive(SETTLE + 4, 3.0e-6);
+        arm_open(&mut stage.feed, &mut tap, LEVEL, &mut stage.mixer, &mut []).unwrap();
+        let (news, mut heard) = stage.turn(&mut tap, false);
+        for _ in 0..3 {
+            heard.extend(stage.turn(&mut tap, false).1);
+        }
+        assert!(!news.tripped && silent(&heard));
+
+        // The same, armed as a source is whose capture holds nothing: the
+        // passage passes for the wait, and the rest of it is played a
+        // million times too loud, as far as the limiter lets it.
+        let (mut stage, mut tap) = (Stage::new(1.5), Backlog::default());
+        tap.arrive(SETTLE + 4, 3.0e-6);
         stage.arm(LEVEL);
-        let (news, heard) = stage.turn(&mut tap, false);
-        assert!(news.tripped, "the wait was used up by sound from before");
-        assert!(silent(&heard));
+        let (news, mut heard) = stage.turn(&mut tap, false);
+        for _ in 0..3 {
+            heard.extend(stage.turn(&mut tap, false).1);
+        }
+        assert!(!news.tripped, "nothing in it is beyond the gate");
+        assert!(heard.iter().any(|sample| *sample > 0.9));
     }
 
     #[test]
@@ -1398,8 +1470,7 @@ mod tests {
         // An app at 50 % on a device at 150 %: its sessions hold 1.5
         // millionths. It is set to 100 %, and then back. Windows is taken to
         // apply each level within the time the booster holds the larger one
-        // for. It was measured to take a thirtieth of that on one computer;
-        // what a level that comes later does is not shown here.
+        // for; what a level that comes later does is not shown here.
         let mut stage = Stage::new(1.0);
         stage.arm(1.5e-6);
         stage.play(SETTLE + WARM, 0.2 * 1.5e-6);
