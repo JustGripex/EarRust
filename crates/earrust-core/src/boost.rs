@@ -22,7 +22,7 @@
 use std::collections::HashMap;
 use std::time::{Duration, Instant};
 
-use earrust_boost::MAX_GAIN;
+use earrust_boost::{MAX_GAIN, MIN_FROM};
 
 use crate::volume::MAX_BOOST;
 
@@ -48,6 +48,10 @@ const MARKER_LIMIT: f32 = 1.0e-5;
 
 // Every marker is one, with room for what Windows may be off.
 const _: () = assert!(MARKER_TOP < MARKER_LIMIT);
+
+// No level that reads as a marker is one that sound is bridged from, see
+// `bridged_from`.
+const _: () = assert!(MARKER_LIMIT < MIN_FROM);
 
 pub(crate) fn is_marker(volume: f32) -> bool {
     volume > 0.0 && volume < MARKER_LIMIT
@@ -151,6 +155,65 @@ pub(crate) fn step(armed: Option<f32>, marker: f32, held: impl IntoIterator<Item
     } else {
         Step::Rekey(marker)
     }
+}
+
+/// The level that the sessions of a source had until their marker was
+/// written, if the booster may play what still arrives at that level, and
+/// `None` if it has to throw that away as it did before it knew of such a
+/// level, see [`Booster::arm`](earrust_boost::Booster::arm).
+///
+/// After a marker is written, the capture goes on delivering the app at the
+/// level before for a moment, about 42 ms where it was measured. The
+/// booster can play that at its gain over that level instead of leaving a
+/// gap, but it multiplies everything the capture carries by one number, and
+/// takes that number from here on trust.
+///
+/// `step` is what the arming came about by, and `first` whether no marker
+/// was written for this capture before, see [`Sources::unmarked`]. `before`
+/// has, for every session the capture carries, the level that Windows held
+/// for it as far as we know and whether that was a marker, both from before
+/// anything is written for this arming.
+///
+/// It is a level only when all of this holds, and each for a reason:
+///
+/// - **The source is armed for the first time**, by [`Step::Arm`] and with
+///   no marker written for its capture before. A source that is armed
+///   again was at its marker a moment ago, or part of it was: what arrives
+///   next may be that marker, then the level it was given back, then the
+///   marker again. The booster takes the first quiet stretch after loud
+///   sound for the marker arriving, and would take the wrong one. And a
+///   source that is armed again after a trip is one whose sessions were
+///   just shown not to be where we thought.
+/// - **No session held a marker.** The marker is only written to those
+///   that do not hold it, see [`step`], so one that holds it has no sound
+///   at another level on its way, and one that holds another marker has
+///   sound on its way that is a million times quieter than `from` says.
+/// - **Every session was at the same level.** One factor cannot undo two
+///   levels: the session that was not at the level the booster is told
+///   would be played wrong by the ratio of the two.
+/// - **That level is a number from [`MIN_FROM`] to 1.0.** The booster
+///   multiplies with one over it, also the sound of a session that was not
+///   at it after all: of one that somebody moved a moment ago, or that we
+///   do not know of. The lower the level, the more that is; at the least
+///   level it is twenty times. A level that reads as a marker is far below
+///   it, and so is silence, of which nothing arrives that could be played.
+///
+/// What Windows holds may have changed since we last heard of it. The level
+/// is what we know, and the booster bounds what a wrong one can do.
+pub(crate) fn bridged_from(step: Step, first: bool, before: impl IntoIterator<Item = (f32, bool)>) -> Option<f32> {
+    if !first || !matches!(step, Step::Arm(_)) {
+        return None;
+    }
+    let mut from = None;
+    for (level, marked) in before {
+        let plain = !marked && level.is_finite() && (MIN_FROM..=1.0).contains(&level);
+        if !plain || from.is_some_and(|from| from != level) {
+            return None;
+        }
+        from = Some(level);
+    }
+    // Without a session there is no level, and nothing to play at one.
+    from
 }
 
 /// How often within [`STRIKE_WINDOW`] the sessions of a source may refuse
@@ -774,6 +837,15 @@ impl Sources {
         self.planned.iter().find(carries).map(|source| source.pid)
     }
 
+    /// Whether no marker was written for the capture of `pid` yet: the
+    /// source has started, was never armed, and none of its sessions ever
+    /// refused a marker, which is a write that got part of the way. Only
+    /// then are its sessions known to have been at their own levels for as
+    /// long as this capture is heard, see [`bridged_from`].
+    pub(crate) fn unmarked(&self, pid: u32) -> bool {
+        self.started.iter().any(|start| start.pid == pid && !start.was_armed && start.strikes.is_empty())
+    }
+
     /// The booster is being told that the source `pid` is armed at `marker`,
     /// which every session it covers holds. `arming` numbers this arming:
     /// larger than that of every arming before it.
@@ -1185,6 +1257,103 @@ mod tests {
         assert_eq!(step(None, k, [Some(k), Some(k)]), Step::Arm(k), "armed again after it tripped");
         assert_eq!(step(None, k, [Some(marker(1.0)), None]), Step::Arm(k));
         assert_eq!(step(None, k, []), Step::Arm(k));
+    }
+
+    #[test]
+    fn the_level_before_is_told_only_for_a_first_arming_from_one_plain_level() {
+        let arm = Step::Arm(marker(1.0));
+        // An app at full level that is taken above 100 %, with one session
+        // or with several.
+        assert_eq!(bridged_from(arm, true, [(1.0, false)]), Some(1.0));
+        assert_eq!(bridged_from(arm, true, [(0.8, false), (0.8, false), (0.8, false)]), Some(0.8));
+        // The lowest level that is told, and the highest there is.
+        assert_eq!(bridged_from(arm, true, [(MIN_FROM, false)]), Some(MIN_FROM));
+        assert_eq!(MIN_FROM, 0.05);
+
+        // Sessions at different levels: no one factor is right for both,
+        // however close they are and whichever comes first.
+        assert_eq!(bridged_from(arm, true, [(1.0, false), (0.5, false)]), None);
+        assert_eq!(bridged_from(arm, true, [(0.5, false), (1.0, false)]), None);
+        assert_eq!(bridged_from(arm, true, [(0.8, false), (0.8, false), (0.799, false)]), None);
+
+        // A session that held a marker already, whatever its level is for
+        // the user and wherever it stands: one that was adopted, or one
+        // that Windows gave the level of the others.
+        assert_eq!(bridged_from(arm, true, [(1.0, true)]), None);
+        assert_eq!(bridged_from(arm, true, [(1.0, false), (1.0, true)]), None);
+        assert_eq!(bridged_from(arm, true, [(1.0, true), (1.0, false)]), None);
+
+        // A level that is none to multiply back from.
+        let wrong = [
+            MIN_FROM * 0.99,
+            0.0,
+            -0.5,
+            marker(1.0),
+            marker(0.0),
+            MARKER_LIMIT,
+            1.001,
+            2.0,
+            f32::NAN,
+            f32::INFINITY,
+            f32::NEG_INFINITY,
+        ];
+        for level in wrong {
+            assert_eq!(bridged_from(arm, true, [(level, false)]), None, "{level}");
+            assert_eq!(bridged_from(arm, true, [(1.0, false), (level, false)]), None, "{level}");
+            assert_eq!(bridged_from(arm, true, [(level, false), (level, false)]), None, "{level}");
+        }
+
+        // Not the first time a marker is written for this capture.
+        assert_eq!(bridged_from(arm, false, [(1.0, false)]), None);
+        // A source that the booster played until now, in whatever way its
+        // sessions are brought to the marker.
+        for step in [Step::Rearm(marker(1.0)), Step::Rekey(marker(1.0)), Step::Keep] {
+            assert_eq!(bridged_from(step, true, [(1.0, false)]), None, "{step:?}");
+        }
+        // A source without a session.
+        assert_eq!(bridged_from(arm, true, []), None);
+    }
+
+    #[test]
+    fn a_capture_is_unmarked_until_a_marker_was_written_for_it() {
+        let mut sources = sources(&[wanted(10, 1.5), wanted(20, 1.5), wanted(30, 1.5)], &[]);
+        assert!(!sources.unmarked(10), "not heard yet: nothing is armed");
+        play(&mut sources, 10);
+        play(&mut sources, 20);
+        play(&mut sources, 30);
+        assert!(sources.unmarked(10));
+        // Asking whether it may be armed writes nothing.
+        let now = Instant::now();
+        assert!(sources.may_arm(10, now));
+        assert!(sources.unmarked(10));
+
+        // Armed once, it never is again: not when the booster stops
+        // playing it, and not when it trips.
+        sources.arm(10, marker(1.0), 1);
+        assert!(!sources.unmarked(10));
+        sources.disarm(10);
+        assert!(!sources.unmarked(10));
+        sources.arm(10, marker(1.0), 2);
+        assert!(sources.trip(10, 2));
+        assert!(!sources.unmarked(10));
+
+        // A session that refused its marker: the others were written, and
+        // given their level back a moment ago.
+        assert!(!sources.strike(20, now));
+        assert!(!sources.unmarked(20));
+        // Also long after it. Nothing forgets it but a new capture.
+        assert!(!sources.unmarked(20));
+        assert!(sources.unmarked(30), "each capture for itself");
+        assert!(!sources.unmarked(99));
+
+        // The app of 10 leaves the boost and comes back: a new capture,
+        // which is heard anew.
+        sources.regain(&[bystander(10, 0.8), wanted(20, 1.5), wanted(30, 1.5)]);
+        carry_out(&mut sources);
+        sources.regain(&[wanted(10, 1.5), wanted(20, 1.5), wanted(30, 1.5)]);
+        assert!(!sources.unmarked(10));
+        play(&mut sources, 10);
+        assert!(sources.unmarked(10));
     }
 
     #[test]

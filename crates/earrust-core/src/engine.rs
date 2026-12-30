@@ -1287,6 +1287,11 @@ impl Device {
         let marker = boost::marker(boost::lowest_level(levels));
         let held = self.sessions.iter().filter(covered).map(|session| session.holds);
         let step = boost::step(source.armed, marker, held);
+        // Taken before anything is written: what Windows holds for a
+        // session that is not marked is its level, see `Session::level`,
+        // and after `write_marker` every one of them is marked.
+        let before = self.sessions.iter().filter(covered).map(|session| (session.level.volume(), session.marked));
+        let from = boost::bridged_from(step, self.boost.sources.unmarked(source.pid), before);
         match step {
             Step::Keep => return Ok(false),
             Step::Arm(_) | Step::Rearm(_) => {
@@ -1312,7 +1317,7 @@ impl Device {
         }
         if self.write_marker(&source.covers, marker) {
             if !matches!(step, Step::Rekey(_)) {
-                self.arm(source.pid, marker);
+                self.arm(source.pid, marker, from);
             }
             return Ok(false);
         }
@@ -1347,13 +1352,15 @@ impl Device {
     }
 
     /// Tells the booster that every session of the source `pid` holds
-    /// `marker`, so that it plays the source from here on.
-    fn arm(&mut self, pid: u32, marker: f32) {
+    /// `marker`, so that it plays the source from here on. `from` is the
+    /// level they all had until just now, if the booster may play what
+    /// still arrives at it, see [`boost::bridged_from`].
+    fn arm(&mut self, pid: u32, marker: f32, from: Option<f32>) {
         let Some(running) = &self.boost.running else { return };
         // Counted before the booster hears of it, see `Running::armings`.
         let arming = running.armings.fetch_add(1, Ordering::Relaxed) + 1;
         self.boost.sources.arm(pid, marker, arming);
-        running.booster.arm(pid, marker, None);
+        running.booster.arm(pid, marker, from);
     }
 
     /// Gives every session its own level back that holds a marker and that
