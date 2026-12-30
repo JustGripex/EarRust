@@ -72,8 +72,10 @@ mod priority;
 mod worker;
 
 use std::os::windows::io::{AsRawHandle, OwnedHandle};
+use std::sync::mpsc::{Receiver, RecvTimeoutError};
 use std::sync::{Arc, mpsc};
 use std::thread::JoinHandle;
+use std::time::Duration;
 
 use windows::Win32::Foundation::{E_UNEXPECTED, HANDLE};
 use windows::Win32::System::Threading::SetEvent;
@@ -83,6 +85,10 @@ pub use lineage::ProcessTable;
 
 /// The largest gain a source can be played with.
 pub const MAX_GAIN: f32 = 4.0;
+
+/// How long dropping a booster waits for its thread. The thread ends within
+/// milliseconds of being told to; the limit is for one that cannot end.
+const STOP_PATIENCE: Duration = Duration::from_millis(500);
 
 /// One process whose audio is captured and played back amplified.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -124,6 +130,8 @@ pub struct Booster {
     shared: Arc<worker::Shared>,
     wake: Arc<OwnedHandle>,
     thread: Option<JoinHandle<()>>,
+    /// Closes when the thread has ended.
+    ended: Receiver<()>,
 }
 
 impl Booster {
@@ -137,12 +145,16 @@ impl Booster {
         let shared = Arc::new(worker::Shared::default());
         let wake = Arc::new(output::create_event()?);
         let (opened, outcome) = mpsc::sync_channel(1);
+        let (ending, ended) = mpsc::channel::<()>();
         let thread = std::thread::Builder::new()
             .name("earrust-boost".into())
             .spawn({
                 let (device_id, shared, wake) =
                     (device_id.to_owned(), shared.clone(), wake.clone());
-                move || worker::run(&device_id, &shared, &wake, on_event, opened)
+                move || {
+                    worker::run(&device_id, &shared, &wake, on_event, opened);
+                    drop(ending);
+                }
             })
             .map_err(windows::core::Error::from)?;
         // Built before waiting, so that a failed start also joins the thread.
@@ -151,6 +163,7 @@ impl Booster {
             shared,
             wake,
             thread: Some(thread),
+            ended,
         };
         outcome
             .recv()
@@ -189,8 +202,58 @@ impl Drop for Booster {
     fn drop(&mut self) {
         self.shared.stop();
         self.wake();
-        if let Some(thread) = self.thread.take() {
+        // A thread that has panicked in a program that aborts on a panic never
+        // ends: it sits in the panic hook until the process is gone. Whoever
+        // drops the booster then is about to give the apps their own sound
+        // back, in what time the process has left, and must not wait for good.
+        // The thread plays nothing any more in that state, so going on without
+        // it puts no sound on top of the apps' own.
+        if has_ended(&self.ended, STOP_PATIENCE)
+            && let Some(thread) = self.thread.take()
+        {
             let _ = thread.join();
         }
+    }
+}
+
+/// Whether the thread that holds the other end has ended within `patience`.
+fn has_ended(ended: &Receiver<()>, patience: Duration) -> bool {
+    // Nothing is ever sent: the channel closes when the thread lets go of it.
+    matches!(
+        ended.recv_timeout(patience),
+        Err(RecvTimeoutError::Disconnected)
+    )
+}
+
+#[cfg(test)]
+mod tests {
+    use std::time::Instant;
+
+    use super::*;
+
+    #[test]
+    fn a_thread_that_ends_is_waited_for() {
+        let (ending, ended) = mpsc::channel::<()>();
+        let thread = std::thread::spawn(move || drop(ending));
+        assert!(has_ended(&ended, Duration::from_secs(10)));
+        thread.join().unwrap();
+    }
+
+    #[test]
+    fn a_thread_that_cannot_end_is_given_up_on() {
+        let (ending, ended) = mpsc::channel::<()>();
+        let (release, held) = mpsc::channel::<()>();
+        // Stands for a thread that sits in the panic hook of a program that
+        // aborts: it keeps what it has and never comes back.
+        let thread = std::thread::spawn(move || {
+            let _ = held.recv();
+            drop(ending);
+        });
+        let started = Instant::now();
+        let patience = Duration::from_millis(50);
+        assert!(!has_ended(&ended, patience));
+        assert!(started.elapsed() >= patience);
+        drop(release);
+        thread.join().unwrap();
     }
 }
