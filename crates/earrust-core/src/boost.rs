@@ -146,12 +146,16 @@ pub(crate) fn step(armed: Option<f32>, marker: f32, held: impl IntoIterator<Item
     }
 }
 
-/// How often within [`STRIKE_WINDOW`] a source may go wrong before it is
-/// given up, see [`Sources::strike`].
+/// How often within [`STRIKE_WINDOW`] the sessions of a source may refuse
+/// their marker before the source is given up, see [`Sources::strike`].
 const STRIKES: usize = 3;
 
 /// The time in which [`STRIKES`] count.
 const STRIKE_WINDOW: Duration = Duration::from_secs(10);
+
+/// How long a trip that nothing explains is held against its process, see
+/// [`Sources::gives_up_tripped`].
+const UNEXPLAINED_WINDOW: Duration = Duration::from_secs(300);
 
 /// What the host of the engine has said about the boost.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -595,6 +599,9 @@ pub(crate) struct Sources {
     /// than they did. Each has to be stopped, and waited for, before a
     /// session that it carried gets its own level back.
     retired: Vec<u32>,
+    /// The processes whose source tripped lately with nothing to explain
+    /// it, and when, see [`Sources::gives_up_tripped`].
+    unexplained: Vec<(u32, Instant)>,
 }
 
 #[derive(Debug)]
@@ -607,7 +614,8 @@ struct Started {
     /// the booster reports about it from what it still had to say about an
     /// earlier one.
     arming: u64,
-    /// When the source went wrong lately, see [`Sources::strike`].
+    /// When its sessions refused their marker lately, see
+    /// [`Sources::strike`].
     strikes: Vec<Instant>,
 }
 
@@ -754,12 +762,13 @@ impl Sources {
         true
     }
 
-    /// Notes that the source `pid` went wrong at `now`: it tripped although
-    /// every session was at its marker, or its sessions could not all be
-    /// marked. Returns whether that was once too often, [`STRIKES`] times
+    /// Notes that the sessions of the source `pid` could not all be marked
+    /// at `now`. Returns whether that was once too often, [`STRIKES`] times
     /// within [`STRIKE_WINDOW`]. Then the source is to be given up as one
-    /// whose capture failed, or it would be armed and lost again without end,
-    /// with a gap in the sound of its app each time.
+    /// whose capture failed, or it would be tried again without end.
+    ///
+    /// Nothing of the source is played while its sessions refuse, so this
+    /// is patient: mostly it is a session that is about to end.
     pub(crate) fn strike(&mut self, pid: u32, now: Instant) -> bool {
         let Some(start) = self.started.iter_mut().find(|start| start.pid == pid) else { return false };
         start.strikes.retain(|at| now.saturating_duration_since(*at) < STRIKE_WINDOW);
@@ -767,14 +776,33 @@ impl Sources {
         start.strikes.len() >= STRIKES
     }
 
-    /// Whether a source that tripped is to be given up. `taken` says that a
-    /// session it carries was found at a level from outside. That is what
-    /// tripping is there for, and the source is armed again once the session
-    /// is back at its marker. A source that trips with every session at its
-    /// marker has sound that nobody can turn down, and gets a [strike]
-    /// (Self::strike) for it.
-    pub(crate) fn gives_up_tripped(&mut self, pid: u32, taken: bool, now: Instant) -> bool {
-        !taken && self.strike(pid, now)
+    /// Whether the source `pid`, which tripped at `now`, is to be given up.
+    ///
+    /// `explained` says that a session it carries was found at a level that
+    /// is not its marker: one that somebody set from outside, or a session
+    /// that was not known here. That is what tripping is there for. The
+    /// session is brought to its marker and the source is armed again.
+    ///
+    /// A trip that nothing explains is another matter. The capture then
+    /// carries sound that nobody here holds at the marker, and the booster
+    /// only trips over the loudest of it: what stays below its threshold is
+    /// played, a million times too loud. Once, it may have been a level that
+    /// Windows was late with. The second time within
+    /// [`UNEXPLAINED_WINDOW`], the source is given up as one whose capture
+    /// failed.
+    ///
+    /// The first is held against the process, not against one capture of
+    /// it: a source that was dropped and named again in between, or whose
+    /// booster was, has not become any more trustworthy.
+    pub(crate) fn gives_up_tripped(&mut self, pid: u32, explained: bool, now: Instant) -> bool {
+        if explained {
+            return false;
+        }
+        self.unexplained.retain(|(_, at)| now.saturating_duration_since(*at) < UNEXPLAINED_WINDOW);
+        let again = self.unexplained.iter().any(|(process, _)| *process == pid);
+        self.unexplained.retain(|(process, _)| *process != pid);
+        self.unexplained.push((pid, now));
+        again
     }
 
     /// The booster reports that the capture of `pid` failed, or the source
@@ -803,7 +831,8 @@ impl Sources {
     }
 
     /// The booster is gone: nothing is planned, nothing has started and
-    /// nothing is left to stop.
+    /// nothing is left to stop. What is held against a process stays, see
+    /// [`Self::gives_up_tripped`].
     pub(crate) fn clear(&mut self) {
         self.grouped.clear();
         self.looked_up = false;
@@ -1616,7 +1645,7 @@ mod tests {
     }
 
     #[test]
-    fn a_source_that_goes_wrong_three_times_in_ten_seconds_is_given_up() {
+    fn a_source_whose_sessions_refuse_their_marker_three_times_in_ten_seconds_is_given_up() {
         let mut sources = sources(&[wanted(10, 1.5), wanted(20, 1.5)], &[]);
         play(&mut sources, 10);
         play(&mut sources, 20);
@@ -1657,12 +1686,12 @@ mod tests {
         play(&mut sources, 20);
         let now = Instant::now();
         // Somebody keeps setting a session in another mixer. Each time the
-        // booster trips, as it should, and is armed again.
+        // booster trips, as it should, and is armed again. How often that
+        // may go on is for the armings to say.
         for _ in 0..10 {
             assert!(!sources.gives_up_tripped(10, true, now));
         }
-        // With every session at its marker, the third time is the last.
-        assert!(!sources.gives_up_tripped(20, false, now));
+        // With every session at its marker, the second time is the last.
         assert!(!sources.gives_up_tripped(20, false, now));
         assert!(sources.gives_up_tripped(20, false, now));
         // And what came from outside did not count towards it.
@@ -1670,7 +1699,51 @@ mod tests {
     }
 
     #[test]
-    fn a_source_that_starts_again_has_gone_wrong_no_times() {
+    fn the_second_trip_that_nothing_explains_within_five_minutes_gives_a_source_up() {
+        let mut sources = sources(&[wanted(10, 1.5), wanted(20, 1.5)], &[]);
+        play(&mut sources, 10);
+        play(&mut sources, 20);
+        let start = Instant::now();
+        let after = |seconds| start + Duration::from_secs(seconds);
+        // A session that nobody here knows of plays something loud now and
+        // then. In between, what it plays is quiet enough to pass, and is
+        // played at full scale: this must not go on.
+        assert!(!sources.gives_up_tripped(10, false, after(0)));
+        assert!(!sources.gives_up_tripped(20, false, after(100)), "each process for itself");
+        assert!(sources.gives_up_tripped(10, false, after(299)));
+
+        // Five minutes later one is not held against the process any more,
+        // and the next one is the first again.
+        assert!(!sources.gives_up_tripped(20, false, after(400)));
+        assert!(!sources.gives_up_tripped(20, false, after(700)));
+        assert!(sources.gives_up_tripped(20, false, after(999)));
+        // A time that runs backwards does not make anything forgotten.
+        assert!(!sources.gives_up_tripped(30, false, after(50)));
+        assert!(sources.gives_up_tripped(30, false, after(0)));
+    }
+
+    #[test]
+    fn a_trip_that_nothing_explains_is_held_against_the_process_not_the_capture() {
+        let mut sources = sources(&[wanted(10, 1.5), wanted(20, 1.5)], &[]);
+        play(&mut sources, 10);
+        play(&mut sources, 20);
+        let now = Instant::now();
+        assert!(!sources.gives_up_tripped(10, false, now));
+        assert!(!sources.gives_up_tripped(20, false, now));
+        // The app of 10 leaves the boost and comes back with a new capture.
+        sources.regain(&[bystander(10, 0.8), wanted(20, 1.5)]);
+        sources.regain(&[wanted(10, 1.5), wanted(20, 1.5)]);
+        play(&mut sources, 10);
+        assert!(sources.gives_up_tripped(10, false, now + Duration::from_secs(60)));
+        // The boost of the device ends, and is set again: a new booster.
+        sources.clear();
+        sources.regroup(&[wanted(20, 1.5)], family(&[]));
+        play(&mut sources, 20);
+        assert!(sources.gives_up_tripped(20, false, now + Duration::from_secs(120)));
+    }
+
+    #[test]
+    fn the_markers_that_were_refused_are_forgotten_when_a_source_starts_again() {
         let mut sources = sources(&[wanted(10, 1.5)], &[]);
         play(&mut sources, 10);
         let now = Instant::now();

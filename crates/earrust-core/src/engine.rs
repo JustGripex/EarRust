@@ -626,8 +626,9 @@ impl Engine {
             earrust_boost::Event::Tripped { pid } => {
                 if device.on_source_tripped(pid, arming) {
                     let _ = self.sync_boost(device_id);
-                    // What tripped it may have been a level from outside,
-                    // and it may have been given up.
+                    // What tripped it may have been a level from outside or
+                    // a session that is new here, and it may have been
+                    // given up.
                     self.emit(AudioEvent::AppsChanged { device_id: device_id.to_owned() });
                 }
             }
@@ -1400,31 +1401,76 @@ impl Device {
     /// The booster found a source louder than its marker allows, and plays
     /// nothing of it any more. Returns whether that is news; if so,
     /// [`Self::sync_boost`] has to follow, which arms the source again when
-    /// its sessions are at their marker, again or still.
+    /// its sessions are at their marker, unless it was given up here.
+    ///
+    /// Something that the capture carries was not at the marker, and this
+    /// looks for it: first among the sessions that are known, then among
+    /// those that Windows has and that are not known here. If neither
+    /// explains it, there is sound in the capture that nobody here can
+    /// hold at the marker, see [`Sources::gives_up_tripped`].
     fn on_source_tripped(&mut self, pid: u32, arming: u64) -> bool {
         if !self.boost.sources.trip(pid, arming) {
             return false;
         }
-        let covers = self.boost.sources.started().into_iter().find(|source| source.pid == pid);
-        let covers = covers.map(|source| source.covers).unwrap_or_default();
+        let covers = |sources: &Sources| {
+            let source = sources.started().into_iter().find(|source| source.pid == pid);
+            source.map(|source| source.covers).unwrap_or_default()
+        };
+        let covered = covers(&self.boost.sources);
         // Read anew: what somebody else did to one of the sessions may not
         // have arrived here yet.
         let owns_markers = self.owns_markers();
-        let mut taken = false;
-        for session in self.sessions.iter_mut().filter(|session| covers.contains(&session.pid)) {
+        let mut explained = false;
+        for session in self.sessions.iter_mut().filter(|session| covered.contains(&session.pid)) {
             if session.refresh_levels(owns_markers).is_ok_and(|read| read.taken) {
                 // As when the notification says so: the level of the app is
                 // what its sessions hold again.
                 self.boost.levels.forget(&session.key);
-                taken = true;
+                explained = true;
             }
         }
-        // Given up, it would otherwise trip again and again, with a gap in
-        // the sound of its app each time.
-        if self.boost.sources.gives_up_tripped(pid, taken, Instant::now()) {
+        if !explained {
+            // A session that Windows did not announce, or that could not be
+            // taken in when it was, plays at its own level into the capture.
+            let found = self.find_sessions();
+            if !found.is_empty() {
+                // Its process may be new to the family, so the families are
+                // sorted first. Whether that brings an app down is told with
+                // the trip, as if it had happened in the sync that follows.
+                self.plan();
+                let covered = covers(&self.boost.sources);
+                let loud = |session: &Session| !session.marked && covered.contains(&session.pid);
+                explained = self.sessions.iter().any(|session| found.contains(&session.token) && loud(session));
+            }
+        }
+        if self.boost.sources.gives_up_tripped(pid, explained, Instant::now()) {
             self.on_source_failed(pid);
         }
         true
+    }
+
+    /// Asks Windows for the sessions of this device and takes in those that
+    /// are not known here. Returns their tokens.
+    ///
+    /// Sessions are announced one by one, and nothing says that none was
+    /// missed. A source that trips over sound which no known session
+    /// explains is the one sign of it there is.
+    fn find_sessions(&mut self) -> Vec<u64> {
+        let known: Vec<u64> = self.sessions.iter().map(|session| session.token).collect();
+        let tx = self.boost.tx.clone();
+        // SAFETY: calls on COM objects that are alive and belong to this
+        // thread.
+        unsafe {
+            if let Ok(all) = self.manager.GetSessionEnumerator() {
+                for index in 0..all.GetCount().unwrap_or(0) {
+                    if let Ok(control) = all.GetSession(index) {
+                        // One that is known and alive is left as it is.
+                        self.add_session(control, &tx);
+                    }
+                }
+            }
+        }
+        self.sessions.iter().map(|session| session.token).filter(|token| !known.contains(token)).collect()
     }
 
     /// The capture of a source failed, or the source is given up. Returns
