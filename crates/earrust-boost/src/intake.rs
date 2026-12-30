@@ -2622,19 +2622,25 @@ mod tests {
 
         // What follows the arrival is held to twice what was played
         // before it, whichever channel is the loud one, and every channel
-        // of the packet by the same factor.
-        let mut intake = armed();
-        intake.take(&mut wide(&[(0.3, frames)]));
-        intake.take(&mut wide(&[(0.6 * HIGH, frames)]));
-        let mut samples = wide(&[(0.6 * HIGH, frames)]);
-        samples
-            .iter_mut()
-            .step_by(WIDE)
-            .for_each(|sample| *sample = 3.0 * HIGH);
-        assert_eq!(intake.take(&mut samples), Taken::Played);
-        let front = samples.iter().step_by(WIDE);
-        assert!(front.into_iter().all(|sample| close(*sample, 1.2)));
-        assert!(last(&samples).iter().all(|sample| close(*sample, 0.24)));
+        // of the packet by the same factor. The loud one is the first, the
+        // fourth or the seventh here, with the sound from before in the
+        // last.
+        for loud in [0, 3, 6] {
+            let mut intake = armed();
+            intake.take(&mut wide(&[(0.3, frames)]));
+            intake.take(&mut wide(&[(0.6 * HIGH, frames)]));
+            let mut samples = wide(&[(0.6 * HIGH, frames)]);
+            samples
+                .iter_mut()
+                .skip(loud)
+                .step_by(WIDE)
+                .for_each(|sample| *sample = 3.0 * HIGH);
+            assert_eq!(intake.take(&mut samples), Taken::Played);
+            let held = samples.iter().skip(loud).step_by(WIDE);
+            assert!(held.into_iter().all(|s| close(*s, 1.2)), "channel {loud}");
+            let rear = last(&samples);
+            assert!(rear.iter().all(|s| close(*s, 0.24)), "channel {loud}");
+        }
     }
 
     #[test]
@@ -3175,6 +3181,19 @@ mod tests {
         assert_eq!(stereo, packet(1.0e-7));
         let (_, stereo) = feed(&mut intake, 6.0e-6);
         assert_eq!(stereo, packet(6.0e-6));
+    }
+
+    #[test]
+    fn the_band_ends_at_twice_what_the_levels_predict_and_that_is_within_it() {
+        // Half of full scale from full level, so that twice what the levels
+        // predict is the level itself, to the bit.
+        let above = f32::from_bits(HIGH.to_bits() + 1);
+        assert!(above > HIGH && above < HIGH * 1.000_001);
+        for (run, arrives) in [(HIGH, true), (above, false)] {
+            let mut intake = bridging_from_full(0.5);
+            assert_eq!(feed(&mut intake, run).0, Taken::Played);
+            assert_eq!(intake.bridges(), !arrives, "{run:e}");
+        }
     }
 
     #[test]
