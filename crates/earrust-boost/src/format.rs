@@ -9,6 +9,18 @@ use windows::Win32::Media::Multimedia::{KSDATAFORMAT_SUBTYPE_IEEE_FLOAT, WAVE_FO
 
 use crate::{Error, Result};
 
+/// The highest rate a format may have and be played, in frames a second.
+///
+/// Converters are sold for rates up to this one, which is 32 times 48 000,
+/// and what a device mixes in is far below it as a rule. A rate above it is
+/// taken for a number that means nothing. That matters because memory is
+/// sized by the rate before a single sample is played: the room for a
+/// packet of a capture, the mix, what the limiter looks ahead. Without a
+/// bound, a format that says four thousand million frames a second would
+/// ask for memory that cannot be had, which ends the whole process, see
+/// `capture::room_for` for what that leaves behind.
+pub(crate) const MAX_SAMPLE_RATE: u32 = 1_536_000;
+
 /// Layout of the interleaved 32-bit float frames the device plays.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(crate) struct OutputFormat {
@@ -43,7 +55,9 @@ impl OutputFormat {
     /// to pass.
     ///
     /// A mask has 32 bits, so no format with more channels is accepted, and
-    /// everything that is sized by the channels is bounded by that.
+    /// everything that is sized by the channels is bounded by that. What is
+    /// sized by the rate is bounded by [`MAX_SAMPLE_RATE`]: a format with a
+    /// rate above it is refused like one that is not float.
     ///
     /// # Safety
     /// `format` must point to a valid `WAVEFORMATEX` followed by the `cbSize`
@@ -64,15 +78,17 @@ impl OutputFormat {
         } else {
             (tag == WAVE_FORMAT_IEEE_FLOAT, unnamed(channels))
         };
+        // Copied out: the struct is packed, so no field of it is borrowed.
+        let rate = base.nSamplesPerSec;
         let plays = float
             && base.wBitsPerSample == 32
             && channels > 0
-            && base.nSamplesPerSec > 0
+            && (1..=MAX_SAMPLE_RATE).contains(&rate)
             && usize::from(base.nBlockAlign) == channels * size_of::<f32>();
         let named = mask.count_ones() as usize == channels;
         if plays && named {
             Ok(Self {
-                sample_rate: base.nSamplesPerSec,
+                sample_rate: rate,
                 channels,
                 mask,
             })
@@ -285,6 +301,30 @@ mod tests {
                 "{channels} channels with the mask {mask:#x}"
             );
         }
+    }
+
+    #[test]
+    fn a_rate_is_played_up_to_the_highest_there_is_and_refused_beyond() {
+        let at = |rate: u32| {
+            let mut format = plain(WAVE_FORMAT_IEEE_FLOAT, 32, 2);
+            format.nSamplesPerSec = rate;
+            parse(format)
+        };
+        assert_eq!(MAX_SAMPLE_RATE, 32 * 48_000);
+        for rate in [1, 8_000, 44_100, 192_000, 384_000, 768_000, MAX_SAMPLE_RATE] {
+            assert_eq!(at(rate).unwrap().sample_rate, rate);
+        }
+        for rate in [0, MAX_SAMPLE_RATE + 1, 1 << 24, u32::MAX] {
+            assert!(matches!(at(rate), Err(Error::UnsupportedFormat)), "{rate}");
+        }
+        // What is sized by the rate has an end with that: the room for a
+        // packet of a capture is 200 ms of the format, in all 32 channels.
+        let most = OutputFormat {
+            sample_rate: MAX_SAMPLE_RATE,
+            channels: 32,
+            mask: u32::MAX,
+        };
+        assert_eq!(crate::capture::packet_room(most), 307_200 * 32);
     }
 
     #[test]
