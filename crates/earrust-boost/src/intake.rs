@@ -20,7 +20,8 @@
 //!   [`SETTLE_MS`] of sound in a row have arrived that are no louder than
 //!   an app can be at its level, or the level was seen to arrive, see
 //!   [`Bridge`]. In the second case nothing is played louder than twice
-//!   what was played before the level arrived, until the wait is over. A
+//!   what was played before the level arrived, or than half of full scale
+//!   where that is more, until the wait is over, see [`HELD_LEAST`]. A
 //!   packet that is louder than an app can be at the level
 //!   [`SETTLE_LIMIT_MS`] after the arming, or later, trips the source
 //!   instead of putting it off once more.
@@ -179,30 +180,70 @@ const ARRIVAL_US: u64 = 2_000;
 /// before and the level of the source predict for it, and how far above,
 /// to count as the app at the level of the source.
 ///
-/// The prediction is the loudest sample of the last [`LATELY_MS`]
-/// milliseconds times the ratio of the two levels. Sound is not as loud in
-/// one moment as in the next, so it is a band, and a wide one downwards:
-/// 60 dB down, 6 dB up. Below it is what is no sound at all, the zeros of a
-/// pause, and what is so much quieter that it could as well be the end of a
-/// sound at the level before. Above it is what cannot be the same sound at
-/// the lower level.
+/// The prediction is the loudest sample that the app made in the last
+/// [`LATELY_MS`] milliseconds, see [`Bridge::app_peak`], times the level of
+/// the source. Sound is not as loud in one moment as in the next, so it is
+/// a band, and a wide one downwards: 60 dB down, 6 dB up. Below it is what
+/// is no sound at all, the zeros of a pause, and what is so much quieter
+/// that it could as well be the end of a sound at the level before. Above
+/// it is what cannot be the same sound at the lower level.
 ///
 /// The upper side is the one that matters, because a run that is taken for
 /// the level is played a million times louder than the sound before it, the
 /// run itself included: it bounds the run to this many times the loudness
-/// of what was played before it, and [`Bridge::most`] holds what follows the
-/// run to the same. It is as narrow as sound allows that goes on as it was.
-/// With 18 dB in its place, a tone that faded into the bounds within a few
-/// milliseconds was taken for the level while it was still at the level
-/// before, and played at several times full scale.
+/// of what was played before it. It is as narrow as sound allows that goes
+/// on as it was. With 18 dB in its place, a tone that faded into the bounds
+/// within a few milliseconds was taken for the level while it was still at
+/// the level before, and played at several times full scale.
 ///
-/// What that costs is a level that arrives where the app gets louder: when
-/// the 2 ms behind the level before are more than twice as loud as the
-/// loudest of the [`LATELY_MS`] in front of them, they are not taken for
-/// the level, and the source waits the whole of [`SETTLE_MS`] with nothing
-/// of it heard.
+/// What follows a run that was taken for the level is not held to the
+/// same, but to that or to [`HELD_LEAST`], whichever is more, see
+/// [`Bridge::most`].
+///
+/// What the band costs is a level that arrives where the app gets louder:
+/// when the 2 ms behind the level before are more than twice as loud as
+/// the loudest of the [`LATELY_MS`] in front of them, they are not taken
+/// for the level, and the source waits the whole of [`SETTLE_MS`] with
+/// nothing of it heard.
 const ARRIVAL_BELOW: f32 = 1000.0;
 const ARRIVAL_ABOVE: f32 = 2.0;
+
+/// The least that what is played after the level was seen to arrive is
+/// held to until the wait is over, see [`Bridge::most`]: half of full
+/// scale, as the app made it and before the gain of the source.
+///
+/// Held to twice what was played before and nothing else, an app that was
+/// quiet where its level arrived and got loud during the wait was turned
+/// down to twice that quiet. A reviewer measured what that did, on made-up
+/// signals at 48 kHz from full level, with the level arriving 42 ms after
+/// the arming:
+///
+/// - A beat, a kick at 0.8 of full scale every 500 ms over a quiet pad: in
+///   21 % of 500 take-overs the kick was held back.
+/// - An onset four times as loud as the 50 ms before the arrival was 6 dB
+///   down for up to 116 ms, and one ten times as loud 14 dB down for up to
+///   122 ms.
+/// - After a passage just above the bounds, a hundred thousandth of full
+///   scale, an app at half of full scale was played at two hundred
+///   thousandths for 90 ms. That is speech: the noise of a room between
+///   two words, and then the beginning of the word is gone.
+///
+/// With this, nothing up to half of full scale is held back at all, and an
+/// onset at full scale loses 6 dB until the wait is over.
+///
+/// What is given up for that is the bound for an app that was quiet. A
+/// noise floor that is taken for the level by mistake, see [`Bridge`], and
+/// then grows, was held to twice what the app had played. Now it may be
+/// played at up to half of full scale, times the gain, although the app
+/// was far quieter: somebody who listens to something quiet may get a
+/// burst of that loudness, for as long as the wait runs at the most. It
+/// takes a floor for that which is not zero and lies where the band looks
+/// for the level, more than a hundred decibels below the loudest of the
+/// 50 ms before it, in the tens of milliseconds between the arming and the
+/// level. That was weighed as far rarer than a kick or a word in the tenth
+/// of a second after a take-over, and a part of the app that goes missing
+/// there is what the bridge is for.
+const HELD_LEAST: f32 = 0.5;
 
 /// Milliseconds of captured time that the loudest sample is remembered for
 /// while a source bridges, see [`ARRIVAL_BELOW`], and the parts it is
@@ -368,21 +409,26 @@ struct Armed {
 ///   a million times too loud, until the level really arrives. The band
 ///   bounds the run to [`ARRIVAL_ABOVE`] times, 6 dB, the loudest sample
 ///   that was played in the 50 ms before, and what follows it is held to
-///   the same until the wait is over, see [`Bridge::most`]. So a floor that
-///   is taken for the level by mistake is heard, but no louder than that,
-///   for as long as the wait runs. When the app gets loud again before the
-///   level arrives, the source goes back to the level before, see above,
-///   and the floor has cost it nothing. A floor that lasts for the whole of
+///   the same or to half of full scale, whichever is more, until the wait
+///   is over, see [`Bridge::most`]. So a floor that is taken for the level
+///   by mistake is heard as loud as it was when it was taken, and one that
+///   grows after that as loud as half of full scale at the most, also
+///   where the app was far quieter, see [`HELD_LEAST`], for as long as the
+///   wait runs. When the app gets loud again before the level arrives, the
+///   source goes back to the level before, see above, and the floor has
+///   cost it nothing. A floor that lasts for the whole of
 ///   [`SETTLE_MS`] ends the wait, with a bridge as without one: from there
 ///   it is played at one over the level, as loud as the gate and the
 ///   limiter let it, and what is loud after it trips a source that has
 ///   settled.
 /// - **Sound that sets in after the level arrived.** Until the wait is
 ///   over it is held to twice the loudest sample of the 50 ms before the
-///   arrival, see [`Bridge::most`]: an onset that is louder than that is
-///   too quiet for up to [`SETTLE_MS`]. One that sets in within the two
-///   milliseconds in which the level arrives is not taken for the level at
-///   all, see [`ARRIVAL_ABOVE`].
+///   arrival, or to half of full scale where that is more, see
+///   [`Bridge::most`]: an onset that is louder than both is too quiet for
+///   up to [`SETTLE_MS`], by 6 dB at the most while the app stays within
+///   full scale. One that sets in within the two milliseconds in which the
+///   level arrives is not taken for the level at all, see
+///   [`ARRIVAL_ABOVE`].
 /// - **A level that takes several frames to arrive.** The frames on its
 ///   way down that are within the bounds count for the run, and are played
 ///   with it, at a factor that is on its way to one over the level: too
@@ -582,27 +628,35 @@ impl Bridge {
     /// nothing beyond the bounds is remembered, the prediction is zero and
     /// no sound fits it; and silence fits nothing, whatever is remembered.
     fn fits(&self, level: f32) -> Option<f32> {
-        let before = self.lately.iter().copied().fold(0.0, f32::max);
-        let predicted = before * (level / self.from);
+        let app = self.app_peak();
+        let predicted = app * level;
         let loudest = self.run.loudest;
         let fits = loudest > 0.0
             && loudest >= predicted / ARRIVAL_BELOW
             && loudest <= predicted * ARRIVAL_ABOVE;
-        fits.then(|| self.most(before))
+        fits.then(|| Self::most(app))
+    }
+
+    /// The loudest sample that the app made in the last [`LATELY_MS`]: the
+    /// loudest that was captured beyond the bounds, at one over the level
+    /// before.
+    fn app_peak(&self) -> f32 {
+        let before = self.lately.iter().copied().fold(0.0, f32::max);
+        before / self.from
     }
 
     /// The loudest that a sample may be played as after the level was seen
-    /// to arrive, until the wait is over: [`ARRIVAL_ABOVE`] times the
-    /// loudest sample that was played in the [`LATELY_MS`] before the
-    /// arrival, `before` as it was captured.
+    /// to arrive, until the wait is over: [`ARRIVAL_ABOVE`] times `app`,
+    /// which is the loudest sample that the app made in the [`LATELY_MS`]
+    /// before the arrival, see [`Self::app_peak`], and never less than
+    /// [`HELD_LEAST`], before the gain.
     ///
-    /// The band says that a run is no louder than this at one over the
-    /// level. It says nothing about what follows the run, and that is
+    /// The band says that a run is no louder than twice `app` at one over
+    /// the level. It says nothing about what follows the run, and that is
     /// played at one over the level as well: a noise floor that was taken
     /// for the level and then grows would be played as loud as the gate
-    /// lets anything be. So what follows is held to what the run was held
-    /// to, for as long as nothing but two milliseconds vouches for the
-    /// level.
+    /// lets anything be, four times full scale. So what follows is held,
+    /// for as long as nothing but two milliseconds vouches for the level.
     ///
     /// It is fixed where the level was seen to arrive. What is played after
     /// that cannot raise it, because that is the sound it is there to
@@ -611,11 +665,11 @@ impl Bridge {
     /// than the wait lasts.
     ///
     /// What it costs is sound that really is that much louder than the app
-    /// was before: an onset more than twice as loud as the loudest sample of
-    /// the [`LATELY_MS`] before the level arrived is held back to twice of
-    /// it until the wait is over, for up to [`SETTLE_MS`].
-    fn most(&self, before: f32) -> f32 {
-        ARRIVAL_ABOVE * before / self.from
+    /// was before, and louder than half of full scale: such an onset is
+    /// held back to the larger of the two until the wait is over, for up to
+    /// [`SETTLE_MS`]. What it does not bound any more is in [`HELD_LEAST`].
+    fn most(app: f32) -> f32 {
+        (ARRIVAL_ABOVE * app).max(HELD_LEAST)
     }
 }
 
@@ -3102,75 +3156,97 @@ mod tests {
 
     #[test]
     fn what_follows_an_arrival_is_played_no_louder_than_the_arrival_allows() {
-        assert_eq!(ARRIVAL_ABOVE, 2.0);
-        // Music at a hundredth of full scale stops into a floor that is
-        // where its level would be, and that is taken for the level: it is
-        // played at one over it, a little louder than the music was.
-        let mut intake = bridging_from_full(0.01);
-        let (taken, stereo) = feed(&mut intake, 3.0e-8);
-        assert_eq!(taken, Taken::Played);
-        assert!(!intake.bridges());
-        assert!(close(stereo[PACKET * 2 - 1], 3.0e-8 / HIGH));
-        // Then the floor grows to where one over the level would make three
-        // times full scale of it. It is still within the bounds of the
-        // level, and nothing but two milliseconds said that this is the
-        // level: it is played twice as loud as the music was, and no more.
-        let most = 2.0 * 0.01;
-        for at in 0..SETTLE - 3 {
+        assert_eq!((ARRIVAL_ABOVE, HELD_LEAST), (2.0, 0.5));
+        // After music at a hundredth of full scale that is half of full
+        // scale, and after music at 0.4 it is twice the music.
+        for (music, most) in [(0.01, 0.5), (0.4, 0.8)] {
+            // The music stops into a floor that is where its level could
+            // be, and that is taken for the level: it is played at one over
+            // it.
+            let mut intake = bridging_from_full(music);
+            let (taken, stereo) = feed(&mut intake, 3.0e-8);
+            assert_eq!(taken, Taken::Played);
+            assert!(!intake.bridges());
+            assert!(close(stereo[PACKET * 2 - 1], 3.0e-8 / HIGH));
+            // Then the floor grows to where one over the level would make
+            // three times full scale of it. It is still within the bounds
+            // of the level, and nothing but two milliseconds said that this
+            // is the level: it is held.
+            for at in 0..SETTLE - 3 {
+                let (taken, stereo) = feed(&mut intake, 6.0e-6);
+                assert_eq!(taken, Taken::Played, "packet {at}");
+                assert!(peak(&stereo) <= most * 1.000_01, "packet {at}");
+                assert!(close(stereo[PACKET * 2 - 1], most), "packet {at}");
+            }
+            // Down at once, and up again over the fade: what is quieter
+            // next does not jump back to one over the level. It goes on
+            // from the factor that the loud packets were held with.
+            let (taken, stereo) = feed(&mut intake, 3.0e-8);
+            assert_eq!(taken, Taken::Played);
+            let heard = left(&stereo);
+            let (full, was) = (3.0e-8 / HIGH, most / 6.0e-6 * HIGH);
+            assert!(heard[0] < full * (was + 0.01) && heard.is_sorted());
+            let share = heard[PACKET - 1] / full;
+            assert!((share - was - 0.5).abs() < 0.01, "half a fade: {share}");
+            // The wait is over with this packet, which is held like the
+            // others, and after it the source is one that has settled:
+            // played at one over its level, whatever comes of that.
             let (taken, stereo) = feed(&mut intake, 6.0e-6);
-            assert_eq!(taken, Taken::Played, "packet {at}");
-            assert!(peak(&stereo) <= most * 1.000_01, "packet {at}");
-            assert!(close(stereo[PACKET * 2 - 1], most), "packet {at}");
+            assert_eq!(taken, Taken::Played);
+            assert!(peak(&stereo) <= most * 1.000_01);
+            for _ in 0..FADE / PACKET {
+                assert_eq!(feed(&mut intake, 6.0e-6).0, Taken::Played);
+            }
+            assert!(close(scale(&mut intake, 6.0e-6), 1.0 / HIGH));
+            assert_eq!(feed(&mut intake, 0.01).0, Taken::Tripped { settled: true });
+
+            // In the packet in which the level is seen to arrive as well:
+            // the run fits, and what follows it in that packet is two
+            // hundred times as loud.
+            let mut intake = bridging_from_full(music);
+            let mut stereo = packet(3.0e-8);
+            stereo[ARRIVAL * 2..].fill(6.0e-6);
+            assert_eq!(intake.take(&mut stereo), Taken::Played);
+            assert!(!intake.bridges());
+            assert!(peak(&stereo) <= most * 1.000_01);
+            assert!(close(stereo[PACKET * 2 - 1], most));
+
+            // And when the level is seen to arrive in a pause.
+            let mut intake = bridging_from_full(music);
+            let mut stereo = packet(music);
+            stereo[(PACKET - 48) * 2..].fill(3.0e-8);
+            assert_eq!(intake.take(&mut stereo), Taken::Played);
+            assert!(intake.pause(PACKET) && !intake.bridges());
+            let (taken, stereo) = feed(&mut intake, 6.0e-6);
+            assert_eq!(taken, Taken::Played);
+            assert!(peak(&stereo) <= most * 1.000_01);
+            assert!(close(stereo[PACKET * 2 - 1], most));
+
+            // A change of the level leaves the source playing, and held.
+            let mut intake = bridging_from_full(music);
+            assert_eq!(feed(&mut intake, 3.0e-8).0, Taken::Played);
+            assert!(intake.rekey(LOW));
+            let (taken, stereo) = feed(&mut intake, 3.0e-6);
+            assert_eq!(taken, Taken::Played);
+            assert!(close(peak(&stereo), most));
+
+            // The loudest sample of a packet decides, in whichever channel
+            // it is, and the whole packet is turned down by one factor:
+            // here it is in the right one only.
+            let mut intake = bridging_from_full(music);
+            assert_eq!(feed(&mut intake, 3.0e-8).0, Taken::Played);
+            let mut stereo = packet(3.0e-8);
+            stereo
+                .iter_mut()
+                .skip(1)
+                .step_by(2)
+                .for_each(|right| *right = 6.0e-6);
+            assert_eq!(intake.take(&mut stereo), Taken::Played);
+            let (frames, _) = stereo.as_chunks::<2>();
+            let last = frames[PACKET - 1];
+            assert!(close(last[1], most) && close(last[0], most / 200.0));
+            assert!(peak(&stereo) <= most * 1.000_01);
         }
-        // Down at once, and up again over the fade: what is quieter next
-        // does not jump back to one over the level.
-        let (taken, stereo) = feed(&mut intake, 3.0e-8);
-        assert_eq!(taken, Taken::Played);
-        let heard = left(&stereo);
-        assert!(heard[0] < 3.0e-8 / HIGH * 0.02 && heard.is_sorted());
-        let half = heard[PACKET - 1] / (3.0e-8 / HIGH);
-        assert!((half - 0.5).abs() < 0.01, "half a fade: {half}");
-        // The wait is over with this packet, which is held like the others,
-        // and after it the source is one that has settled: played at one
-        // over its level, whatever comes of that.
-        let (taken, stereo) = feed(&mut intake, 6.0e-6);
-        assert_eq!(taken, Taken::Played);
-        assert!(peak(&stereo) <= most * 1.000_01);
-        for _ in 0..FADE / PACKET {
-            assert_eq!(feed(&mut intake, 6.0e-6).0, Taken::Played);
-        }
-        assert!(close(scale(&mut intake, 6.0e-6), 1.0 / HIGH));
-        assert_eq!(feed(&mut intake, 0.01).0, Taken::Tripped { settled: true });
-
-        // In the packet in which the level is seen to arrive as well: the
-        // run fits, and what follows it in that packet is three hundred
-        // times as loud.
-        let mut intake = bridging_from_full(0.01);
-        let mut stereo = packet(3.0e-8);
-        stereo[ARRIVAL * 2..].fill(6.0e-6);
-        assert_eq!(intake.take(&mut stereo), Taken::Played);
-        assert!(!intake.bridges());
-        assert!(peak(&stereo) <= most * 1.000_01);
-        assert!(close(stereo[PACKET * 2 - 1], most));
-
-        // And when the level is seen to arrive in a pause.
-        let mut intake = bridging_from_full(0.01);
-        let mut stereo = packet(0.01);
-        stereo[(PACKET - 48) * 2..].fill(3.0e-8);
-        assert_eq!(intake.take(&mut stereo), Taken::Played);
-        assert!(intake.pause(PACKET) && !intake.bridges());
-        let (taken, stereo) = feed(&mut intake, 6.0e-6);
-        assert_eq!(taken, Taken::Played);
-        assert!(peak(&stereo) <= most * 1.000_01);
-        assert!(close(stereo[PACKET * 2 - 1], most));
-
-        // A change of the level leaves the source playing, and held.
-        let mut intake = bridging_from_full(0.01);
-        assert_eq!(feed(&mut intake, 3.0e-8).0, Taken::Played);
-        assert!(intake.rekey(LOW));
-        let (taken, stereo) = feed(&mut intake, 3.0e-6);
-        assert_eq!(taken, Taken::Played);
-        assert!(close(peak(&stereo), most));
 
         // A floor five times as loud as the levels predict, which was
         // taken for the level until the band was narrowed, is none.
@@ -3181,6 +3257,57 @@ mod tests {
         assert_eq!(stereo, packet(1.0e-7));
         let (_, stereo) = feed(&mut intake, 6.0e-6);
         assert_eq!(stereo, packet(6.0e-6));
+    }
+
+    #[test]
+    fn a_word_after_room_noise_and_a_kick_after_a_pad_are_not_held_below_half_of_full_scale() {
+        // What the app plays before its level arrives, and what it plays
+        // 10 ms after that: the noise of a room just above the bounds and
+        // then a word, a quiet pad and then a kick, next to nothing and
+        // then full scale. Twice what was before is far below each of
+        // them.
+        let cases = [
+            (2.0e-5, 0.45, 0.45),
+            (2.0e-5, 0.5, 0.5),
+            (0.05, 0.4, 0.4),
+            (0.05, 0.8, 0.5),
+            (1.0e-4, 1.0, 0.5),
+            // Where twice what was before is more than half of full scale,
+            // that counts.
+            (0.3, 0.55, 0.55),
+            (0.3, 0.8, 0.6),
+            (0.45, 1.0, 0.9),
+        ];
+        for from in [1.0, crate::MIN_FROM] {
+            for (quiet, loud, heard_as) in cases {
+                let mut intake = Intake::new(RATE, 2);
+                assert!(intake.arm(HIGH, Some(from)));
+                assert!(quiet * from > HIGH * HEADROOM);
+                for _ in 0..3 {
+                    assert_eq!(feed(&mut intake, quiet * from).0, Taken::Played);
+                }
+                // The level arrives, and is seen to.
+                let (taken, stereo) = feed(&mut intake, quiet * HIGH);
+                assert_eq!(taken, Taken::Played);
+                assert!(!intake.bridges(), "{from}: {quiet}");
+                assert!(close(stereo[PACKET * 2 - 1], quiet));
+                // The word, for the rest of the wait.
+                for at in 0..SETTLE - 2 {
+                    let (taken, stereo) = feed(&mut intake, loud * HIGH);
+                    assert_eq!(taken, Taken::Played);
+                    let last = stereo[PACKET * 2 - 1];
+                    assert!(
+                        (last - heard_as).abs() < 1.0e-5 && peak(&stereo) <= heard_as + 1.0e-5,
+                        "{from}: {loud} after {quiet}, packet {at}: {last}"
+                    );
+                }
+                // After the wait it is as loud as it is.
+                for _ in 0..1 + FADE / PACKET {
+                    assert_eq!(feed(&mut intake, loud * HIGH).0, Taken::Played);
+                }
+                assert!(close(scale(&mut intake, loud * HIGH), 1.0 / HIGH));
+            }
+        }
     }
 
     #[test]
@@ -3253,8 +3380,8 @@ mod tests {
     fn a_tone_that_fades_is_not_taken_for_the_level_arriving() {
         // Half of full scale, and from the fourth packet on it fades with
         // a time constant of two milliseconds. After 22 ms it is within the
-        // bounds of the level, and still four times louder than the level
-        // would make that tone.
+        // bounds of the level, and still eight times louder than the level
+        // would make that tone, which is four times what the band admits.
         let fading = |frame: usize| {
             let since = frame.saturating_sub(3 * PACKET) as f32;
             0.5 * (-since / (RATE as f32 * 0.002)).exp()
@@ -3317,14 +3444,24 @@ mod tests {
 
     #[test]
     fn sound_that_is_as_loud_after_the_arrival_as_before_it_is_not_held_back() {
-        // A tone at 0.2 of full scale that goes on across the arrival, one
-        // that is twice as loud from 10 ms after it, and one that is three
-        // times as loud. The level arrives with the fourth packet.
-        for (times, heard_as) in [(1.0, 1.0), (2.0, 2.0), (3.0, 2.0)] {
+        // A tone at 0.2 of full scale that goes on across the arrival, and
+        // ones that are twice, two and a half times and three times as loud
+        // from 10 ms after it: up to half of full scale they are played as
+        // they are. And a tone at 0.4, for which twice as loud is more than
+        // half of full scale. The level arrives with the fourth packet.
+        let cases = [
+            (0.2, 1.0, 1.0),
+            (0.2, 2.0, 2.0),
+            (0.2, 2.5, 2.5),
+            (0.2, 3.0, 2.5),
+            (0.4, 2.0, 2.0),
+            (0.4, 3.0, 2.0),
+        ];
+        for (tone_at, times, heard_as) in cases {
             let captured = |frame: usize| match frame / PACKET {
-                0..3 => 0.2 * FROM,
-                3 => 0.2 * HIGH,
-                _ => 0.2 * times * HIGH,
+                0..3 => tone_at * FROM,
+                3 => tone_at * HIGH,
+                _ => tone_at * times * HIGH,
             };
             let mut intake = Intake::new(RATE, 2);
             assert!(intake.arm(HIGH, Some(FROM)));
@@ -3335,16 +3472,17 @@ mod tests {
                 heard.extend(left(&stereo));
             }
             assert!(!intake.bridges());
-            let played = left(&tone(0, &|_| 0.2));
-            // The first two are the tone as the app plays it, to the
-            // sample, after the millisecond of the blend. The third is the
-            // same tone at twice what it was before, for the whole wait.
+            let played = left(&tone(0, &|_| tone_at));
+            // As the app plays it, to the sample, after the millisecond of
+            // the blend, where that is within what the arrival allows. And
+            // the same tone at the most that it allows where it is not,
+            // for the whole wait.
             for (frame, sample) in heard.iter().enumerate().skip(3 * PACKET + BLEND) {
                 let louder = if frame < 4 * PACKET { 1.0 } else { heard_as };
                 let expected = played[frame % PACKET] * louder;
                 assert!(
                     (sample - expected).abs() < 1.0e-5,
-                    "{times} times, frame {frame}: {sample} for {expected}"
+                    "{tone_at}, {times} times, frame {frame}: {sample} for {expected}"
                 );
             }
             // After the wait it is played as loud as it is, over the fade.
