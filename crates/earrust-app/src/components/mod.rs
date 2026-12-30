@@ -97,6 +97,7 @@ pub mod glyph {
     pub const MOTION: &str = "\u{E945}";
     pub const SPECTRUM: &str = "\u{E9D9}";
     pub const RINGER: &str = "\u{EA8F}";
+    pub const BOOST: &str = "\u{E789}";
     pub const STARTUP: &str = "\u{E7E8}";
     pub const KEYBOARD: &str = "\u{E765}";
     pub const LANGUAGE: &str = "\u{E774}";

@@ -1,17 +1,23 @@
-//! Volume math. The engine always works with a linear scalar (0.0–1.0); the
-//! conversions here are meant for the UI layer.
+//! Volume math. The engine always works with a linear scalar: 0.0–1.0, or up
+//! to [`MAX_BOOST`] where boost is on. The conversions here are meant for the
+//! UI layer.
+
+/// The loudest a playback device or an app on it can be set with boost on.
+/// Windows itself stops at 1.0; what lies above is amplified by the engine.
+pub const MAX_BOOST: f32 = 2.0;
 
 /// Same curve factor as EarTrumpet; gives the slider a logarithmic feel.
 const CURVE_FACTOR: f32 = 5.757;
 
-/// Converts a scalar level to a 0–100 integer (halves round up).
+/// Converts a scalar level to a whole percentage (halves round up): 0–100, or
+/// up to 200 for a boosted level.
 pub fn to_percent(scalar: f32) -> u8 {
-    (scalar.clamp(0.0, 1.0) * 100.0).round() as u8
+    (scalar.clamp(0.0, MAX_BOOST) * 100.0).round() as u8
 }
 
-/// Converts a 0–100 integer to a scalar level.
+/// Converts a whole percentage, at most 200, to a scalar level.
 pub fn from_percent(percent: u8) -> f32 {
-    f32::from(percent.min(100)) / 100.0
+    f32::from(percent.min(200)) / 100.0
 }
 
 /// Maps a slider position (0–1) to the real scalar level through the log curve.
@@ -150,7 +156,7 @@ mod tests {
 
     #[test]
     fn percent_round_trips() {
-        for p in 0..=100u8 {
+        for p in 0..=200u8 {
             assert_eq!(to_percent(from_percent(p)), p);
         }
     }
@@ -158,8 +164,9 @@ mod tests {
     #[test]
     fn percent_clamps_out_of_range() {
         assert_eq!(to_percent(-0.5), 0);
-        assert_eq!(to_percent(1.7), 100);
-        assert_eq!(from_percent(250), 1.0);
+        assert_eq!(to_percent(1.7), 170);
+        assert_eq!(to_percent(2.6), 200);
+        assert_eq!(from_percent(250), MAX_BOOST);
     }
 
     #[test]

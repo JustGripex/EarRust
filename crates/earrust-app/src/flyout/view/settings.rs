@@ -177,6 +177,7 @@ impl FlyoutView {
         let clear_view = cx.weak_entity();
         let (animations, autostart) = (self.preferences.clone(), self.preferences.clone());
         let (spectrum, volume_sound) = (self.preferences.clone(), self.preferences.clone());
+        let boost = self.preferences.clone();
         let clear_shortcut = self.preferences.clone();
         let shortcut_status = cx.global::<HotkeyState>().0;
         SettingsPage {
@@ -210,6 +211,11 @@ impl FlyoutView {
             on_volume_sound: Rc::new(move |_, cx| {
                 volume_sound.update(cx, |preferences, cx| {
                     preferences.set_volume_sound(!settings.volume_sound, cx);
+                });
+            }),
+            on_boost: Rc::new(move |_, cx| {
+                boost.update(cx, |preferences, cx| {
+                    preferences.set_boost(!settings.boost, cx);
                 });
             }),
             on_autostart: Rc::new(move |_, cx| {

@@ -136,6 +136,7 @@ impl FlyoutView {
             route: self.route_button(row, &avatar.name, cx),
             avatar,
             volume: app.volume,
+            max: self.mixer.read(cx).max_volume(&target),
             muted: app.muted,
             playing: app.state == SessionState::Active,
             live: row.data.live.clone(),
@@ -152,9 +153,8 @@ impl FlyoutView {
         let target = Target::Device {
             device: group.device.clone(),
         };
-        let outputs = self
-            .mixer
-            .read(cx)
+        let mixer = self.mixer.read(cx);
+        let outputs = mixer
             .devices(earrust_core::Flow::Output)
             .iter()
             .map(|device| device.name.as_str());
@@ -166,6 +166,7 @@ impl FlyoutView {
                 .into(),
             full_name: group.name.clone().into(),
             volume: group.volume,
+            max: mixer.max_volume(&target),
             muted: group.muted,
             focus,
             target: target.clone(),

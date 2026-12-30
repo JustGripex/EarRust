@@ -402,10 +402,11 @@ Two versions use the same files during an update, and the old one goes on with t
 start. So a new version may add to them, but what is there keeps its meaning.
 
 - **`%APPDATA%\EarRust\settings.ini`**: lines of `key = value` in UTF-8. The keys are `animations`,
-  `spectrum`, `volume_sound` and `check_updates` (`on` or `off`), `shortcut` (`none` or a key
-  combination such as `Ctrl+Alt+V` or `F9`), and `language` (`system`, `en`,
+  `spectrum`, `volume_sound`, `boost` and `check_updates` (`on` or `off`), `shortcut` (`none` or a
+  key combination such as `Ctrl+Alt+V` or `F9`), and `language` (`system`, `en`,
   `tr`, `de`, `es`, `fr`, `it`, `pl`, `pt-BR`, `ru`, `uk`, `ja`, `ko`, `zh-CN` or `zh-TW`). A value
-  that an old version does not know is the default for it.
+  that an old version does not know is the default for it. A file without `boost` means `off`,
+  so that nothing gets louder than Windows allows unless the user asked for it.
 - **Unknown lines are kept.** A version that saves a change leaves keys and comments that it does
   not know as they are.
 - **At most 64 KiB.** Old versions neither read nor write a larger `settings.ini`.
@@ -432,6 +433,25 @@ start. So a new version may add to them, but what is there keeps its meaning.
   that is running can be older or newer than the one that was started.
 - **`WM_CLOSE` to that window quits EarRust.** A setup or an uninstall asks a running copy to quit
   this way, whatever version it is, and waits about ten seconds for it. All releases so far do quit.
+- **The mutex** `Local\EarRust.Boost` says which copy manages the volume boost. Only the copy that
+  holds it turns the own sound of a boosted app down and puts it back; every other copy leaves such
+  an app alone. During an update the old and the new version run side by side: with another name
+  each would take what the other has turned down for left behind and make it loud again.
+- **A level above 0 and below 0.00001** in the volume that Windows keeps for an app means "turned
+  down by a boost", and nothing else. Windows remembers that level after EarRust has ended, so every
+  later version has to go on recognising it and give such an app its sound back when it is not
+  boosting it. A version that wrote 0 or muted instead could not be told from the user having done
+  so, and would have nothing left to amplify: the boost captures the sound of an app behind that
+  level and multiplies it back. One that read the range differently would leave apps silent that an
+  older version has turned down.
+- **Where in that range the level lies says what the app was set to**: the boost writes
+  0.000001 × (1 + the level), with the level between 0 and 1. A version that ends without putting
+  the levels back, because it crashed or was ended from outside, leaves nothing else to tell the
+  next one. Read differently, an app that somebody had set to 10 % would come back at another
+  level, possibly a much louder one. All audio sessions that one capture carries, those of an app
+  and of what it started, are written the same level: the lowest that any of them was set to, so
+  that none comes back louder than it was. One above 1 is written as 1. It is read back to the
+  nearest hundredth; what lies below 0.000001 reads as 0 and what lies above 0.000002 as 1.
 
 ### Waiting times
 

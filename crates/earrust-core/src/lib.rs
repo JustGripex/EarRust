@@ -11,14 +11,16 @@
 #![cfg(windows)]
 
 mod app_info;
+mod boost;
 mod com;
 mod engine;
 mod error;
 mod model;
 mod notify;
+mod ownership;
 mod policy;
 pub mod volume;
 
-pub use engine::AudioEngine;
+pub use engine::{AudioEngine, ENGINE_THREAD};
 pub use error::{Error, Result};
 pub use model::{AppInfo, AppPeak, AudioEvent, DeviceInfo, DevicePeak, Flow, FormFactor, SessionState, Snapshot};

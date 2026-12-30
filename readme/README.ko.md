@@ -136,10 +136,15 @@ Windows에서 **설정 > 앱 > 설치된 앱**을 열고 EarRust를 제거하세
 ## 🔧 설정
 
 설정은 `%APPDATA%\EarRust\settings.ini`에 `key = value` 형식의 줄로 저장됩니다. 항목은 `animations`,
-`spectrum`, `volume_sound`, `shortcut`, `language`, `check_updates`입니다. 파일은 설정을 변경할 때만 기록되며,
+`spectrum`, `volume_sound`, `boost`, `shortcut`, `language`, `check_updates`입니다. 파일은 설정을 변경할 때만 기록되며,
 인식할 수 없는 줄은 그대로 유지됩니다. "로그인할 때 자동으로 시작"과 전역 키보드 단축키는 설정
 페이지에 있습니다. 단축키는 기본적으로 설정되어 있지 않습니다. 활성 창이 있는 모니터에서 패널을 열고 닫으며,
 테두리 없는 전체 화면 게임 위에서도 작동합니다.
+
+`boost`는 설정 페이지의 "볼륨 부스트"를 켜지 않는 한 꺼져 있습니다. 켜면 출력 장치와 그 장치의 앱 볼륨을
+200%까지 올릴 수 있으며, 마이크는 100%에 머뭅니다. Windows 자체에는 100%를 넘는 볼륨이 없으므로 EarRust가
+그런 앱의 소리를 캡처해 증폭한 뒤 직접 재생하며, 리미터가 큰 소리 구간이 찌그러지지 않게 합니다. 이 소리는
+조금 늦게 들립니다.
 
 ## 🔄 업데이트
 
@@ -215,6 +220,7 @@ cargo run -p earrust-cli -- watch 30
 | --- | --- | --- |
 | 오디오 엔진(WASAPI) | `crates/earrust-core` | 작동함 |
 | 스펙트럼(루프백 + FFT) | `crates/earrust-spectrum` | 작동함 |
+| 볼륨 부스트(캡처, 증폭, 다시 재생) | `crates/earrust-boost` | 작동함. 실제 소리로는 컴퓨터 한 대에서만 확인함 |
 | Windows 테마 감지 | `crates/earrust-theme` | 작동함 |
 | 앱 아이콘 및 이름 | `crates/earrust-icons` | 작동함 |
 | 업데이트(GitHub Releases) | `crates/earrust-update` | 작동함, 실제 업데이트로는 아직 테스트하지 않음 |

@@ -127,9 +127,13 @@
 ## 🔧 设置
 
 设置以 `key = value` 行的形式保存在 `%APPDATA%\EarRust\settings.ini` 中，包括 `animations`、
-`spectrum`、`volume_sound`、`shortcut`、`language` 和 `check_updates`
-六项。只有在更改设置时才会写入该文件；无法识别的行会原样保留。“随 Windows
+`spectrum`、`volume_sound`、`boost`、`shortcut`、`language` 和 `check_updates`
+七项。只有在更改设置时才会写入该文件；无法识别的行会原样保留。“随 Windows
 启动”和全局键盘快捷键位于设置页面。快捷键默认未设置；它在活动窗口所在的显示器上打开或关闭面板，在无边框全屏游戏上方也能使用。
+
+`boost` 默认关闭，在设置页面打开“音量增强”后才会启用。启用后，输出设备及其上的应用最高可调到
+200%；麦克风仍保持在 100%。Windows 本身没有高于 100% 的音量，因此 EarRust
+会捕获这类应用的声音，将其放大后自行播放，并用限制器防止响亮的段落失真。这样的声音会稍晚一点传出。
 
 ## 🔄 更新
 
@@ -204,6 +208,7 @@ cargo run -p earrust-cli -- watch 30
 | --- | --- | --- |
 | 音频引擎 (WASAPI) | `crates/earrust-core` | 可用 |
 | 频谱 (loopback + FFT) | `crates/earrust-spectrum` | 可用 |
+| 音量增强 (捕获、放大、重新播放) | `crates/earrust-boost` | 可用；仅在一台电脑上用真实声音试过 |
 | Windows 主题检测 | `crates/earrust-theme` | 可用 |
 | 应用图标和名称 | `crates/earrust-icons` | 可用 |
 | 更新 (GitHub Releases) | `crates/earrust-update` | 可用，尚未经过真实更新的测试 |

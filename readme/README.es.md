@@ -142,10 +142,16 @@ ejecutarse a la vez.
 ## 🔧 Configuración
 
 La configuración se guarda como líneas `key = value` en `%APPDATA%\EarRust\settings.ini`: `animations`,
-`spectrum`, `volume_sound`, `shortcut`, `language` y `check_updates`. El archivo solo se escribe cuando se
+`spectrum`, `volume_sound`, `boost`, `shortcut`, `language` y `check_updates`. El archivo solo se escribe cuando se
 cambia una opción; las líneas que no se reconocen se conservan tal cual. «Iniciar con Windows» y el atajo de
 teclado global están en la página de configuración. El atajo no está asignado de forma predeterminada; abre
 y cierra el panel en el monitor de la ventana activa, también sobre juegos a pantalla completa sin bordes.
+
+`boost` está desactivado mientras no lo actives («Amplificar el volumen» en la página de configuración).
+Con él activado, los dispositivos de salida y las aplicaciones que suenan en ellos pueden subirse hasta
+el 200 %; los micrófonos se quedan en el 100 %. Windows no tiene ningún nivel por encima del 100 %, por
+lo que EarRust captura el sonido de una aplicación así, lo amplifica y lo reproduce él mismo, con un
+limitador que evita que los pasajes fuertes se distorsionen. Ese sonido llega un instante más tarde.
 
 ## 🔄 Actualizaciones
 
@@ -224,6 +230,7 @@ flujo de loopback del dispositivo de salida; nunca se abre un flujo de micrófon
 | --- | --- | --- |
 | Motor de audio (WASAPI) | `crates/earrust-core` | Funciona |
 | Espectro (loopback + FFT) | `crates/earrust-spectrum` | Funciona |
+| Amplificar el volumen (capturar, amplificar, volver a reproducir) | `crates/earrust-boost` | Funciona; probado con sonido real en un solo equipo |
 | Detección del tema de Windows | `crates/earrust-theme` | Funciona |
 | Iconos y nombres de las aplicaciones | `crates/earrust-icons` | Funciona |
 | Actualizaciones (GitHub Releases) | `crates/earrust-update` | Funciona, aún no se ha probado con una actualización real |

@@ -4,7 +4,9 @@
 //! never makes them. It posts [`Command`]s here and receives [`Update`]s on an
 //! async channel. Bursts, such as a slider drag, are coalesced on the way.
 
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{self, Receiver, Sender};
+use std::sync::{Arc, Condvar, Mutex, PoisonError};
 use std::time::{Duration, Instant};
 
 use earrust_core::{AudioEngine, AudioEvent, DevicePeak, Flow, Snapshot};
@@ -17,6 +19,14 @@ use super::route::{self, AppRef, Route};
 const FIRST_RETRY_DELAY: Duration = Duration::from_secs(1);
 /// Longest pause between two attempts to start the engine.
 const MAX_RETRY_DELAY: Duration = Duration::from_secs(30);
+/// How long quitting waits for the engine to let go of what it holds. It takes
+/// a few milliseconds; the limit is for an engine that hangs in a call to
+/// Windows, and well below what a version that ended this one waits for it.
+const QUIT_PATIENCE: Duration = Duration::from_secs(1);
+/// The name of the worker thread.
+const WORKER: &str = "earrust-bridge";
+/// The thread of the engine.
+const ENGINE: &str = earrust_core::ENGINE_THREAD;
 
 /// Where audio data comes from.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -61,6 +71,9 @@ pub enum Command {
         flow: Flow,
         device: String,
     },
+    /// Allow or forbid volumes above 1.0 for playback devices and the apps on
+    /// them. Forbidding brings those that are above back to 1.0.
+    SetBoost(bool),
     /// Send the sound of an app somewhere else, wherever it plays now.
     RouteApp {
         app: AppRef,
@@ -80,6 +93,9 @@ pub enum Command {
     Refresh,
     /// The engine reported a change.
     Changed,
+    /// The app ends: stop the engine, which gives every boosted app its own
+    /// sound back, and end the worker.
+    Quit,
 }
 
 #[derive(Clone, Debug)]
@@ -98,11 +114,37 @@ pub enum Update {
     Unavailable,
 }
 
+/// Whether the worker has ended, for whoever waits for that.
+#[derive(Default)]
+struct Ended {
+    is_so: Mutex<bool>,
+    changed: Condvar,
+}
+
+impl Ended {
+    fn set(&self) {
+        *self.is_so.lock().unwrap_or_else(PoisonError::into_inner) = true;
+        self.changed.notify_all();
+    }
+
+    /// Returns when it is so, or when `patience` has run out.
+    fn wait(&self, patience: Duration) {
+        let is_so = self.is_so.lock().unwrap_or_else(PoisonError::into_inner);
+        // Either way the caller goes on; a poisoned lock changes nothing.
+        let _ = self
+            .changed
+            .wait_timeout_while(is_so, patience, |is_so| !*is_so);
+    }
+}
+
 /// UI-side handle to the worker.
 #[derive(Clone)]
 pub struct Bridge {
     source: Source,
     commands: Sender<Command>,
+    ended: Arc<Ended>,
+    /// Whether the worker has a source at the moment that takes commands.
+    serving: Arc<AtomicBool>,
 }
 
 impl Bridge {
@@ -112,16 +154,59 @@ impl Bridge {
         let (command_tx, command_rx) = mpsc::channel();
         let (update_tx, update_rx) = async_channel::unbounded();
         let event_tx = command_tx.clone();
+        let ended = Arc::new(Ended::default());
+        let serving = Arc::new(AtomicBool::new(false));
+        let (its_ended, its_serving) = (ended.clone(), serving.clone());
         std::thread::Builder::new()
-            .name("earrust-bridge".into())
-            .spawn(move || run(source, &command_rx, &event_tx, &update_tx))?;
+            .name(WORKER.into())
+            .spawn(move || {
+                run(source, &command_rx, &event_tx, &update_tx, &its_serving);
+                // Only now is the engine gone, with everything it held.
+                its_ended.set();
+            })?;
         Ok((
             Self {
                 source,
                 commands: command_tx,
+                ended,
+                serving,
             },
             update_rx,
         ))
+    }
+
+    /// Ends the worker and waits until its engine is gone. The process ends
+    /// right after this, and what the engine has not put back by then stays
+    /// as it is: an app that is boosted has its own sound turned down to
+    /// nothing, and would stay silent.
+    pub fn shut_down(&self) {
+        self.send(Command::Quit);
+        // Without a source nothing is held, and nobody would answer.
+        if self.serving.load(Ordering::Acquire) {
+            self.ended.wait(QUIT_PATIENCE);
+        }
+    }
+
+    /// Makes a panic stop the engine before the program ends. The program is
+    /// built to abort on a panic, and an engine that is cut off leaves every
+    /// app silent that it was boosting, until an EarRust runs again.
+    ///
+    /// This is for the whole process and for good, so only the app calls it.
+    pub fn stop_on_panic(&self) {
+        // Where a panic only ends its thread, as in a development build, the
+        // program lives on and still needs its engine.
+        if !cfg!(panic = "abort") {
+            return;
+        }
+        let bridge = self.clone();
+        let earlier = std::panic::take_hook();
+        std::panic::set_hook(Box::new(move |info| {
+            // First the message: should the rest go wrong, it is out.
+            earlier(info);
+            if can_end(std::thread::current().name()) {
+                bridge.shut_down();
+            }
+        }));
     }
 
     pub fn source(&self) -> Source {
@@ -138,8 +223,23 @@ impl Bridge {
     pub fn detached() -> (Self, Receiver<Command>) {
         let (commands, receiver) = mpsc::channel();
         let source = Source::Demo;
-        (Self { source, commands }, receiver)
+        let (ended, serving) = (Arc::default(), Arc::default());
+        (
+            Self {
+                source,
+                commands,
+                ended,
+                serving,
+            },
+            receiver,
+        )
     }
+}
+
+/// Whether a thread of this name that panics can still have the engine
+/// stopped. The two that stop it cannot: they would wait for themselves.
+fn can_end(panicking: Option<&str>) -> bool {
+    !matches!(panicking, Some(WORKER | ENGINE))
 }
 
 /// Why an audio source did not do what it was asked to.
@@ -198,6 +298,7 @@ impl Backend for AudioEngine {
             Command::SetCommunicationsDevice { device, .. } => {
                 self.set_default_communications_device(device)
             }
+            Command::SetBoost(enabled) => self.set_boost(*enabled),
             Command::RouteApp { app, route } => {
                 let snapshot = AudioEngine::snapshot(self)?;
                 let processes = route::processes(&snapshot, app).ok_or(Failure::Rejected)?;
@@ -206,7 +307,8 @@ impl Backend for AudioEngine {
             Command::PollPeaks { .. }
             | Command::QueryRoute { .. }
             | Command::Refresh
-            | Command::Changed => Ok(()),
+            | Command::Changed
+            | Command::Quit => Ok(()),
         }
         .map_err(Failure::from)
     }
@@ -226,16 +328,19 @@ fn run(
     commands: &Receiver<Command>,
     events: &Sender<Command>,
     updates: &async_channel::Sender<Update>,
+    serving: &AtomicBool,
 ) {
     match source {
         Source::Demo => {
+            serving.store(true, Ordering::Release);
             serve(&mut DemoMixer::new(events.clone()), commands, updates);
         }
         Source::DemoEmpty => {
+            serving.store(true, Ordering::Release);
             serve(&mut DemoMixer::empty(events.clone()), commands, updates);
         }
-        Source::System => run_engine(commands, events, updates, false),
-        Source::SystemReadOnly => run_engine(commands, events, updates, true),
+        Source::System => run_engine(commands, events, updates, serving, false),
+        Source::SystemReadOnly => run_engine(commands, events, updates, serving, true),
     }
 }
 
@@ -246,25 +351,35 @@ fn run_engine(
     commands: &Receiver<Command>,
     events: &Sender<Command>,
     updates: &async_channel::Sender<Update>,
+    serving: &AtomicBool,
     read_only: bool,
 ) {
     let mut delay = FIRST_RETRY_DELAY;
     loop {
         if let Ok((mut engine, changes)) = AudioEngine::start() {
+            serving.store(true, Ordering::Release);
             let events = events.clone();
             // Without this thread changes made elsewhere go unnoticed, but
             // everything else still works.
             let _ = std::thread::Builder::new()
                 .name("earrust-events".into())
                 .spawn(move || forward_events(&changes, &events));
-            // Meant for the previous engine, and by now out of date.
-            while commands.try_recv().is_ok() {}
+            // Meant for the previous engine, and by now out of date. Only
+            // the end of the app is never out of date.
+            let quit = commands.try_iter().any(|command| command == Command::Quit);
             let started = Instant::now();
-            let end = if read_only {
+            let end = if quit {
+                drop(engine);
+                End::Closed
+            } else if read_only {
                 serve(&mut ReadOnly(engine), commands, updates)
             } else {
-                serve(&mut engine, commands, updates)
+                let end = serve(&mut engine, commands, updates);
+                // Before anybody is told that nothing is served any more.
+                drop(engine);
+                end
             };
+            serving.store(false, Ordering::Release);
             if end == End::Closed {
                 return;
             }
@@ -375,6 +490,9 @@ fn execute_all(
             }
             Command::Changed => outcome.changed = true,
             Command::Refresh => outcome.refresh = true,
+            // What the user did before quitting has been done by now; what
+            // comes after it is not wanted any more.
+            Command::Quit => return Err(End::Closed),
             // Without the volume that came with it, this would make the old
             // and possibly much louder one audible.
             unmute if is_unmute(&unmute) && rejected.iter().any(|v| same_target(v, &unmute)) => {
@@ -404,10 +522,30 @@ fn execute_all(
     Ok(outcome)
 }
 
+/// Coalesces what lies between two switches of the boost, and leaves every
+/// switch where it is. A volume means something else on either side of one:
+/// above 1.0 it only counts while the boost is on, and turning the boost off
+/// takes it back to 1.0. Moved across, or without a switch that a later one
+/// seems to undo, something could end up louder than the user left it.
+fn coalesce(batch: Vec<Command>) -> Vec<Command> {
+    let mut kept = Vec::with_capacity(batch.len());
+    let mut part = Vec::new();
+    for command in batch {
+        if matches!(command, Command::SetBoost(_)) {
+            kept.append(&mut coalesce_part(std::mem::take(&mut part)));
+            kept.push(command);
+        } else {
+            part.push(command);
+        }
+    }
+    kept.append(&mut coalesce_part(part));
+    kept
+}
+
 /// Drops every command a later one of the same kind and target supersedes.
 /// Otherwise the order is kept, except that a volume always runs before an
 /// unmute of the same target, so that no older, louder volume is ever heard.
-fn coalesce(batch: Vec<Command>) -> Vec<Command> {
+fn coalesce_part(batch: Vec<Command>) -> Vec<Command> {
     let mut kept: Vec<Command> = Vec::with_capacity(batch.len());
     for command in batch {
         if is_volume(&command) {
@@ -638,6 +776,51 @@ mod tests {
         ));
     }
 
+    #[test]
+    fn quitting_waits_until_the_worker_has_let_go_of_its_source() {
+        let (bridge, updates) = Bridge::start(Source::Demo).expect("spawn worker");
+        assert!(matches!(updates.recv_blocking(), Ok(Update::Snapshot(_))));
+        let started = Instant::now();
+        bridge.shut_down();
+        assert!(
+            *bridge.ended.is_so.lock().unwrap(),
+            "came back before the worker had ended"
+        );
+        assert!(started.elapsed() < QUIT_PATIENCE, "only gave up waiting");
+        // Whatever is asked afterwards goes nowhere and holds nothing up.
+        bridge.send(volume(0.5));
+        bridge.shut_down();
+    }
+
+    #[test]
+    fn a_panic_stops_the_engine_unless_it_is_in_a_thread_that_would_have_to() {
+        assert!(can_end(Some("main")));
+        assert!(can_end(None));
+        assert!(!can_end(Some(WORKER)));
+        assert!(!can_end(Some(ENGINE)));
+    }
+
+    #[test]
+    fn quitting_does_not_wait_for_a_worker_without_a_source() {
+        let (bridge, _commands) = Bridge::detached();
+        let started = Instant::now();
+        bridge.shut_down();
+        assert!(started.elapsed() < QUIT_PATIENCE);
+    }
+
+    #[test]
+    fn what_was_asked_before_quitting_is_done_and_nothing_after_it() {
+        let (updates, _receiver) = async_channel::unbounded();
+        let mut backend = Fake {
+            snapshots_left: 1,
+            ..Fake::default()
+        };
+        let batch = vec![volume(0.3), Command::Quit, mute(true)];
+        let end = execute_all(&mut backend, coalesce(batch), &updates).map(|_| ());
+        assert_eq!(end, Err(End::Closed));
+        assert_eq!(backend.executed, [volume(0.3)]);
+    }
+
     fn volume(volume: f32) -> Command {
         Command::SetDeviceVolume {
             device: "d".into(),
@@ -699,6 +882,71 @@ mod tests {
                 .collect();
             let expected = run(&batch, false);
             assert_eq!(run(&coalesce(batch.clone()), true), expected, "{batch:?}");
+        }
+    }
+
+    /// Does what the engine does with volumes and the boost.
+    fn play(commands: &[Command]) -> (f32, bool) {
+        let (mut level, mut boost) = (0.9_f32, false);
+        for command in commands {
+            match command {
+                Command::SetDeviceVolume { volume, .. } => {
+                    level = volume.clamp(0.0, if boost { 2.0 } else { 1.0 });
+                }
+                Command::SetBoost(enabled) => {
+                    boost = *enabled;
+                    if !boost {
+                        level = level.min(1.0);
+                    }
+                }
+                _ => unreachable!(),
+            }
+        }
+        (level, boost)
+    }
+
+    #[test]
+    fn nothing_crosses_a_switch_of_the_boost() {
+        let boost = Command::SetBoost;
+        // Up to 180 %, boost off and on again: it has to end at 100 %.
+        let batch = vec![boost(true), volume(1.8), boost(false), boost(true)];
+        assert_eq!(coalesce(batch.clone()), batch);
+        assert_eq!(play(&coalesce(batch)), (1.0, true));
+        // The volume from after the switch does not run before it.
+        let batch = vec![volume(0.5), boost(true), volume(1.5)];
+        assert_eq!(coalesce(batch.clone()), batch);
+        assert_eq!(
+            coalesce(vec![mute(false), boost(true), volume(1.5)]),
+            vec![mute(false), boost(true), volume(1.5)]
+        );
+        // On each side things are coalesced as ever.
+        assert_eq!(
+            coalesce(vec![
+                volume(0.2),
+                volume(0.3),
+                boost(true),
+                mute(false),
+                volume(1.2),
+                volume(1.4),
+            ]),
+            vec![volume(0.3), boost(true), volume(1.4), mute(false)]
+        );
+    }
+
+    /// Every short sequence ends as it would without coalescing.
+    #[test]
+    fn coalescing_is_exact_around_the_boost() {
+        let choices = [
+            volume(0.4),
+            volume(1.6),
+            Command::SetBoost(true),
+            Command::SetBoost(false),
+        ];
+        for code in 0..4usize.pow(6) {
+            let batch: Vec<Command> = (0..6)
+                .map(|digit| choices[code / 4usize.pow(digit) % 4].clone())
+                .collect();
+            assert_eq!(play(&coalesce(batch.clone())), play(&batch), "{batch:?}");
         }
     }
 

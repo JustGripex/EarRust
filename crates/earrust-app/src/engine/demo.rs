@@ -6,6 +6,7 @@ use std::path::PathBuf;
 use std::sync::mpsc::Sender;
 use std::time::{Duration, Instant};
 
+use earrust_core::volume::MAX_BOOST;
 use earrust_core::{
     AppInfo, AppPeak, DeviceInfo, DevicePeak, Flow, FormFactor, SessionState, Snapshot,
 };
@@ -51,6 +52,8 @@ pub struct DemoMixer {
     refusal: Option<Instant>,
     /// Apps, by key, that do not go along with the default output.
     pins: HashMap<String, String>,
+    /// Whether outputs and the apps on them may be louder than 1.0.
+    boost: bool,
     started: Instant,
 }
 
@@ -129,6 +132,7 @@ impl DemoMixer {
             moving: Vec::new(),
             refusal: None,
             pins: HashMap::new(),
+            boost: false,
             started: Instant::now(),
         }
     }
@@ -153,6 +157,31 @@ impl DemoMixer {
             .apps
             .iter_mut()
             .find(|a| a.key == key)
+    }
+
+    /// The loudest a device or an app on it can be: a microphone never has
+    /// more than Windows gives it.
+    fn loudest(&self, device: &str) -> f32 {
+        let is_output = (self.devices.iter()).any(|d| d.id == device && d.flow == Flow::Output);
+        if self.boost && is_output {
+            MAX_BOOST
+        } else {
+            1.0
+        }
+    }
+
+    /// Like the engine: without the boost nothing stays above 1.0.
+    fn set_boost(&mut self, enabled: bool) {
+        self.boost = enabled;
+        if enabled {
+            return;
+        }
+        for device in &mut self.devices {
+            device.volume = device.volume.min(1.0);
+            for app in &mut device.apps {
+                app.volume = app.volume.min(1.0);
+            }
+        }
     }
 
     /// Has the worker execute a command after a pause.
@@ -314,9 +343,11 @@ impl Backend for DemoMixer {
 
     fn execute(&mut self, command: &Command) -> Result<(), Failure> {
         match command {
-            Command::SetDeviceVolume { device, volume } => self
-                .device_mut(device)
-                .map(|d| d.volume = volume.clamp(0.0, 1.0)),
+            Command::SetDeviceVolume { device, volume } => {
+                let loudest = self.loudest(device);
+                self.device_mut(device)
+                    .map(|d| d.volume = volume.clamp(0.0, loudest))
+            }
             Command::SetDeviceMute { device, muted } => {
                 self.device_mut(device).map(|d| d.muted = *muted)
             }
@@ -324,9 +355,11 @@ impl Backend for DemoMixer {
                 device,
                 app,
                 volume,
-            } => self
-                .app_mut(device, app)
-                .map(|a| a.volume = volume.clamp(0.0, 1.0)),
+            } => {
+                let loudest = self.loudest(device);
+                self.app_mut(device, app)
+                    .map(|a| a.volume = volume.clamp(0.0, loudest))
+            }
             Command::SetAppMute { device, app, muted } => {
                 self.app_mut(device, app).map(|a| a.muted = *muted)
             }
@@ -342,11 +375,16 @@ impl Backend for DemoMixer {
                 }
                 Some(())
             }
+            Command::SetBoost(enabled) => {
+                self.set_boost(*enabled);
+                Some(())
+            }
             Command::RouteApp { app, route } => self.route_app(app, route),
             Command::PollPeaks { .. }
             | Command::QueryRoute { .. }
             | Command::Refresh
-            | Command::Changed => Some(()),
+            | Command::Changed
+            | Command::Quit => Some(()),
         }
         .ok_or(Failure::Rejected)
     }
@@ -519,6 +557,81 @@ mod tests {
         mixer.refusal = Some(Instant::now());
         assert_eq!(mixer.execute(&command), Err(Failure::Rejected));
         assert_eq!(mixer.refusal, None);
+    }
+
+    /// Volume of a device, and of an app on it.
+    fn volumes(mixer: &mut DemoMixer, device: &str, app: &str) -> (f32, f32) {
+        let on_device = mixer.device_mut(device).expect("exists").volume;
+        (
+            on_device,
+            mixer.app_mut(device, app).expect("exists").volume,
+        )
+    }
+
+    fn set(mixer: &mut DemoMixer, device: &str, app: &str, volume: f32) {
+        let device = device.to_owned();
+        let on_device = Command::SetDeviceVolume {
+            device: device.clone(),
+            volume,
+        };
+        let app = app.to_owned();
+        let on_app = Command::SetAppVolume {
+            device,
+            app,
+            volume,
+        };
+        assert_eq!(mixer.execute(&on_device), Ok(()));
+        assert_eq!(mixer.execute(&on_app), Ok(()));
+    }
+
+    #[test]
+    fn nothing_is_louder_than_windows_allows_without_the_boost() {
+        let mut mixer = demo();
+        let main = id(Flow::Output, MAIN_DEVICE);
+        set(&mut mixer, &main, "spotify", 1.7);
+        assert_eq!(volumes(&mut mixer, &main, "spotify"), (1.0, 1.0));
+        set(&mut mixer, &main, "spotify", -1.0);
+        assert_eq!(volumes(&mut mixer, &main, "spotify"), (0.0, 0.0));
+    }
+
+    #[test]
+    fn the_boost_lets_outputs_and_their_apps_go_up_to_twice_as_loud() {
+        let mut mixer = demo();
+        let main = id(Flow::Output, MAIN_DEVICE);
+        let microphone = id(Flow::Input, "Desk Microphone (USB Audio Device)");
+        assert_eq!(mixer.execute(&Command::SetBoost(true)), Ok(()));
+        set(&mut mixer, &main, "spotify", 1.7);
+        assert_eq!(volumes(&mut mixer, &main, "spotify"), (1.7, 1.7));
+        set(&mut mixer, &main, "spotify", 2.6);
+        assert_eq!(
+            volumes(&mut mixer, &main, "spotify"),
+            (MAX_BOOST, MAX_BOOST)
+        );
+        // A microphone stays what it is.
+        set(&mut mixer, &microphone, "discord", 1.7);
+        assert_eq!(volumes(&mut mixer, &microphone, "discord"), (1.0, 1.0));
+    }
+
+    #[test]
+    fn turning_the_boost_off_brings_everything_back_to_full() {
+        let mut mixer = demo();
+        let main = id(Flow::Output, MAIN_DEVICE);
+        let headset = id(Flow::Output, "Headphones (Wireless Headset)");
+        assert_eq!(mixer.execute(&Command::SetBoost(true)), Ok(()));
+        set(&mut mixer, &main, "spotify", 1.7);
+        set(&mut mixer, &headset, "steam", 0.3);
+        assert_eq!(mixer.execute(&Command::SetBoost(false)), Ok(()));
+        assert_eq!(volumes(&mut mixer, &main, "spotify"), (1.0, 1.0));
+        assert_eq!(volumes(&mut mixer, &headset, "steam"), (0.3, 0.3));
+        // And nothing gets above it again.
+        set(&mut mixer, &main, "spotify", 1.7);
+        assert_eq!(volumes(&mut mixer, &main, "spotify"), (1.0, 1.0));
+        let snapshot = mixer.snapshot().expect("never fails");
+        let devices = snapshot.devices.iter().chain(&snapshot.inputs);
+        for device in devices {
+            assert!(device.volume <= 1.0, "{}", device.name);
+            assert!(device.apps.iter().all(|app| app.volume <= 1.0));
+        }
     }
 
     /// The visiting app must not depend on which device is the default.

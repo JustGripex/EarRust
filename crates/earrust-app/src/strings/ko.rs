@@ -30,6 +30,8 @@ pub static STRINGS: Strings = Strings {
     spectrum_hint: "재생 중인 소리의 주파수를 표시합니다",
     volume_sound: "볼륨 변경 시 소리",
     volume_sound_hint: "바뀐 볼륨을 소리로 확인합니다",
+    boost: "볼륨 부스트",
+    boost_hint: "최대 200%. 청력이 손상될 수 있습니다",
     language: "언어",
     language_system: "Windows와 동일",
     autostart: "로그인할 때 자동으로 시작",

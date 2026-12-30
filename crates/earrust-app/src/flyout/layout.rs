@@ -14,6 +14,7 @@ pub enum SettingsRow {
     Animations,
     Spectrum,
     VolumeSound,
+    Boost,
     Autostart,
     Shortcut,
     Language,
@@ -24,10 +25,11 @@ pub enum SettingsRow {
 }
 
 impl SettingsRow {
-    pub const ALL: [Self; 10] = [
+    pub const ALL: [Self; 11] = [
         Self::Animations,
         Self::Spectrum,
         Self::VolumeSound,
+        Self::Boost,
         Self::Autostart,
         Self::Shortcut,
         Self::Language,
@@ -57,10 +59,10 @@ impl Layout {
     pub const MASTER_CONTROLS: Pixels = px(36.0);
     pub const ROW_CONTROLS: Pixels = px(32.0);
     /// Settings in the first card, the language included.
-    const OPTIONS: usize = 6;
+    const OPTIONS: usize = 7;
     /// Tallest the flyout gets, however large the screen: all settings and the
     /// least of the list of languages fit at the usual text size.
-    const MAX_HEIGHT: f32 = 809.0;
+    const MAX_HEIGHT: f32 = 868.0;
 
     pub fn new(theme: &Theme) -> Self {
         Self {
@@ -291,9 +293,10 @@ impl Layout {
             SettingsRow::Animations => (options, px(0.0)),
             SettingsRow::Spectrum => (options, setting),
             SettingsRow::VolumeSound => (options, setting * 2.0),
-            SettingsRow::Autostart => (options, setting * 3.0),
-            SettingsRow::Shortcut => (options, setting * 4.0),
-            SettingsRow::Language => (options, setting * 5.0),
+            SettingsRow::Boost => (options, setting * 3.0),
+            SettingsRow::Autostart => (options, setting * 4.0),
+            SettingsRow::Shortcut => (options, setting * 5.0),
+            SettingsRow::Language => (options, setting * 6.0),
             SettingsRow::Update => (updates, px(0.0)),
             SettingsRow::CheckUpdates => (updates, setting),
             SettingsRow::SoundSettings => (links, px(0.0)),
@@ -403,7 +406,7 @@ mod tests {
         }
         // An ordinary screen shows all of them.
         assert_eq!(
-            layout(1.0).settings_page_height(px(0.0), 700.0),
+            layout(1.0).settings_page_height(px(0.0), 748.0),
             layout(1.0).settings_height(px(0.0))
         );
     }

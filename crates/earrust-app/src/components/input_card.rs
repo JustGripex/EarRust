@@ -89,6 +89,9 @@ impl RenderOnce for InputControls {
             )
             .child(Percent {
                 volume: self.volume,
+                // A microphone is never boosted, so its slider is not told
+                // about any other end either.
+                max: 1.0,
                 muted: self.muted,
             })
     }

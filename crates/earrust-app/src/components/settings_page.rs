@@ -76,6 +76,7 @@ pub struct SettingsPage {
     pub on_animations: OnClick,
     pub on_spectrum: OnClick,
     pub on_volume_sound: OnClick,
+    pub on_boost: OnClick,
     pub on_autostart: OnClick,
     pub on_shortcut_record: OnClick,
     pub on_shortcut_clear: OnClick,
@@ -216,6 +217,17 @@ impl RenderOnce for SettingsPage {
                     .into_any_element(),
                 )
                 .render(SettingsRow::VolumeSound, &scroll, &theme),
+            )
+            .child(divider(&theme))
+            .child(
+                row(
+                    glyph::BOOST,
+                    strings.boost,
+                    Some(strings.boost_hint),
+                    Switch::new("boost", self.settings.boost, strings.boost, self.on_boost)
+                        .into_any_element(),
+                )
+                .render(SettingsRow::Boost, &scroll, &theme),
             )
             .child(divider(&theme))
             .child(

@@ -30,6 +30,8 @@ pub static STRINGS: Strings = Strings {
     spectrum_hint: "再生中の音の周波数を表示します",
     volume_sound: "音量変更時のサウンド",
     volume_sound_hint: "変更後の音量を音で確認できます",
+    boost: "音量ブースト",
+    boost_hint: "最大 200%。大音量は聴覚を損ねます",
     language: "言語",
     language_system: "Windows と同じ",
     autostart: "サインイン時に自動的に起動",

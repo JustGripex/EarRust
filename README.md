@@ -141,10 +141,16 @@ başlayan kopya, asıl çalışan EarRust'tan ayrı sayılır; ikisi yan yana ç
 ## 🔧 Ayarlar
 
 Ayarlar `%APPDATA%\EarRust\settings.ini` dosyasında `anahtar = değer` satırları olarak durur:
-`animations`, `spectrum`, `volume_sound`, `shortcut`, `language` ve `check_updates`. Dosya yalnızca
+`animations`, `spectrum`, `volume_sound`, `boost`, `shortcut`, `language` ve `check_updates`. Dosya yalnızca
 bir ayar değiştirildiğinde yazılır; tanınmayan satırlar olduğu gibi korunur. "Windows ile başlat" ve
 genel klavye kısayolu ayarlar sayfasındadır. Kısayol varsayılan olarak atanmamıştır; paneli etkin
 pencerenin bulunduğu monitörde açıp kapatır, çerçevesiz tam ekran oyunların üzerinde de çalışır.
+
+`boost` varsayılan olarak kapalıdır; ayarlar sayfasındaki "Ses güçlendirme" ile açılır. Açıkken çıkış
+cihazlarının ve bu cihazlardaki uygulamaların sesi %200'e kadar yükseltilebilir; mikrofonlar %100'de
+kalır. Windows'un kendisinde %100'ün üzerinde bir düzey yoktur; bu yüzden EarRust böyle bir uygulamanın
+sesini yakalar, güçlendirir ve kendisi çalar. Bir sınırlayıcı, yüksek sesli bölümlerin bozulmasını önler.
+Bu ses bir an gecikmeli duyulur.
 
 ## 🔄 Güncelleme
 
@@ -221,6 +227,7 @@ loopback akışından hesaplanır; mikrofon akışı hiç açılmaz.
 | --- | --- | --- |
 | Ses motoru (WASAPI) | `crates/earrust-core` | Çalışıyor |
 | Spektrum (loopback + FFT) | `crates/earrust-spectrum` | Çalışıyor |
+| Ses güçlendirme (yakala, yükselt, yeniden çal) | `crates/earrust-boost` | Çalışıyor; gerçek seste tek bir bilgisayarda denendi |
 | Windows tema algılama | `crates/earrust-theme` | Çalışıyor |
 | Uygulama simgeleri ve adları | `crates/earrust-icons` | Çalışıyor |
 | Güncelleme (GitHub Releases) | `crates/earrust-update` | Çalışıyor, gerçek bir güncellemeyle henüz sınanmadı |

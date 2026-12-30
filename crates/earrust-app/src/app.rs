@@ -105,7 +105,23 @@ pub fn start(
     install_theme(&theme, cx);
 
     let (bridge, updates) = Bridge::start(options.source)?;
-    let mixer = cx.new(|_| Mixer::new(bridge));
+    bridge.stop_on_panic();
+    let mixer = cx.new(|cx| {
+        let mut mixer = Mixer::new(bridge);
+        mixer.set_boost(settings.boost, cx);
+        mixer
+    });
+    // Every way out of the event loop comes past here: quitting, a new version
+    // taking over, and Windows ending the session. `main` ends the process
+    // right afterwards, and no thread gets to finish anything then.
+    cx.on_app_quit({
+        let mixer = mixer.clone();
+        move |cx| {
+            mixer.read(cx).shut_down();
+            async {}
+        }
+    })
+    .detach();
     let sound = cx.new(|_| VolumeSound::new(options.source, preferences.clone()));
     cx.set_global(VolumeSoundHandle(sound));
     let (tray, events) = Tray::new(face(&mixer, cx), language.strings, identity)?;
@@ -393,6 +409,8 @@ impl Shell {
         self.tray.set_strings(language.strings);
         self.theme.set_animations(settings.animations);
         self.sync_hotkey(settings.shortcut, cx);
+        self.mixer
+            .update(cx, |mixer, cx| mixer.set_boost(settings.boost, cx));
         self.adopt_theme(cx);
     }
 

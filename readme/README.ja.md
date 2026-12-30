@@ -137,10 +137,15 @@ Windows のクリーンアップか次回のセットアップで削除されま
 ## 🔧 設定
 
 設定は `%APPDATA%\EarRust\settings.ini` に `key = value` 形式の行として保存されます。項目は `animations`、
-`spectrum`、`volume_sound`、`shortcut`、`language`、`check_updates` です。ファイルに書き込むのは設定が変更されたときだけで、
+`spectrum`、`volume_sound`、`boost`、`shortcut`、`language`、`check_updates` です。ファイルに書き込むのは設定が変更されたときだけで、
 認識できない行はそのまま残ります。「サインイン時に自動的に起動」と「キーボード ショートカット」は設定ページにあります。
 ショートカットは既定では未設定です。システム全体で有効で、アクティブなウィンドウがあるモニターでパネルを開閉します。
 ボーダーレス フルスクリーンのゲームの上でも使えます。
+
+`boost` は、設定ページの「音量ブースト」をオンにしない限りオフです。オンにすると、
+出力デバイスとそのデバイス上のアプリの音量を 200% まで上げられます。マイクは 100% のままです。
+Windows 自体には 100% を超える音量がないため、EarRust はそのようなアプリの音を取り込み、増幅して自ら再生します。
+リミッターが、音の大きな部分がひずむのを防ぎます。この音はわずかに遅れて届きます。
 
 ## 🔄 更新
 
@@ -219,6 +224,7 @@ cargo run -p earrust-cli -- watch 30
 | --- | --- | --- |
 | オーディオエンジン（WASAPI） | `crates/earrust-core` | 動作 |
 | スペクトラム（ループバック + FFT） | `crates/earrust-spectrum` | 動作 |
+| 音量ブースト（取り込み、増幅、再度再生） | `crates/earrust-boost` | 動作。実際の音での確認は 1 台のコンピューターのみ |
 | Windows のテーマの検出 | `crates/earrust-theme` | 動作 |
 | アプリのアイコンと名前 | `crates/earrust-icons` | 動作 |
 | 更新（GitHub Releases） | `crates/earrust-update` | 動作、実際の更新では未テスト |

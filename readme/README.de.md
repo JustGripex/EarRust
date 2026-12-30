@@ -142,11 +142,17 @@ beide können nebeneinander laufen.
 ## 🔧 Einstellungen
 
 Die Einstellungen stehen als Zeilen der Form `key = value` in `%APPDATA%\EarRust\settings.ini`: `animations`,
-`spectrum`, `volume_sound`, `shortcut`, `language` und `check_updates`. Die Datei wird nur geschrieben, wenn
+`spectrum`, `volume_sound`, `boost`, `shortcut`, `language` und `check_updates`. Die Datei wird nur geschrieben, wenn
 eine Einstellung geändert wird; nicht erkannte Zeilen bleiben unverändert erhalten. „Mit Windows starten“ und
 die globale Tastenkombination befinden sich auf der Einstellungsseite. Die Tastenkombination ist
 standardmäßig nicht festgelegt; sie öffnet und schließt das Panel auf dem Bildschirm des aktiven Fensters,
 auch über Spielen im randlosen Vollbildmodus.
+
+`boost` ist aus, solange Sie es nicht einschalten („Lautstärke-Boost“ auf der Einstellungsseite). Ist es
+an, lassen sich Ausgabegeräte und die Apps darauf bis auf 200 % aufdrehen; Mikrofone bleiben bei 100 %.
+Windows selbst kennt keinen Pegel über 100 %, deshalb greift EarRust den Ton einer solchen App ab,
+verstärkt ihn und gibt ihn selbst wieder, mit einem Limiter, der verhindert, dass laute Stellen
+verzerren. Dieser Ton kommt einen Moment später an.
 
 ## 🔄 Updates
 
@@ -225,6 +231,7 @@ Ausgabegeräts berechnet; ein Mikrofon-Stream wird nie geöffnet.
 | --- | --- | --- |
 | Audio-Engine (WASAPI) | `crates/earrust-core` | Funktioniert |
 | Spektrum (Loopback + FFT) | `crates/earrust-spectrum` | Funktioniert |
+| Lautstärke-Boost (abgreifen, verstärken, erneut wiedergeben) | `crates/earrust-boost` | Funktioniert; mit echtem Ton nur auf einem Rechner ausprobiert |
 | Erkennung des Windows-Designs | `crates/earrust-theme` | Funktioniert |
 | App-Symbole und -Namen | `crates/earrust-icons` | Funktioniert |
 | Updates (GitHub Releases) | `crates/earrust-update` | Funktioniert, noch nicht mit einem echten Update getestet |

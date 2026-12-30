@@ -141,10 +141,16 @@ działać obok siebie.
 ## 🔧 Ustawienia
 
 Ustawienia są zapisywane jako wiersze `key = value` w pliku `%APPDATA%\EarRust\settings.ini`: `animations`,
-`spectrum`, `volume_sound`, `shortcut`, `language` i `check_updates`. Plik jest zapisywany tylko po zmianie
+`spectrum`, `volume_sound`, `boost`, `shortcut`, `language` i `check_updates`. Plik jest zapisywany tylko po zmianie
 ustawienia; nierozpoznane wiersze pozostają bez zmian. Opcja „Uruchamiaj z systemem Windows” i globalny skrót
 klawiszowy znajdują się na stronie ustawień. Skrót domyślnie nie jest ustawiony; otwiera i zamyka panel na
 monitorze z aktywnym oknem, także nad grami w trybie pełnoekranowym bez ramek.
+
+Ustawienie `boost` jest domyślnie wyłączone; włącza się je opcją „Wzmocnienie głośności” na stronie
+ustawień. Po włączeniu głośność urządzeń wyjściowych i odtwarzających na nich aplikacji można zwiększyć
+do 200%; mikrofony pozostają przy 100%. Sam system Windows nie ma poziomu powyżej 100%, dlatego EarRust
+przechwytuje dźwięk takiej aplikacji, wzmacnia go i odtwarza samodzielnie, z limiterem, który chroni
+głośne fragmenty przed zniekształceniem. Taki dźwięk dociera chwilę później.
 
 ## 🔄 Aktualizacje
 
@@ -223,6 +229,7 @@ urządzenia wyjściowego; strumień mikrofonu nigdy nie jest otwierany.
 | --- | --- | --- |
 | Silnik dźwięku (WASAPI) | `crates/earrust-core` | Działa |
 | Widmo (loopback + FFT) | `crates/earrust-spectrum` | Działa |
+| Wzmocnienie głośności (przechwycenie, wzmocnienie, ponowne odtworzenie) | `crates/earrust-boost` | Działa; sprawdzone na prawdziwym dźwięku tylko na jednym komputerze |
 | Wykrywanie motywu Windows | `crates/earrust-theme` | Działa |
 | Ikony i nazwy aplikacji | `crates/earrust-icons` | Działa |
 | Aktualizacje (GitHub Releases) | `crates/earrust-update` | Działa, jeszcze nie sprawdzono na prawdziwej aktualizacji |

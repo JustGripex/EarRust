@@ -30,6 +30,8 @@ pub static STRINGS: Strings = Strings {
     spectrum_hint: "Muestra las frecuencias que suenan",
     volume_sound: "Sonido al cambiar el volumen",
     volume_sound_hint: "Permite oír el nuevo volumen",
+    boost: "Amplificar el volumen",
+    boost_hint: "Hasta el 200\u{a0}%. Puede dañar el oído",
     language: "Idioma",
     language_system: "Sistema",
     autostart: "Iniciar con Windows",

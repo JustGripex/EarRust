@@ -167,6 +167,9 @@ table! {
         pub spectrum_hint: &'static str,
         pub volume_sound: &'static str,
         pub volume_sound_hint: &'static str,
+        /// Lets the volume of playback devices and their apps go above 100 %.
+        pub boost: &'static str,
+        pub boost_hint: &'static str,
         pub language: &'static str,
         pub language_system: &'static str,
         pub autostart: &'static str,

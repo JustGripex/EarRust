@@ -70,6 +70,8 @@ pub struct Settings {
     pub spectrum: bool,
     /// Let the user hear the new volume of the output.
     pub volume_sound: bool,
+    /// Let playback devices and the apps on them go above 100 %.
+    pub boost: bool,
     /// Global shortcut that toggles the flyout over the active window.
     pub shortcut: Option<Hotkey>,
     pub language: Language,
@@ -83,6 +85,7 @@ pub enum Change {
     Animations(bool),
     Spectrum(bool),
     VolumeSound(bool),
+    Boost(bool),
     Shortcut(Option<Hotkey>),
     Language(Language),
     CheckUpdates(bool),
@@ -94,6 +97,8 @@ impl Default for Settings {
             animations: true,
             spectrum: true,
             volume_sound: true,
+            // Louder than Windows allows is for the user to ask for.
+            boost: false,
             shortcut: None,
             language: Language::System,
             check_updates: true,
@@ -107,6 +112,7 @@ impl Settings {
             Change::Animations(on) => self.animations = on,
             Change::Spectrum(on) => self.spectrum = on,
             Change::VolumeSound(on) => self.volume_sound = on,
+            Change::Boost(on) => self.boost = on,
             Change::Shortcut(shortcut) => self.shortcut = shortcut,
             Change::Language(language) => self.language = language,
             Change::CheckUpdates(on) => self.check_updates = on,
@@ -260,11 +266,12 @@ mod tests {
         let shortcuts = [None, Hotkey::parse("Ctrl+Alt+V"), Hotkey::parse("F9")];
         for language in Language::all() {
             for shortcut in shortcuts {
-                for bits in 0..16 {
+                for bits in 0..32 {
                     let settings = Settings {
                         animations: bits & 1 != 0,
                         spectrum: bits & 2 != 0,
                         volume_sound: bits & 4 != 0,
+                        boost: bits & 16 != 0,
                         shortcut,
                         language,
                         check_updates: bits & 8 != 0,
@@ -284,6 +291,7 @@ mod tests {
         assert_eq!(load(&file).expect("no error"), Settings::default());
         assert!(Settings::default().animations);
         assert!(Settings::default().spectrum && Settings::default().volume_sound);
+        assert!(!Settings::default().boost, "nobody has asked for it");
     }
 
     #[test]
