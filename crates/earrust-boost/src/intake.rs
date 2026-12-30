@@ -783,11 +783,27 @@ impl Intake {
         armed.held = armed.counted().max(level);
         armed.hold = self.hold;
         armed.level = level;
+        self.unbridge();
+        true
+    }
+
+    /// The level before is not to be gone by any more, see [`Bridge`]: it is
+    /// too long ago that it was told, or the sessions are about to be moved
+    /// again. Changes nothing for a source that has none.
+    ///
+    /// A source that plays what arrives as the app at that level stops, and
+    /// waits in silence like one that was never told a level before. One
+    /// that has seen its level arrive plays on as it does, with nothing to
+    /// go back to: sound beyond the bounds ends what it plays, see
+    /// [`Taken::Unbridged`].
+    pub(crate) fn unbridge(&mut self) {
+        let State::Armed(armed) = &mut self.state else {
+            return;
+        };
         if armed.bridge.take().is_some() && armed.arrived.is_none() {
             // What is played after the wait comes in from nothing.
             armed.scale = 0.0;
         }
-        true
     }
 
     /// Nothing of the source is played from here on.

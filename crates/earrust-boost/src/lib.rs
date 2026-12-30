@@ -436,6 +436,13 @@ impl Booster {
     /// of the 50 ms before them, times the gain: a packet that would be is
     /// turned down as a whole.
     ///
+    /// `from` is gone by for one second after this call at the most, by the
+    /// clock. The wait counts what was captured, and a capture whose app
+    /// pauses may deliver nothing, so that it would stay in force until
+    /// sound returns. After the second the source is one that was told no
+    /// `from`: if it still played at the gain over `from`, that fades out,
+    /// and it waits in silence.
+    ///
     /// Give it only when all of this holds, and `None` in every other case:
     ///
     /// - Every session that the capture carries was written to `level` just

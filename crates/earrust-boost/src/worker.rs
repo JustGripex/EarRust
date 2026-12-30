@@ -4,7 +4,7 @@
 use std::os::windows::io::{AsRawHandle, OwnedHandle};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Mutex, MutexGuard, PoisonError, mpsc};
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 use windows::Win32::Foundation::{E_UNEXPECTED, HANDLE, WAIT_FAILED};
 use windows::Win32::System::Threading::{SetEvent, WaitForMultipleObjects};
@@ -245,6 +245,20 @@ pub(crate) struct News {
     settled: bool,
 }
 
+/// How long after an arming the level before is gone by at the most, see
+/// [`Feed::expire`].
+///
+/// A source needs the level before for what was on its way when its
+/// sessions were written, which is some tens of milliseconds of sound, and
+/// the intake gives it up by itself when the wait after the arming is over.
+/// But the intake counts frames that were captured. A capture whose app
+/// pauses may deliver nothing at all, and then the wait does not move: the
+/// level before would stay in force until sound returns, minutes later, and
+/// the first of that would be played at one over a level that somebody
+/// read long ago. So it also ends by the clock, long after the intake
+/// would have ended it for any source that delivers sound or silence.
+const BRIDGE_LIMIT: Duration = Duration::from_secs(1);
+
 /// One source on its way from its capture into the mix.
 ///
 /// It is in the mix only while it is armed. Before that, and after it was
@@ -255,6 +269,9 @@ pub(crate) struct Feed {
     gain: f32,
     /// Whether its capture has delivered sound, and the owner was told so.
     heard: bool,
+    /// When it was armed with a level before, until [`BRIDGE_LIMIT`] after
+    /// that. `None` from then on, and for a source that was told none.
+    bridged: Option<Instant>,
     intake: Intake,
 }
 
@@ -266,6 +283,7 @@ impl Feed {
             pid,
             gain,
             heard: false,
+            bridged: None,
             intake: Intake::new(sample_rate, channels),
         }
     }
@@ -276,13 +294,34 @@ impl Feed {
     }
 
     /// The sessions of the source are at `level` now, and were at `from`
-    /// until then if that is given, see [`Intake::arm`].
-    pub(crate) fn arm(&mut self, level: f32, from: Option<f32>, mixer: &mut Mixer) {
+    /// until then if that is given, see [`Intake::arm`]. `now` is this
+    /// moment, from which the level before is gone by for [`BRIDGE_LIMIT`]
+    /// at the most, see [`Self::expire`].
+    pub(crate) fn arm(&mut self, level: f32, from: Option<f32>, now: Instant, mixer: &mut Mixer) {
         // What the mix holds of the source was captured before this moment.
         // It leaves, and what is played from here on starts with nothing.
         mixer.release(self.pid);
+        self.bridged = from.map(|_| now);
         if self.intake.arm(level, from) {
             mixer.add(self.pid, self.gain);
+        }
+    }
+
+    /// Ends what the source does with the level before, if it was armed
+    /// with one [`BRIDGE_LIMIT`] before `now` or longer ago, see
+    /// [`Intake::unbridge`]. To be called before anything is taken from its
+    /// capture, so that nothing that arrives after the limit is played at
+    /// that level.
+    pub(crate) fn expire(&mut self, now: Instant, mixer: &mut Mixer) {
+        let since = |armed: Instant| now.saturating_duration_since(armed);
+        if self.bridged.is_none_or(|armed| since(armed) < BRIDGE_LIMIT) {
+            return;
+        }
+        self.bridged = None;
+        let bridged = self.intake.bridges();
+        self.intake.unbridge();
+        if bridged {
+            self.start_over(mixer);
         }
     }
 
@@ -311,6 +350,7 @@ impl Feed {
     /// captured while it was armed, and fades out.
     pub(crate) fn disarm(&mut self, mixer: &mut Mixer) {
         self.intake.disarm();
+        self.bridged = None;
         mixer.release(self.pid);
     }
 
@@ -406,7 +446,7 @@ fn arm_open(
     // be taken for sound from after the arming.
     for _ in 0..ARM_ROUNDS {
         if tap.drain(scratch, |_| {})? == Drained::Empty {
-            feed.arm(level, from, mixer);
+            feed.arm(level, from, Instant::now(), mixer);
             return Ok(());
         }
     }
@@ -584,7 +624,7 @@ impl<'a> Worker<'a> {
                     }
                 } else if let Some(source) = waiting.iter_mut().find(|s| s.feed.pid == pid) {
                     // Its capture is not open, so nothing waits in it.
-                    source.feed.arm(level, from, mixer);
+                    source.feed.arm(level, from, Instant::now(), mixer);
                 }
             }
             Command::Rekey { pid, level } => {
@@ -697,9 +737,13 @@ impl<'a> Worker<'a> {
             on_event,
             ..
         } = self;
+        let now = Instant::now();
         playing.retain_mut(|source| {
             let Playing { feed, capture } = source;
             let pid = feed.pid;
+            // Before its capture is asked: a capture that had nothing for a
+            // long time has no frames by which the intake could tell.
+            feed.expire(now, mixer);
             let Ok(news) = drain_into(feed, capture, mixer, scratch, &stopped) else {
                 // Cut, with what still fades out: nothing says what a
                 // capture that broke delivered last.
@@ -1062,13 +1106,18 @@ mod tests {
         }
 
         fn arm(&mut self, level: f32) {
-            self.feed.arm(level, None, &mut self.mixer);
+            self.feed.arm(level, None, Instant::now(), &mut self.mixer);
         }
 
         /// Arms the source as one whose sessions were at `from` until they
         /// were written.
         fn arm_from(&mut self, level: f32, from: f32) {
-            self.feed.arm(level, Some(from), &mut self.mixer);
+            self.arm_from_at(level, from, Instant::now());
+        }
+
+        /// The same at the moment `now`.
+        fn arm_from_at(&mut self, level: f32, from: f32, now: Instant) {
+            self.feed.arm(level, Some(from), now, &mut self.mixer);
         }
 
         /// A source at `gain` that is armed at [`LEVEL`], has settled and is
@@ -1471,6 +1520,111 @@ mod tests {
         stage.feed.rekey(1.0e-6, &mut stage.mixer);
         let heard = stage.play(WARM, 0.2 * LEVEL);
         assert!(heard.iter().all(|sample| close(*sample, 0.3)));
+    }
+
+    #[test]
+    fn the_level_before_is_gone_by_for_a_second_after_the_arming_and_no_longer() {
+        assert_eq!(BRIDGE_LIMIT, Duration::from_secs(1));
+        let armed = Instant::now();
+        let just_before = armed + BRIDGE_LIMIT - Duration::from_millis(1);
+
+        // A source whose app pauses right after the arming, and whose
+        // capture delivers nothing for as long: no sound and no silence,
+        // so no frame by which the wait could have gone on.
+        let mut stage = Stage::new(1.5);
+        stage.arm_from_at(LEVEL, 1.0, armed);
+        stage.play(WARM, 0.2);
+        // Within the second the level before is in force, however often
+        // that is asked.
+        stage.feed.expire(armed, &mut stage.mixer);
+        stage.feed.expire(just_before, &mut stage.mixer);
+        assert!(stage.feed.intake.bridges());
+        assert!(stage.play(4, 0.2).iter().all(|sample| close(*sample, 0.3)));
+        // After it, it is not: what was played fades out, and sound that is
+        // as loud as before is thrown away like that of a source that was
+        // told no level before, and trips it as such in the end.
+        stage.feed.expire(armed + BRIDGE_LIMIT, &mut stage.mixer);
+        assert!(!stage.feed.intake.bridges());
+        assert_eq!(stage.feed.bridged, None);
+        let mut rest = Vec::new();
+        for at in WARM + 4..SETTLE_LIMIT - 1 {
+            let (news, heard) = stage.round(0.2);
+            assert_eq!(news, News::default(), "packet {at}");
+            rest.extend(heard);
+        }
+        // It does not end in a step, and nothing is louder than it was.
+        let mut last = 0.3001;
+        for sample in rest.iter().step_by(2) {
+            assert!((0.0..=last).contains(sample), "{last} then {sample}");
+            last = *sample;
+        }
+        let fading = |sample: &f32| (0.05..0.25).contains(sample);
+        assert!(rest.iter().any(fading), "it ends in a step");
+        assert!(silent(&rest[PERIOD * 4..]));
+        let (news, _) = stage.round(0.2);
+        assert!(news.tripped && !news.settled);
+
+        // The sessions were moved by somebody else meanwhile, and what
+        // returns after the pause is twice as loud as the level before
+        // would make it. Nothing of it is played at one over that level.
+        let mut stage = Stage::new(1.5);
+        stage.arm_from_at(LEVEL, 0.5, armed);
+        stage
+            .feed
+            .expire(armed + Duration::from_secs(60), &mut stage.mixer);
+        assert!(silent(&stage.play(WARM, 0.2)));
+
+        // A source whose level arrived before the pause plays on as it
+        // does, without a gap. It has nothing to go back to: what is as
+        // loud as before ends what it plays, and trips nothing yet.
+        let mut stage = Stage::new(1.5);
+        stage.arm_from_at(LEVEL, 1.0, armed);
+        stage.play(WARM, 0.2);
+        stage.play(4, 0.2 * LEVEL);
+        stage.feed.expire(armed + BRIDGE_LIMIT, &mut stage.mixer);
+        let heard = stage.play(SETTLE - 5, 0.2 * LEVEL);
+        assert!(heard.iter().all(|sample| close(*sample, 0.3)));
+        let (news, heard) = stage.round(0.2);
+        assert_eq!(news, News::default());
+        let mut rest = heard;
+        rest.extend(stage.play(SETTLE, 0.2 * LEVEL));
+        assert!(rest.iter().all(|sample| (0.0..=0.3001).contains(sample)));
+        assert!(silent(&rest[PERIOD * 4..PERIOD * 2 * SETTLE]));
+
+        // Asked once it is over, it changes nothing: not for a source that
+        // has settled, not for one that was armed without a level before,
+        // and not for one that was armed again since.
+        let mut stage = Stage::playing(1.5, 0.2);
+        stage
+            .feed
+            .expire(armed + Duration::from_secs(60), &mut stage.mixer);
+        assert!(
+            stage
+                .play(4, 0.2 * LEVEL)
+                .iter()
+                .all(|sample| close(*sample, 0.3))
+        );
+        let mut stage = Stage::new(1.5);
+        stage.arm_from_at(LEVEL, 1.0, armed);
+        stage.play(WARM, 0.2);
+        let again = armed + Duration::from_secs(5);
+        stage.arm_from_at(LEVEL, 1.0, again);
+        stage.play(WARM, 0.2);
+        stage
+            .feed
+            .expire(again + Duration::from_millis(999), &mut stage.mixer);
+        assert!(stage.feed.intake.bridges());
+        assert!(stage.play(4, 0.2).iter().all(|sample| close(*sample, 0.3)));
+        // A clock that reads earlier than at the arming ends nothing.
+        stage.feed.expire(armed, &mut stage.mixer);
+        assert!(stage.feed.intake.bridges());
+        // And an arming without a level before has no limit to run into
+        // that an earlier one left behind.
+        stage.feed.arm(LEVEL, None, again, &mut stage.mixer);
+        assert_eq!(stage.feed.bridged, None);
+        stage.arm_from_at(LEVEL, 1.0, again);
+        stage.feed.disarm(&mut stage.mixer);
+        assert_eq!(stage.feed.bridged, None);
     }
 
     #[test]
