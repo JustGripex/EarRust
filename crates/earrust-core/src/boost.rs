@@ -2411,7 +2411,7 @@ mod tests {
         // again, the app would be silent for another half second and be
         // given up then: so it is given up now.
         assert!(sources.gives_up_tripped(10, None, false, false, after(0)));
-        // A source that was played has one trip free, as before.
+        // A source that had settled has one trip free, as before.
         assert!(!sources.gives_up_tripped(20, None, false, true, after(0)));
         // Armed again for it, it does not settle: that is the session
         // nobody knows of, still there and still loud.

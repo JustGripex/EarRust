@@ -255,9 +255,9 @@ impl AudioEngine {
     /// first time, after a level above 1.0 was set, does not count, however
     /// often that is done. Neither is an app boosted any more that its
     /// booster finds louder than its level allows without a session that
-    /// explains it: twice in five minutes while the booster played it, or
-    /// once when it never came down to its level in the half second after
-    /// the booster took it over. Such an app plays by itself, at most at
+    /// explains it: twice in five minutes after it had come down to its
+    /// level, or once when it never came down to it in the half second
+    /// after the booster took it over. Such an app plays by itself, at most at
     /// 1.0, and [`AudioEvent::AppsChanged`] says so. It stays like that
     /// until its process has ended or until the boost is switched off
     /// here: switched on again, every app is tried anew. Nothing else

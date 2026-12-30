@@ -61,15 +61,18 @@
 //! went on arming such a source would go on playing the quiet parts of that
 //! session. What it may do depends on what the event says:
 //!
-//! - The source had settled: 100 ms of its sound in a row were within the
-//!   level, and it was played at its level. What was too loud may be gone
-//!   by the time the caller looks: a session that has ended since, or a
-//!   single sample beyond what an app at its level is taken to play. It
-//!   may also be the booster that was wrong, having taken 100 ms in which
-//!   the app was quiet at the level before for the level. Arming the
-//!   source once more is a fair try then, because the wait after arming
-//!   looks at the sound again. A second such trip soon after says that it
-//!   was no accident, and the source is to be given up.
+//! - The source had settled: 100 ms of what it brought in a row were
+//!   within the level, and what came after them was played at its level.
+//!   That need not be anything. Silence counts towards those 100 ms like
+//!   sound, so a source may have settled without a sample of it having
+//!   been heard, and trip over the first sound it brings. What was too
+//!   loud may be gone by the time the caller looks: a session that has
+//!   ended since, or a single sample beyond what an app at its level is
+//!   taken to play. It may also be the booster that was wrong, having
+//!   taken 100 ms in which the app was quiet at the level before for the
+//!   level. Arming the source once more is a fair try then, because the
+//!   wait after arming looks at the sound again. A second such trip soon
+//!   after says that it was no accident, and the source is to be given up.
 //! - The source had not settled. Then that look has just been taken, for
 //!   half a second, and the sound never was within the level for 100 ms in a
 //!   row. Arming again could only repeat it, with the app silent or heard
@@ -270,14 +273,15 @@ pub enum Event {
     Tripped {
         pid: u32,
         /// Whether the source had settled since it was armed, which is to
-        /// say that 100 ms of its sound in a row had been within the level:
-        /// `true` for a source that got there and was found too loud
-        /// later, `false` for one that had not got there half a second
-        /// after the arming or later. The second kind has been given the
-        /// time that arming it again would give it, see the top of this
-        /// crate. If it was told the level before, it was played all this
-        /// time, next to the app: at that level, and at its own wherever
-        /// that seemed to arrive.
+        /// say that 100 ms of what it brought in a row, sound or silence,
+        /// had been within the level. It does not say that anything of it
+        /// was played. `true` is for a source that got there and was
+        /// found too loud later, `false` for one that had not got there
+        /// half a second after the arming or later. The second kind has
+        /// been given the time that arming it again would give it, see the
+        /// top of this crate. If it was told the level before, it was
+        /// played all this time, next to the app: at that level, and at
+        /// its own wherever that seemed to arrive.
         settled: bool,
     },
     /// The capture of this process could not be opened, or stopped working. The
